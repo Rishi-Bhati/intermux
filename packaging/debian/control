@@ -15,7 +15,10 @@ Build-Depends: debhelper-compat (= 13),
                pyinstaller,
                python3-tk,
                cargo,
-               rustc
+               rustc,
+               pkg-config,
+               libwayland-dev,
+               libxkbcommon-dev
 Standards-Version: 4.6.2
 Homepage: https://github.com/Rishi-Bhati/intermux
 Rules-Requires-Root: no

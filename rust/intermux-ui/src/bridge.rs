@@ -14,6 +14,19 @@ const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(1);
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_REQUEST: usize = 512 * 1024;
 const MAX_REPLY: usize = 4 * 1024 * 1024;
+/// How long a closing window waits for an idle bridge to exit.
+const CLOSE_GRACE: Duration = Duration::from_millis(350);
+/// How long it waits while a route change is in flight: the bridge finishes it (a polkit prompt
+/// included) and records its result and history before it exits.
+const MUTATION_GRACE: Duration = Duration::from_secs(120);
+
+/// Requests that change nothing; the bridge's `READ_OPS` plus snapshots.
+fn is_read(op: &str) -> bool {
+    matches!(
+        op,
+        "snapshot" | "apps" | "resolve_app" | "running_apps" | "vpn_list"
+    )
+}
 
 #[derive(Deserialize)]
 pub(crate) struct Failure {
@@ -144,7 +157,12 @@ impl Connection {
             ..
         } = self;
         drop(stdin);
-        let deadline = Instant::now() + Duration::from_millis(350);
+        let grace = if pending.values().all(|request| is_read(&request.op)) {
+            CLOSE_GRACE
+        } else {
+            MUTATION_GRACE
+        };
+        let deadline = Instant::now() + grace;
         loop {
             if matches!(child.try_wait(), Ok(Some(_))) {
                 break;
@@ -159,7 +177,7 @@ impl Connection {
         let _ = reader.join();
         if report_failure {
             for request in pending.into_values() {
-                let message = if request.op == "snapshot" || request.op == "apps" {
+                let message = if is_read(&request.op) {
                     "The desktop service disconnected. Reconnecting…"
                 } else {
                     "The desktop service disconnected. Check current routes before retrying."

@@ -23,7 +23,7 @@ override_dh_auto_build:
 			install -m 0755 "$(CURDIR)/cargo-target/release/$$bin" "$(BUNDLE_DIST)/intermux/$$bin"; \
 		fi; \
 	done
-	if [ "${INTERMUX_BUILD_RUNE:-0}" = 1 ]; then \
+	if [ "$${INTERMUX_BUILD_RUNE:-0}" = 1 ]; then \
 		sh packaging/linux/build-ui.sh "$(BUNDLE_DIST)/intermux" "$(CURDIR)/cargo-ui-target"; \
 	fi
 

@@ -170,7 +170,9 @@ impl Server {
                 let token = match r.params.get("activation_token") {
                     Some(Value::String(token)) if !token.is_empty() => Some(token),
                     None => None,
-                    Some(_) => return error(ErrorCode::BadRequest, "invalid activation token".into()),
+                    Some(_) => {
+                        return error(ErrorCode::BadRequest, "invalid activation token".into())
+                    }
                 };
                 let raised = self.clients.values().any(|c| c.subscribed("gui"));
                 if raised {

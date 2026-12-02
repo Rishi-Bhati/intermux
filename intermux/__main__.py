@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 
 def _native_gui() -> Optional[Path]:
@@ -36,12 +36,86 @@ def _raise_gui() -> bool:
         client.close()
 
 
+# Vulkan ICD manifest prefixes for the integrated GPUs a hybrid laptop drives its panel from.
+_VULKAN_ICDS = {
+    "0x1002": ("radeon_icd", "amd_icd", "amd_pro_icd"),
+    "0x8086": ("intel_icd", "intel_hasvk_icd"),
+}
+_NVIDIA = "0x10de"
+_ICD_DIRS = ("/usr/share/vulkan/icd.d", "/usr/local/share/vulkan/icd.d", "/etc/vulkan/icd.d")
+
+
+def _display_gpu_without_vulkan(drm: Path = Path("/sys/class/drm"),
+                                icd_dirs: Tuple[str, ...] = _ICD_DIRS) -> Optional[str]:
+    """Name the display GPU's vendor when only an NVIDIA GPU beside it could run Rune.
+
+    On an AMD or Intel + NVIDIA laptop without the integrated GPU's Vulkan driver, wgpu would render on the
+    NVIDIA card while the compositor runs on the integrated one, keeping the discrete GPU awake.
+    """
+    if any(os.environ.get(name) for name in ("WGPU_ADAPTER_NAME", "WGPU_POWER_PREF", "VK_ICD_FILENAMES",
+                                             "VK_DRIVER_FILES")):
+        return None
+    vendors, display = set(), None
+    try:
+        cards = [card for card in drm.iterdir() if card.name.startswith("card") and "-" not in card.name]
+    except OSError:
+        return None
+    for card in cards:
+        try:
+            vendor = (card / "device" / "vendor").read_text().strip().lower()
+        except OSError:
+            continue
+        vendors.add(vendor)
+        try:
+            if (card / "device" / "boot_vga").read_text().strip() == "1":
+                display = vendor
+        except OSError:
+            pass
+    if _NVIDIA not in vendors or display not in _VULKAN_ICDS:
+        return None
+    for directory in icd_dirs:
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            continue
+        if any(name.startswith(_VULKAN_ICDS[display]) and name.endswith(".json") for name in names):
+            return None
+    return "AMD" if display == "0x1002" else "Intel"
+
+
+def _run_native(native: Path, env: dict) -> Tuple[int, bool]:
+    """Run intermux-ui and report its exit status and whether it presented a first frame."""
+    ready_read, ready_write = os.pipe()
+    env = dict(env, INTERMUX_UI_READY_FD=str(ready_write))
+    try:
+        try:
+            process = subprocess.Popen([str(native)], env=env, pass_fds=(ready_write,))
+        finally:
+            os.close(ready_write)
+        status = process.wait()
+        # A bridge or other child can still hold the write end, so never block on it.
+        os.set_blocking(ready_read, False)
+        try:
+            presented = os.read(ready_read, 1) != b""
+        except BlockingIOError:
+            presented = False
+        return status, presented
+    finally:
+        os.close(ready_read)
+
+
 def _launch_gui() -> int:
     mode = os.environ.get("INTERMUX_GUI", "auto")
     if mode not in {"auto", "rune", "tk"}:
         print("[X] INTERMUX_GUI must be auto, rune, or tk", file=sys.stderr)
         return 1
     native = None if mode == "tk" else _native_gui()
+    vendor = _display_gpu_without_vulkan() if native is not None and mode == "auto" else None
+    if vendor is not None:
+        print(f"[!] The {vendor} GPU driving your display has no Vulkan driver, so InterMux Rune would wake the "
+              "NVIDIA GPU. Opening the Tk interface. Install your Mesa Vulkan driver, or set INTERMUX_GUI=rune "
+              "to use Rune anyway.", file=sys.stderr)
+        native = None
     if native is not None:
         if _raise_gui():
             return 0
@@ -60,11 +134,12 @@ def _launch_gui() -> int:
             env["INTERMUX_GUI_BRIDGE_PYTHON"] = sys.executable
             env["INTERMUX_GUI_BRIDGE_CWD"] = str(Path(__file__).resolve().parents[1])
         try:
-            status = subprocess.run([str(native)], env=env).returncode
+            status, presented = _run_native(native, env)
         except OSError as exc:
             print(f"[X] Could not start InterMux Rune: {exc}", file=sys.stderr)
-            status = 75
-        if status != 75 or mode == "rune":
+            status, presented = 75, False
+        # Any failure before the first frame (no display, a Vulkan or driver error, a panic) falls back to Tk.
+        if status == 0 or presented or mode == "rune":
             return status if status >= 0 else 128 - status
         print("[!] InterMux Rune could not start. Opening the Tk interface.", file=sys.stderr)
     elif mode == "rune":

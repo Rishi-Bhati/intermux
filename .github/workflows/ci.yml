@@ -58,7 +58,11 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable  # TODO: pin to a commit SHA
         with:
-          components: clippy
+          components: clippy, rustfmt
+
+      - name: Check formatting
+        working-directory: rust
+        run: cargo fmt --all --check
 
       - name: Run Cargo test
         working-directory: rust
@@ -81,7 +85,13 @@ jobs:
           sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers xvfb xauth
 
       - name: Set up Rune toolchain
-        run: rustup toolchain install 1.100.0 --profile minimal
+        run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
+
+      - name: Check formatting
+        run: cargo +1.100.0 fmt --manifest-path rust/intermux-ui/Cargo.toml --check
+
+      - name: Run Clippy
+        run: cargo +1.100.0 clippy --locked --manifest-path rust/intermux-ui/Cargo.toml --all-targets -- -D warnings
 
       - name: Run Rune tests
         run: xvfb-run -a cargo +1.100.0 test --locked --manifest-path rust/intermux-ui/Cargo.toml

@@ -39,6 +39,8 @@ ALLOW_LOCAL_BUNDLE=0
 EXPECT_SHA256=""
 WATCHER_OK=0
 PASSWORDLESS=""
+# Set to 0 (or pass --no-rune) to skip the Rune desktop build: it fetches ~150 MB of crates and compiles for minutes.
+BUILD_RUNE="${INTERMUX_BUILD_RUNE:-1}"
 
 info() { printf '[+] %s\n' "$*"; }
 ok()   { printf '[✓] %s\n' "$*"; }
@@ -201,7 +203,9 @@ build_onedir() {
                 chmod 0755 "$BUILD_DIST/$bin"
             fi
         done
-        if [ -f "$SCRIPT_DIR/rust/intermux-ui/Cargo.toml" ]; then
+        if [ "$BUILD_RUNE" = 0 ]; then
+            info "Skipping the Rune interface (--no-rune). Tk will be used."
+        elif [ -f "$SCRIPT_DIR/rust/intermux-ui/Cargo.toml" ]; then
             info "Building the Rune interface as user '$user'"
             (
                 cd -- "$SCRIPT_DIR"
@@ -431,7 +435,8 @@ install_files() {
 }
 
 usage() {
-    echo "Usage: sudo ./install.sh [--allow-local-bundle] [--bundle-sha256 HEX] [--passwordless] [--no-passwordless]"
+    echo "Usage: sudo ./install.sh [--allow-local-bundle] [--bundle-sha256 HEX] [--passwordless] [--no-passwordless] [--no-rune]"
+    echo "  --no-rune  skip building the Rune desktop interface from source (same as INTERMUX_BUILD_RUNE=0)"
 }
 
 main() {
@@ -443,6 +448,7 @@ main() {
                 EXPECT_SHA256="$2"; shift ;;
             --passwordless) PASSWORDLESS="yes" ;;
             --no-passwordless) PASSWORDLESS="no" ;;
+            --no-rune) BUILD_RUNE=0 ;;
             -h|--help) usage; exit 0 ;;
             *) usage >&2; die "Unknown option: $1" ;;
         esac

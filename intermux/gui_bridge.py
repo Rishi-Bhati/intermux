@@ -28,6 +28,8 @@ from intermux.ui.monitor import visible_lanes
 log = logging.getLogger(__name__)
 VERSION = 1
 MAX_LINE = 512 * 1024
+# The native window waits 120 s for queued route changes after it closes; finish them a little sooner.
+ACTION_DRAIN_SECONDS = 110.0
 DAEMON_TOPICS = ["interfaces", "bindings", "gui"]
 HELPER_OPS = {
     "stop_app", "restart_app", "move_app", "kill_app", "release_adoption",
@@ -493,8 +495,10 @@ def _serve(source: BinaryIO, output: BinaryIO) -> None:
     snapshots: queue.Queue = queue.Queue(maxsize=4)
     reads: queue.Queue = queue.Queue(maxsize=32)
     actions: queue.Queue = queue.Queue(maxsize=32)
+    workers = {}
     for name, tasks in (("snapshot", snapshots), ("read", reads), ("action", actions)):
-        threading.Thread(target=worker, args=(tasks,), name=f"intermux-bridge-{name}", daemon=True).start()
+        workers[name] = threading.Thread(target=worker, args=(tasks,), name=f"intermux-bridge-{name}", daemon=True)
+        workers[name].start()
     threading.Thread(target=service.connect_daemon, name="intermux-bridge-daemon", daemon=True).start()
 
     try:
@@ -522,13 +526,27 @@ def _serve(source: BinaryIO, output: BinaryIO) -> None:
             except (ValueError, RecursionError):
                 emit(_error(request_id, ValidationError("request must be valid UTF-8 JSON")))
     finally:
+        # Reads are moot once the window has gone, but a route change already sent (a polkit prompt included)
+        # finishes and records its result and history before the bridge exits.
+        for tasks in (snapshots, reads):
+            _discard(tasks)
+            tasks.put_nowait(None)
+        deadline = time.monotonic() + ACTION_DRAIN_SECONDS
+        try:
+            actions.put(None, timeout=ACTION_DRAIN_SECONDS)
+        except queue.Full:
+            pass
+        workers["action"].join(max(0.0, deadline - time.monotonic()))
         closed.set()
-        for tasks in (snapshots, reads, actions):
-            try:
-                tasks.put_nowait(None)
-            except queue.Full:
-                pass
         service.close()
+
+
+def _discard(tasks: queue.Queue) -> None:
+    while True:
+        try:
+            tasks.get_nowait()
+        except queue.Empty:
+            return
 
 
 def _bad_constant(value: str) -> None:
@@ -540,5 +558,10 @@ def main() -> int:
         print("The InterMux GUI bridge must run as a regular user.", file=sys.stderr)
         return 1
     with os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0) as output:
+        # The protocol owns the copy; fd 1 now goes to stderr, so a stray print from a library or an inherited
+        # child process can't corrupt the JSON stream.
+        sys.stdout.flush()
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+        sys.stdout = sys.stderr
         _serve(sys.stdin.buffer, output)
     return 0
