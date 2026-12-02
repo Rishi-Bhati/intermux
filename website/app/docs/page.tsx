@@ -3,14 +3,68 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { ArrowRight, BookOpen, Monitor, Terminal } from "lucide-react";
 import Logo from "@/components/Logo";
-import { GITHUB_URL, SH_URL, VERSION } from "@/lib/config";
+import { GITHUB_URL, SH_URL, SITE_URL, VERSION } from "@/lib/config";
 import styles from "./docs.module.css";
 
+const docsDescription =
+  "Complete guide to InterMux on Linux: bind apps to Wi-Fi, Ethernet, or VPNs via CLI and GUI, set per-namespace DNS and speed limits, and route open apps.";
+
 export const metadata: Metadata = {
-  title: "Docs · InterMux",
-  description:
-    "A short guide to InterMux: bind an application to a network interface from the command line, then manage the same bindings in the window.",
+  title: "Documentation & CLI Guide",
+  description: docsDescription,
+  alternates: {
+    canonical: "/docs",
+  },
+  openGraph: {
+    type: "article",
+    url: "/docs",
+    title: "Documentation & CLI Guide · InterMux",
+    description: docsDescription,
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Documentation & CLI Guide · InterMux",
+    description: docsDescription,
+  },
 };
+
+const docsJsonLd = [
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: [
+      {
+        "@type": "ListItem",
+        position: 1,
+        name: "Home",
+        item: `${SITE_URL}/`,
+      },
+      {
+        "@type": "ListItem",
+        position: 2,
+        name: "Documentation",
+        item: `${SITE_URL}/docs`,
+      },
+    ],
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    headline: "Using InterMux: Linux Per-App Network Routing CLI & GUI Guide",
+    description: docsDescription,
+    url: `${SITE_URL}/docs`,
+    author: {
+      "@type": "Person",
+      name: "Rishi Bhati",
+      url: "https://github.com/Rishi-Bhati",
+    },
+    about: {
+      "@type": "SoftwareApplication",
+      name: "InterMux",
+      operatingSystem: "Linux",
+    },
+  },
+];
 
 const toc = [
   { id: "start", label: "Before you start" },
@@ -72,6 +126,10 @@ function Section({ id, children }: { id: string; children: ReactNode }) {
 export default function DocsPage() {
   return (
     <main className={styles.page}>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(docsJsonLd).replace(/</g, "\\u003c") }}
+      />
       <header className={styles.header}>
         <Link href="/" className={styles.brand} aria-label="InterMux home">
           <Logo size={26} />

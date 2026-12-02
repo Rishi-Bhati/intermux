@@ -1,0 +1,28 @@
+# InterMux
+
+> InterMux is a free, open-source (MIT) per-application network manager for Linux. It lets you choose which network interface each application uses—for example, downloads on Ethernet, a browser on Wi-Fi, video calls on a tethered phone, or a single app on a VPN tunnel—without running apps as root.
+
+## Key Links
+
+- Home: https://intermux.me/
+- Documentation & CLI Reference: https://intermux.me/docs
+- Source Code (GitHub): https://github.com/Rishi-Bhati/intermux
+- Releases: https://github.com/Rishi-Bhati/intermux/releases
+- Linux Quick Install Script: https://intermux.me/install.sh
+
+## Core Capabilities
+
+- **Per-app network namespaces**: Launches applications inside isolated Linux network namespaces (`veth` pair, NAT, policy routing) bound to Ethernet, Wi-Fi, USB tethering, or VPN interfaces (`tun`, `tap`, `wg`, `ppp`).
+- **Live session adoption (`intermux adopt`)**: Routes already-running applications without restarting them using cgroup v2 and `nftables` packet marks.
+- **Per-interface DNS & bandwidth limits**: Assigns per-namespace DNS resolvers (`auto`, `cloudflare`, `google`, `quad9`, or custom IPv4 servers) and sets upload/download bandwidth limits (`tc`) per interface.
+- **Public IP verification (`intermux verify`)**: Confirms the external IP address seen from inside any bound interface.
+- **Privilege separation**: Applications always run as your normal user with your own profiles and files. Only network plumbing goes through a small polkit-gated helper.
+- **GUI & CLI**: Includes both a desktop GUI window (`intermux`) and a scriptable CLI (`bind`, `adopt`, `release`, `move`, `dns`, `limit`, `verify`, `status`, `reset`).
+
+## Installation (Linux)
+
+```sh
+curl -fsSL https://intermux.me/install.sh | sh
+```
+
+Requires Linux with `systemd` and two or more network connections (plus cgroup v2 and `nft` for adopting already-running apps). Supports Ubuntu, Debian, Fedora, Arch, openSUSE, and Alpine.

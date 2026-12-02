@@ -8,8 +8,16 @@ export const faqs: Array<{ q: string; a: string }> = [
     a: "No. Nothing is encrypted or tunnelled. It only picks which of your own connections each app uses.",
   },
   {
+    q: "Can I use Wi-Fi and Ethernet at the same time?",
+    a: "Yes. InterMux lets you use multiple connections concurrently on Linux—for example, keeping downloads on Ethernet while your browser uses Wi-Fi and calls use a tethered phone.",
+  },
+  {
+    q: "Can I route only one app through a VPN?",
+    a: "Yes. InterMux supports tun, tap, WireGuard (wg), and PPP interfaces, so you can bind a single app to a VPN tunnel while the rest of your system uses your normal connection.",
+  },
+  {
     q: "What do I need?",
-    a: "Linux with systemd, and two or more connections: Ethernet, Wi-Fi, a tethered phone, a second adapter.",
+    a: "Linux with systemd, and two or more connections: Ethernet, Wi-Fi, a tethered phone, a second adapter, or a VPN interface.",
   },
   {
     q: "Do my apps run as root?",

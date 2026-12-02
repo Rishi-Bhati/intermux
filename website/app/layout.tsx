@@ -17,32 +17,54 @@ const mono = JetBrains_Mono({
 });
 
 const description =
-  "InterMux is a free, open-source network manager for Linux. Choose which connection each app uses: downloads on Ethernet, your browser on Wi-Fi, calls on your tethered phone.";
+  "InterMux is a free, open-source per-app network manager for Linux. Bind each app to Ethernet, Wi-Fi, a tethered phone, or a VPN interface without running apps as root.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
-  title: "InterMux: pick a network for every app on Linux",
+  title: {
+    default: "InterMux: pick a network for every app on Linux",
+    template: "%s · InterMux",
+  },
   description,
   applicationName: "InterMux",
+  authors: [{ name: "Rishi Bhati", url: "https://github.com/Rishi-Bhati" }],
+  creator: "Rishi Bhati",
+  publisher: "InterMux",
+  category: "technology",
   keywords: [
     "InterMux",
     "Linux network manager",
-    "per-app routing",
+    "per-app routing Linux",
     "bind application to network interface",
+    "bind app to Wi-Fi or Ethernet",
     "split tunneling Linux",
-    "network namespace",
-    "policy routing",
+    "route one app through VPN Linux",
+    "Linux network namespace",
+    "policy routing Linux",
     "use Wi-Fi and Ethernet at the same time",
+    "cgroup v2 nftables routing",
   ],
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+      "max-video-preview": -1,
+    },
+  },
   openGraph: {
     type: "website",
+    locale: "en_US",
     siteName: "InterMux",
-    title: "InterMux: pick a network for every app",
+    title: "InterMux: pick a network for every app on Linux",
     description,
   },
   twitter: {
     card: "summary_large_image",
-    title: "InterMux: pick a network for every app",
+    title: "InterMux: pick a network for every app on Linux",
     description,
   },
 };
