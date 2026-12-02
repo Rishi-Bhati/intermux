@@ -13,7 +13,7 @@
 
 <a href="website/public/app-preview/dashboard.webp"><img src="website/public/app-preview/dashboard.webp" width="900" alt="InterMux routes dashboard with apps grouped by interface, a download graph, and connection details"></a>
 
-<sub>InterMux 3.0 preview captured from the Rune desktop app with sample data.</sub>
+<sub>InterMux 3.0 captured from the Rune desktop app with sample data.</sub>
 
 </div>
 
@@ -137,7 +137,7 @@ sudo ./install.sh
 
 Without a `dist/` directory, `install.sh` builds the PyInstaller bundle as your own user (`$SUDO_USER`) in a temporary virtualenv, copies the result to a root-owned staging directory, and then installs it. It needs `python3`, the `venv` module and `tkinter`. If it cannot find a needed tool it prints an install command for your distribution. Re-running the script is safe.
 
-The Rune desktop preview builds separately from the daemon and tray. It needs Rust 1.100.0, `pkg-config`, Wayland and XKB development libraries, and access to the locked Cargo dependencies. On Ubuntu 22.04, install `libwayland-dev` and `libxkbcommon-dev`. At runtime, use `libxkbcommon0`, the Vulkan loader (`libvulkan1`), and a Vulkan driver for your GPU or the software driver in `mesa-vulkan-drivers`. Wayland sessions also need the Wayland client library. A source install can still complete with the Tk interface if the Rune build fails. When Cargo is present, `install.sh` builds Rune by default, which fetches about 150 MB of crates and compiles for several minutes. Pass `--no-rune` (or set `INTERMUX_BUILD_RUNE=0`) to skip it.
+Rune is the default desktop interface. It builds separately from the daemon and tray. It needs Rust 1.100.0, `pkg-config`, Wayland and XKB development libraries, and access to the locked Cargo dependencies. On Ubuntu 22.04, install `libwayland-dev` and `libxkbcommon-dev`. At runtime, use `libxkbcommon0`, the Vulkan loader (`libvulkan1`), and a Vulkan driver for your GPU or the software driver in `mesa-vulkan-drivers`. Wayland sessions also need the Wayland client library. If the Rune build fails, the source install still completes and uses the Tk interface. When Cargo is present, `install.sh` builds Rune by default, which fetches about 150 MB of crates and compiles for several minutes. Pass `--no-rune` (or set `INTERMUX_BUILD_RUNE=0`) to skip it.
 
 For a checkout without an installation, build the preview with `cargo +1.100.0 build --locked --manifest-path rust/intermux-ui/Cargo.toml`, then run `python3 -m intermux` from the checkout. The launcher looks for the native binary in the crate's default Cargo target directory. The Python bridge runs as your own user. Installing InterMux is still required for polkit to find its system helper.
 
@@ -151,7 +151,7 @@ Recipes exist in the repository, but they are starting points that have not been
 | Debian / Ubuntu | `packaging/debian/` | Standard `debian/` directory (control, rules, postinst). |
 | Fedora | `packaging/fedora/intermux.spec` | Needs `python3-pyinstaller` at build time, so it is only buildable from a COPR or private repository that provides it. |
 
-To include Rune in a custom package, point the recipe at a source snapshot that contains `rust/intermux-ui` and follow the same build requirements as above. The existing Arch and Fedora recipes still reference the tagged beta. Enable Rune with `INTERMUX_BUILD_RUNE=1` for `makepkg` or `dpkg-buildpackage`, or with `rpmbuild --with rune` on Fedora. For an offline build, prepare a local Cargo cache or vendor the locked dependencies before entering the build environment.
+Every recipe builds Rune by default through `packaging/linux/build-ui.sh`, with the same build requirements as above. If Rune can't be built (for example, the distribution's Rust is older than 1.100), the package still builds and uses the Tk interface. Set `INTERMUX_BUILD_RUNE=0` for `makepkg` or `dpkg-buildpackage` (or use `rpmbuild --without rune`) to build without Rune, or `INTERMUX_BUILD_RUNE=1` to make a failed Rune build fatal. The Arch and Fedora recipes still point at the 3.0.0-beta.1 tag, which has no `rust/intermux-ui`, so they produce Tk-only packages until the next tag. For an offline build, prepare a local Cargo cache or vendor the locked dependencies before entering the build environment.
 
 ### Uninstall
 
@@ -181,7 +181,7 @@ To go back to 2.2.0, run the same command with `--version 2.2.0`. The one-line i
 
 Start InterMux from your application menu, or run `intermux` in a terminal (no command opens the GUI). Do not run it as root.
 
-Builds with the Rune preview open the routes dashboard. Pick an interface or app to see its details, choose **Route an app** to add a launch, or use **VPN connections** to manage VPN profiles. Build-only and tagged releases without Rune open the Tk interface. If Rune exits before it shows its first frame (no display, a Vulkan or driver error, or a crash), the launcher falls back to Tk. On a laptop with an AMD or Intel GPU driving the display and an NVIDIA GPU beside it, the launcher also opens Tk when the display GPU has no Vulkan driver, because Rune would otherwise keep the NVIDIA GPU awake. Install your distribution's Mesa Vulkan driver (`mesa-vulkan-drivers`, `vulkan-radeon` or `vulkan-intel`) to use Rune there. To choose Tk explicitly, run `INTERMUX_GUI=tk intermux` after closing any existing InterMux window. Use `INTERMUX_GUI=rune intermux` to surface native startup errors.
+InterMux opens the Rune routes dashboard. Pick an interface or app to see its details, choose **Route an app** to add a launch, or use **VPN connections** to manage VPN profiles. Tk is the fallback: builds without Rune, including the 3.0.0-beta.1 tag, open the Tk interface. If Rune exits before it shows its first frame (no display, a Vulkan or driver error, or a crash), the launcher falls back to Tk. On a laptop with an AMD or Intel GPU driving the display and an NVIDIA GPU beside it, the launcher also opens Tk when the display GPU has no Vulkan driver, because Rune would otherwise keep the NVIDIA GPU awake. Install your distribution's Mesa Vulkan driver (`mesa-vulkan-drivers`, `vulkan-radeon` or `vulkan-intel`) to use Rune there. To choose Tk explicitly, run `INTERMUX_GUI=tk intermux` after closing any existing InterMux window. Use `INTERMUX_GUI=rune intermux` to surface native startup errors.
 
 ### Tk interface in the stable release
 
@@ -325,7 +325,7 @@ intermux/
   system/      namespaces, firewall, routing, running-app adoption, deps, safe file operations
   dnsconf.py   DNS presets and validation
   ui/          Tk GUI (main window, dialogs, graphs, picker, history, VPN and report dialogs, theme, worker)
-rust/intermux-ui/  Rune desktop preview
+rust/intermux-ui/  Rune desktop interface (the default UI)
 get/           one-line installers (install.sh for Linux, install.ps1 for Windows)
 packaging/
   linux/       polkit policy, desktop entry, icon, metainfo, systemd unit and preset

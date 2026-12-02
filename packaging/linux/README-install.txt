@@ -21,7 +21,8 @@ Verify the tarball with the .sha256 file published next to it first.
 Requirements
   iproute2, iptables, procps (sysctl), util-linux (runuser), polkit
   (pkexec), xdg-utils. A systemd host is needed for the routing watcher.
-  The Rune GUI needs XKB, Vulkan, and a GPU or software Vulkan driver.
+  The Rune GUI (the default) needs XKB, Vulkan, and a GPU or software
+  Vulkan driver. Without them InterMux opens the Tk interface instead.
   On Ubuntu 22.04: libxkbcommon0, libvulkan1 and mesa-vulkan-drivers.
   Wayland sessions also need libwayland-client0.
 

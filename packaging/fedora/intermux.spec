@@ -6,7 +6,8 @@
 # publish them as Provides or derive Requires from them.
 %global __provides_exclude_from ^%{_prefix}/lib/intermux/.*$
 %global __requires_exclude_from ^%{_prefix}/lib/intermux/.*$
-%bcond_with rune
+# Rune is the default interface; build with --without rune for a Tk-only package.
+%bcond_without rune
 
 # NOTE: python3-pyinstaller is NOT in the official Fedora/EPEL repositories;
 # this spec is only buildable from a COPR or private repo that provides it
@@ -76,7 +77,10 @@ for bin in intermuxd intermux-tray; do
     fi
 done
 %if %{with rune}
-sh packaging/linux/build-ui.sh "$PWD/dist/intermux" "$PWD/cargo-ui-target"
+# A source tarball without rust/intermux-ui (the 3.0.0-beta.1 tag) keeps the Tk interface.
+if [ -f packaging/linux/build-ui.sh ]; then
+    sh packaging/linux/build-ui.sh "$PWD/dist/intermux" "$PWD/cargo-ui-target"
+fi
 %endif
 
 %install

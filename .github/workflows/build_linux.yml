@@ -14,11 +14,6 @@ on:
   release:
     types: [published]
   workflow_dispatch:
-    inputs:
-      rune:
-        description: "Bundle the Rune desktop interface (it becomes the default UI for this build)"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -29,9 +24,6 @@ jobs:
     runs-on: ubuntu-22.04
     env:
       TARBALL: intermux-linux-x86_64.tar.gz
-      # Rune ships only when a release opts in: a manual run with "rune" checked, or the repository
-      # variable INTERMUX_BUILD_RUNE=1 (set it for the v3 beta). Otherwise the bundle keeps the Tk UI.
-      BUILD_RUNE: ${{ (inputs.rune || vars.INTERMUX_BUILD_RUNE == '1') && '1' || '0' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4  # TODO: pin to a commit SHA
@@ -71,8 +63,10 @@ jobs:
           install -m 0755 rust/target/release/intermuxd dist/intermux/
           install -m 0755 rust/target/release/intermux-tray dist/intermux/
 
+      # Rune is the default interface, so a release must contain it; Tk stays in the bundle as the fallback.
       - name: Build Rune desktop interface
-        if: env.BUILD_RUNE == '1'
+        env:
+          INTERMUX_BUILD_RUNE: "1"
         run: |
           rustup toolchain install 1.100.0 --profile minimal
           sh packaging/linux/build-ui.sh dist/intermux "${RUNNER_TEMP}/intermux-ui-target"
