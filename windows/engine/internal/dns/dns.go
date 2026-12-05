@@ -8,9 +8,12 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Rishi-Bhati/intermux/windows/engine/internal/nics"
 )
 
 const (
@@ -35,7 +38,43 @@ type Dialer interface {
 	ListenUDP(ctx context.Context, ifIndex uint32, network string) (net.PacketConn, error)
 }
 
-// ValidateServer validates a single upstream IPv4 DNS server address (matching intermux/dnsconf.py).
+// Flush invalidates the Windows system DNS resolver cache (DnsFlushResolverCache).
+func Flush() {
+	FlushSystemCache()
+}
+
+// IsDNSClientService reports whether exePath is the Windows DNS Client service (svchost.exe).
+func IsDNSClientService(exePath string) bool {
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(exePath), "/", `\`))
+	if norm == "" {
+		return false
+	}
+	norm = filepath.Clean(norm)
+	return norm == `c:\windows\system32\svchost.exe` || strings.HasSuffix(norm, `\windows\system32\svchost.exe`)
+}
+
+// PolicyInput holds the inputs needed to decide upstream DNS servers and egress adapter.
+type PolicyInput struct {
+	Bound         bool
+	BoundIface    string
+	BoundTarget   nics.PinnedTarget
+	BoundNICDNS   []string
+	DefaultIface  string
+	DefaultTarget nics.PinnedTarget
+	DefaultNICDNS []string
+	ExePath       string
+}
+
+// PolicyDecision is the resolved egress target and upstream DNS server list for a port-53 query.
+type PolicyDecision struct {
+	Iface     string
+	Target    nics.PinnedTarget
+	Servers   []string
+	IsDefault bool
+	IsSvchost bool
+}
+
+// ValidateServer validates a single upstream IPv4 DNS server address.
 func ValidateServer(raw string) (string, error) {
 	addr, err := netip.ParseAddr(strings.TrimSpace(raw))
 	if err != nil || !addr.Is4() {
@@ -45,7 +84,6 @@ func ValidateServer(raw string) (string, error) {
 		addr.IsMulticast() || addr.IsUnspecified() || addr.String() == "255.255.255.255" {
 		return "", fmt.Errorf("DNS server %q is not a valid unicast upstream address", raw)
 	}
-	// Reject 240.0.0.0/4 reserved space (except 255 already handled).
 	b := addr.As4()
 	if b[0] >= 240 {
 		return "", fmt.Errorf("DNS server %q is in reserved IPv4 range", raw)
@@ -53,7 +91,7 @@ func ValidateServer(raw string) (string, error) {
 	return addr.String(), nil
 }
 
-// ValidateServers validates 1..4 unique IPv4 DNS server strings (or resolves a preset name).
+// ValidateServers validates 1..4 unique IPv4 DNS server strings.
 func ValidateServers(servers []string) ([]string, error) {
 	if len(servers) == 0 || len(servers) > MaxServers {
 		return nil, fmt.Errorf("provide 1 to %d DNS servers", MaxServers)
@@ -74,7 +112,45 @@ func ValidateServers(servers []string) ([]string, error) {
 	return out, nil
 }
 
-// BuildProbeQuery builds the exact 17-byte root-NS DNS query used by InterMux Linux (QID=0x494D).
+func validateAdapterUpstream(raw string, allowV6 bool) (string, bool) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(raw))
+	if err != nil {
+		return "", false
+	}
+	if addr.Is4() {
+		norm, verr := ValidateServer(raw)
+		return norm, verr == nil
+	}
+	if !allowV6 || !addr.Is6() {
+		return "", false
+	}
+	if addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() || addr.IsUnspecified() || addr.IsPrivate() {
+		return "", false
+	}
+	return addr.String(), true
+}
+
+func dedupUpstreams(allowV6 bool, lists ...[]string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, list := range lists {
+		for _, s := range list {
+			norm, ok := validateAdapterUpstream(s, allowV6)
+			if !ok {
+				continue
+			}
+			if _, exists := seen[norm]; exists {
+				continue
+			}
+			seen[norm] = struct{}{}
+			out = append(out, norm)
+		}
+	}
+	return out
+}
+
+// BuildProbeQuery builds the 17-byte root-NS DNS query (QID=0x494D).
 func BuildProbeQuery() []byte {
 	return []byte{
 		0x49, 0x4D, // ID = 0x494D ("IM")
@@ -161,18 +237,68 @@ func (m *Manager) ClearPolicy(iface string) {
 	m.mu.Unlock()
 }
 
-// ServersFor returns configured servers for iface, falling back to fallbackServers or PublicFallback.
-func (m *Manager) ServersFor(iface string, fallbackServers []string) []string {
+// HasPolicy reports whether iface has an explicit DNS override stored.
+func (m *Manager) HasPolicy(iface string) ([]string, bool) {
 	m.mu.RLock()
 	cfg, ok := m.configs[iface]
 	m.mu.RUnlock()
-	if ok && len(cfg.Servers) > 0 {
-		return append([]string(nil), cfg.Servers...)
+	if !ok || len(cfg.Servers) == 0 {
+		return nil, false
+	}
+	return append([]string(nil), cfg.Servers...), true
+}
+
+// ServersFor returns configured servers for iface, falling back to fallbackServers or PublicFallback.
+func (m *Manager) ServersFor(iface string, fallbackServers []string) []string {
+	if configured, ok := m.HasPolicy(iface); ok {
+		return configured
 	}
 	if len(fallbackServers) > 0 {
 		return append([]string(nil), fallbackServers...)
 	}
 	return append([]string(nil), PublicFallback...)
+}
+
+// ResolvePolicy determines which adapter and upstream DNS servers should serve a DNS query:
+//   - Unbound processes and svchost.exe (DNS Client) use the default adapter's DNS servers,
+//     falling back to 1.1.1.1 / 9.9.9.9, pinned to the default adapter.
+//   - Bound processes use the binding's configured DNS setting (or that adapter's own DNS servers
+//     when automatic/unconfigured), pinned to the bound adapter.
+func (m *Manager) ResolvePolicy(in PolicyInput) PolicyDecision {
+	svchost := IsDNSClientService(in.ExePath)
+	if !in.Bound || svchost {
+		allowV6 := in.DefaultTarget.LocalV6.IsValid()
+		servers := dedupUpstreams(allowV6, in.DefaultNICDNS, PublicFallback)
+		if len(servers) == 0 {
+			servers = append([]string(nil), PublicFallback...)
+		}
+		return PolicyDecision{
+			Iface:     in.DefaultIface,
+			Target:    in.DefaultTarget,
+			Servers:   servers,
+			IsDefault: true,
+			IsSvchost: svchost,
+		}
+	}
+
+	if configured, ok := m.HasPolicy(in.BoundIface); ok {
+		return PolicyDecision{
+			Iface:   in.BoundIface,
+			Target:  in.BoundTarget,
+			Servers: configured,
+		}
+	}
+
+	allowV6 := in.BoundTarget.LocalV6.IsValid()
+	servers := dedupUpstreams(allowV6, in.BoundNICDNS, PublicFallback)
+	if len(servers) == 0 {
+		servers = append([]string(nil), PublicFallback...)
+	}
+	return PolicyDecision{
+		Iface:   in.BoundIface,
+		Target:  in.BoundTarget,
+		Servers: servers,
+	}
 }
 
 // Snapshot returns current DNS server lists per interface.
@@ -204,13 +330,17 @@ func (m *Manager) ProbeServers(ctx context.Context, ifIndex uint32, servers []st
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			pc, err := m.dialer.ListenUDP(ctx, ifIndex, "udp4")
+			udpNet := "udp4"
+			if addr, err := netip.ParseAddr(srv); err == nil && addr.Is6() {
+				udpNet = "udp6"
+			}
+			pc, err := m.dialer.ListenUDP(ctx, ifIndex, udpNet)
 			if err != nil {
 				return
 			}
 			defer pc.Close()
 			_ = pc.SetDeadline(time.Now().Add(timeout))
-			dst, err := net.ResolveUDPAddr("udp4", net.JoinHostPort(srv, "53"))
+			dst, err := net.ResolveUDPAddr(udpNet, net.JoinHostPort(srv, "53"))
 			if err != nil {
 				return
 			}
@@ -240,8 +370,35 @@ func (m *Manager) ProbeServers(ctx context.Context, ifIndex uint32, servers []st
 	return answering
 }
 
+func (m *Manager) listenUDP(ctx context.Context, target nics.PinnedTarget, network string) (net.PacketConn, error) {
+	if td, ok := m.dialer.(nics.TargetDialer); ok {
+		return td.ListenUDPTarget(ctx, target, network)
+	}
+	idx := target.IfIndex
+	if network == "udp6" && target.IfIndex6 != 0 {
+		idx = target.IfIndex6
+	}
+	return m.dialer.ListenUDP(ctx, idx, network)
+}
+
+func (m *Manager) dialTCP(ctx context.Context, target nics.PinnedTarget, network, addr string) (net.Conn, error) {
+	if td, ok := m.dialer.(nics.TargetDialer); ok {
+		return td.DialTCPTarget(ctx, target, network, addr)
+	}
+	idx := target.IfIndex
+	if network == "tcp6" && target.IfIndex6 != 0 {
+		idx = target.IfIndex6
+	}
+	return m.dialer.DialTCP(ctx, idx, network, addr)
+}
+
 // ForwardUDP forwards a raw port-53 DNS datagram to the first responsive upstream server over ifIndex.
 func (m *Manager) ForwardUDP(ctx context.Context, payload []byte, ifIndex uint32, upstreams []string) ([]byte, error) {
+	return m.ForwardUDPTarget(ctx, payload, nics.PinnedTarget{IfIndex: ifIndex}, upstreams)
+}
+
+// ForwardUDPTarget forwards a raw port-53 DNS datagram using a bound/pinned TargetDialer socket.
+func (m *Manager) ForwardUDPTarget(ctx context.Context, payload []byte, target nics.PinnedTarget, upstreams []string) ([]byte, error) {
 	if m.dialer == nil {
 		return nil, errors.New("dns dialer unavailable")
 	}
@@ -254,13 +411,17 @@ func (m *Manager) ForwardUDP(ctx context.Context, payload []byte, ifIndex uint32
 	txID := binary.BigEndian.Uint16(payload[:2])
 	var lastErr error
 	for _, srv := range upstreams {
-		pc, err := m.dialer.ListenUDP(ctx, ifIndex, "udp4")
+		udpNet := "udp4"
+		if addr, err := netip.ParseAddr(srv); err == nil && addr.Is6() {
+			udpNet = "udp6"
+		}
+		pc, err := m.listenUDP(ctx, target, udpNet)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 		_ = pc.SetDeadline(time.Now().Add(2500 * time.Millisecond))
-		dst, err := net.ResolveUDPAddr("udp4", net.JoinHostPort(srv, "53"))
+		dst, err := net.ResolveUDPAddr(udpNet, net.JoinHostPort(srv, "53"))
 		if err != nil {
 			_ = pc.Close()
 			lastErr = err
@@ -290,46 +451,74 @@ func (m *Manager) ForwardUDP(ctx context.Context, payload []byte, ifIndex uint32
 	return nil, lastErr
 }
 
-// ForwardTCP relays framed RFC 1035 TCP port-53 messages between clientConn and an upstream DNS server.
-func (m *Manager) ForwardTCP(ctx context.Context, clientConn net.Conn, ifIndex uint32, upstreams []string) error {
+// DialTCPTarget opens a pinned TCP connection to the first reachable upstream port-53 server.
+func (m *Manager) DialTCPTarget(ctx context.Context, target nics.PinnedTarget, upstreams []string) (net.Conn, error) {
 	if m.dialer == nil {
-		return errors.New("dns dialer unavailable")
+		return nil, errors.New("dns dialer unavailable")
 	}
 	if len(upstreams) == 0 {
 		upstreams = PublicFallback
 	}
-	var upConn net.Conn
 	var lastErr error
 	for _, srv := range upstreams {
-		c, err := m.dialer.DialTCP(ctx, ifIndex, "tcp4", net.JoinHostPort(srv, "53"))
+		tcpNet := "tcp4"
+		if addr, err := netip.ParseAddr(srv); err == nil && addr.Is6() {
+			tcpNet = "tcp6"
+		}
+		c, err := m.dialTCP(ctx, target, tcpNet, net.JoinHostPort(srv, "53"))
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		upConn = c
-		break
+		return c, nil
 	}
-	if upConn == nil {
-		if lastErr == nil {
-			lastErr = errors.New("no upstream DNS server reachable over TCP")
-		}
-		return lastErr
+	if lastErr == nil {
+		lastErr = errors.New("no upstream DNS server reachable over TCP")
 	}
-	defer upConn.Close()
+	return nil, lastErr
+}
 
+// RelayTCP copies framed RFC 1035 TCP DNS streams between clientConn and upConn with half-close support.
+func RelayTCP(ctx context.Context, clientConn, upConn net.Conn) error {
+	defer upConn.Close()
+	type closeWriter interface {
+		CloseWrite() error
+	}
 	errCh := make(chan error, 2)
 	go func() {
 		_, err := io.Copy(upConn, clientConn)
+		if cw, ok := upConn.(closeWriter); ok {
+			_ = cw.CloseWrite()
+		}
 		errCh <- err
 	}()
 	go func() {
 		_, err := io.Copy(clientConn, upConn)
+		if cw, ok := clientConn.(closeWriter); ok {
+			_ = cw.CloseWrite()
+		}
 		errCh <- err
 	}()
-	select {
-	case err := <-errCh:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
+
+	var firstErr error
+	for i := 0; i < 2; i++ {
+		select {
+		case err := <-errCh:
+			if firstErr == nil && err != nil {
+				firstErr = err
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
+	return firstErr
+}
+
+// ForwardTCP relays framed RFC 1035 TCP port-53 messages between clientConn and an upstream DNS server.
+func (m *Manager) ForwardTCP(ctx context.Context, clientConn net.Conn, ifIndex uint32, upstreams []string) error {
+	upConn, err := m.DialTCPTarget(ctx, nics.PinnedTarget{IfIndex: ifIndex}, upstreams)
+	if err != nil {
+		return err
+	}
+	return RelayTCP(ctx, clientConn, upConn)
 }
