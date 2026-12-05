@@ -1,6 +1,6 @@
 # InterMux for Windows, v3: plan
 
-Status: plan only. Nothing below is built yet, except the base commit on `feat/windows-v3`, which imports the Go engine from `feat/windows-2.2.1` and removes the old SOCKS proxy edition.
+Status: in progress. Go stays for the engine (gVisor speed and maturity); the Rust window carries it inside one exe. The base is the base commit on `feat/windows-v3`, which imports the Go engine from `feat/windows-2.2.1` and removes the old SOCKS proxy edition.
 
 ## 1. Goal
 
@@ -60,8 +60,8 @@ The InterMux code is written fresh. No code is copied from these projects.
 
 ```
 InterMux.exe  (Rust, Rune window, runs as the user)
- ├─ embedded: intermux-net.exe (Go, which embeds wintun.dll)
- ├─ child:  intermux-net.exe gui-bridge  (runs as the user; NDJSON over stdio, same protocol as intermux/gui_bridge.py)
+ ├─ embedded: intermux-net.exe (Go, which embeds wintun.dll), written only by setup
+ ├─ child:  C:\Program Files\InterMux\intermux-net.exe gui-bridge  (runs as the user; NDJSON over stdio, same protocol as intermux/gui_bridge.py)
  │            ├─ starts the apps as the user (created suspended, registered, then resumed)
  │            └─ talks to the service over a named pipe
  └─ once:   InterMux.exe --setup  (elevated by UAC) installs the service
@@ -76,15 +76,15 @@ InterMuxEngine service (C:\Program Files\InterMux\intermux-net.exe service-run, 
 ### 4.1 First run and setup
 
 1. The user double-clicks `InterMux.exe`. The Rune window opens straight away.
-2. `InterMux.exe` writes its embedded engine to `%LOCALAPPDATA%\InterMux\bin\<version>\intermux-net.exe` if it's missing or its hash differs. Then it starts it as `gui-bridge`. The bridge runs as the user.
-3. The bridge reports `engine: {installed, running, version, needs_setup}` in `snapshot`. If setup is needed, the window shows one button: **Set up InterMux** (administrator, one time).
-4. That button sends the bridge op `setup_engine`. The bridge runs `InterMux.exe --setup` through UAC, using the path the window passed in `INTERMUX_LAUNCHER`, and waits for it.
+2. The window checks for `C:\Program Files\InterMux\intermux-net.exe`, the `InterMuxEngine` service, and that the installed engine's version matches the one embedded in `InterMux.exe`. Nothing is unpacked into the user's folders, so no exe ever runs from a user-writable directory.
+3. If any check fails, the window shows one screen with one button: **Set up InterMux** (administrator, one time).
+4. The button runs `InterMux.exe --setup` through UAC (`ShellExecuteExW`, verb `runas`) and waits for it.
 5. The elevated `InterMux.exe --setup` then:
    - copies itself to `C:\Program Files\InterMux\InterMux.exe`;
-   - writes the engine there;
+   - writes the embedded engine there;
    - runs `intermux-net.exe service install`, which writes `wintun.dll` beside itself, creates the service with a start permission for Authenticated Users, starts it, and adds a Start menu shortcut and an "Apps & features" entry.
-6. Later launches need no prompt. The bridge starts the service if it's stopped.
-7. When the engine version doesn't match, the window asks for setup again. That's one prompt per upgrade.
+6. The window then starts `C:\Program Files\InterMux\intermux-net.exe gui-bridge` as the user, with `INTERMUX_LAUNCHER` set. Later launches need no prompt, and the bridge starts the service if it's stopped.
+7. When a newer `InterMux.exe` carries a newer engine, step 2 fails on the version check and the window asks for setup again. That's one prompt per upgrade. The bridge's `setup_engine` op does the same UAC step from inside a running session.
 
 Uninstall goes through "Apps & features" and runs `intermux-net.exe uninstall`. It stops and deletes the service, restores routes, removes the Wintun adapter and the files, and removes the shortcut.
 
@@ -138,7 +138,7 @@ It speaks the same protocol as `intermux/gui_bridge.py`: version 1, NDJSON, the 
 
 - Put `#[cfg(unix)]` on the `getuid` check and the `INTERMUX_UI_READY_FD` code. Windows has no Tk fallback, because the window is the only UI.
 - On Windows, `bridge_command()` uses the extracted engine with `gui-bridge` and sets `INTERMUX_LAUNCHER`.
-- Embed the engine with `include_bytes!` from a path set at build time (`INTERMUX_ENGINE_EXE`). Extract it, check its SHA-256, and handle `--setup`.
+- Embed the engine with `include_bytes!` from a path set at build time (`INTERMUX_ENGINE_EXE`). Write it only during `--setup`, into Program Files. Show the setup screen before any bridge exists.
 - Show a setup banner or button while `engine.needs_setup` is true. Hide the VPN page and the passwordless switch when the snapshot says they're unavailable.
 - Add a Windows app manifest (`asInvoker`, per-monitor DPI aware), an icon and version info. Use the GUI subsystem, so no console window appears.
 - wgpu falls back to DX12, then WARP software rendering, then GL, so VMs without a GPU still get a window.
