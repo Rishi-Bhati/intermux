@@ -263,6 +263,8 @@ func (p *SystemProvider) listWithMeta(ctx context.Context, includeAll bool) ([]N
 		})
 	}
 
+	ApplySSIDs(allNICs, currentSSIDs())
+
 	bestV4, _, hasBestV4 := SelectDefaultRouteAdapter(v4Routes, metas, 4)
 
 	sort.SliceStable(allNICs, func(i, j int) bool {

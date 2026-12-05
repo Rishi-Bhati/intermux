@@ -44,6 +44,17 @@ type NICInfo struct {
 	RxBytes       uint64   `json:"rx_bytes"`
 	TxBytes       uint64   `json:"tx_bytes"`
 	DefaultRoute  bool     `json:"default_route"`
+	// SSID is the Wi-Fi network the adapter is connected to; empty (sent as null) when the
+	// adapter is not Wi-Fi, not connected, or the WLAN service is missing.
+	SSID *string `json:"ssid"`
+}
+
+// SSIDString returns the SSID or "".
+func (n NICInfo) SSIDString() string {
+	if n.SSID == nil {
+		return ""
+	}
+	return *n.SSID
 }
 
 // PrimaryIPv4 returns the adapter's first usable non-link-local IPv4 unicast address.
