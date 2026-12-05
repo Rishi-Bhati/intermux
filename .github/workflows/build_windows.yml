@@ -1,70 +1,101 @@
-name: Build InterMux Windows .exe
+name: Build InterMux Windows
 
-# Triggers:
-#   - Every push to main that touches windows/ code
-#   - Every release published (attaches the .exe to the release)
-#   - Manual run from the Actions tab
+# One file, InterMux.exe: the Rune window, the bridge, setup, and the embedded Go engine.
 on:
   push:
-    branches: [main]
+    branches: [main, feat/windows-v3]
     paths:
       - "windows/**"
+      - "rust/intermux-ui/**"
+      - "scripts/**"
       - ".github/workflows/build_windows.yml"
-  release:
-    types: [published]
-  workflow_dispatch:   # manual trigger
+    tags: ["windows-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  build-windows-exe:
-    name: Build InterMux.exe on Windows
-    runs-on: windows-latest   # ← real Windows VM — produces genuine .exe
+  build-windows:
+    name: Build and smoke-test InterMux.exe
+    runs-on: windows-latest   # a real Windows VM; the runner account is an administrator
+    permissions:
+      contents: write         # attach the exe to a release
 
     steps:
-      # 1. Check out the repo
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Set up Python (matches our minimum requirement)
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
-          python-version: "3.11"
-          cache: pip
+          go-version-file: windows/engine/go.mod
+          cache-dependency-path: windows/engine/go.sum
 
-      # 3. Install dependencies
-      - name: Install Python dependencies
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/intermux-ui
+
+      - name: Build InterMux.exe
+        shell: pwsh
+        run: ./scripts/build-windows.ps1
+
+      - name: Smoke test, version
+        shell: pwsh
         run: |
-          python -m pip install --upgrade pip
-          pip install psutil pyinstaller
-        working-directory: windows
+          # InterMux.exe is a GUI-subsystem program, so wait for it explicitly and read its redirected output.
+          $exe = (Resolve-Path ./dist/InterMux.exe).Path
+          $p = Start-Process -FilePath $exe -ArgumentList "--version" -Wait -PassThru -RedirectStandardOutput version.txt
+          $out = Get-Content version.txt -Raw
+          Write-Host $out
+          if ($p.ExitCode -ne 0 -or $out -notmatch 'InterMux \d') { throw "unexpected --version result" }
 
-      # 4. Build the executable using our spec file
-      - name: Build InterMux.exe with PyInstaller
+      - name: Smoke test, setup installs and starts the service
+        shell: pwsh
         run: |
-          pyinstaller windows/intermux_windows.spec
-        working-directory: ${{ github.workspace }}
+          $exe = (Resolve-Path ./dist/InterMux.exe).Path
+          $p = Start-Process -FilePath $exe -ArgumentList "--setup" -Wait -PassThru
+          if ($p.ExitCode -ne 0) {
+            if (Test-Path "$env:ProgramData\InterMux\setup.log") { Get-Content "$env:ProgramData\InterMux\setup.log" -Tail 40 }
+            if (Test-Path "$env:ProgramData\InterMux\logs\engine.log") { Get-Content "$env:ProgramData\InterMux\logs\engine.log" -Tail 40 }
+            throw "setup exited with $($p.ExitCode)"
+          }
+          $state = sc.exe query InterMuxEngine | Out-String
+          Write-Host $state
+          if ($state -notmatch 'RUNNING') { throw "InterMuxEngine is not running" }
+          if (-not (Test-Path "$env:ProgramFiles\InterMux\wintun.dll")) { throw "wintun.dll was not installed" }
+          if (-not (Test-Path "$env:ProgramFiles\InterMux\InterMux.exe")) { throw "InterMux.exe was not installed" }
 
-      # 5. Rename for clarity and verify
-      - name: Verify output
+      - name: Smoke test, engine pipe answers
+        shell: pwsh
+        run: ./scripts/pipe-ping.ps1
+
+      - name: Smoke test, uninstall removes the service
+        shell: pwsh
         run: |
-          dir dist\
-          echo "Build complete: dist\InterMux.exe"
-        shell: cmd
+          $exe = "$env:ProgramFiles\InterMux\InterMux.exe"
+          $p = Start-Process -FilePath $exe -ArgumentList "--uninstall","--quiet" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstall exited with $($p.ExitCode)" }
+          sc.exe query InterMuxEngine | Out-Null
+          if ($LASTEXITCODE -eq 0) { throw "the InterMuxEngine service still exists" }
 
-      # 6. Upload as a workflow artifact (downloadable from the Actions tab)
-      - name: Upload InterMux.exe as artifact
+      - name: Upload InterMux.exe
         uses: actions/upload-artifact@v4
         with:
-          name: InterMux-Windows-exe
+          name: InterMux-Windows
           path: dist/InterMux.exe
           retention-days: 30
           if-no-files-found: error
 
-      # 7. On tagged releases: attach the .exe directly to the GitHub Release
-      - name: Attach .exe to GitHub Release
-        if: github.event_name == 'release'
+      - name: Attach InterMux.exe to the release
+        if: startsWith(github.ref, 'refs/tags/windows-v')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/InterMux.exe
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          prerelease: ${{ contains(github.ref_name, 'beta') }}

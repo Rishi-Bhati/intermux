@@ -52,6 +52,11 @@ fn api<T>(result: windows::core::Result<T>, what: &str) -> Result<T, String> {
     result.map_err(|e| format!("{what} failed: {e}"))
 }
 
+/// `--quiet` suppresses the final message box (used by automated runs).
+fn is_quiet() -> bool {
+    std::env::args().any(|arg| arg == "--quiet")
+}
+
 /// Runs the elevated copy of this exe with `flag` and returns its exit code.
 fn relaunch_elevated(flag: &str) -> u8 {
     // A copy that was already relaunched and still has no administrator token must not loop.
@@ -59,7 +64,8 @@ fn relaunch_elevated(flag: &str) -> u8 {
         return NOT_ELEVATED;
     }
     let Ok(exe) = std::env::current_exe() else { return 1 };
-    match shell::run_elevated(&exe, &format!("{flag} --elevated")) {
+    let quiet = if is_quiet() { " --quiet" } else { "" };
+    match shell::run_elevated(&exe, &format!("{flag} --elevated{quiet}")) {
         Ok(code) => code.min(255) as u8,
         Err(_) => 1,
     }
@@ -100,6 +106,7 @@ pub fn run_uninstall() -> u8 {
     let log = Log::new(paths::setup_log());
     log.line("uninstall");
     match uninstall(&log) {
+        Ok(()) if is_quiet() => 0,
         Ok(()) => {
             shell::message(
                 "InterMux",
