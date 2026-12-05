@@ -18,6 +18,7 @@ env/
 # PyInstaller build artifacts (build outputs are never committed)
 build/
 dist/
+dist-windows/
 dist/intermux/
 *.spec.bak
 
