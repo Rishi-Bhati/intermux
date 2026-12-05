@@ -1,6 +1,6 @@
 # InterMux for Windows, v3: plan
 
-Status: in progress. Go stays for the engine (gVisor speed and maturity); the Rust window carries it inside one exe. The base is the base commit on `feat/windows-v3`, which imports the Go engine from `feat/windows-2.2.1` and removes the old SOCKS proxy edition.
+Status: in progress. Language rule: the engine's data plane stays Go because it is built on gVisor; all other new code is Rust inside InterMux.exe (window, bridge, setup, uninstall). The base is the base commit on `feat/windows-v3`, which imports the Go engine from `feat/windows-2.2.1` and removes the old SOCKS proxy edition.
 
 ## 1. Goal
 
@@ -59,18 +59,20 @@ The InterMux code is written fresh. No code is copied from these projects.
 ## 4. Architecture
 
 ```
-InterMux.exe  (Rust, Rune window, runs as the user)
- ├─ embedded: intermux-net.exe (Go, which embeds wintun.dll), written only by setup
- ├─ child:  C:\Program Files\InterMux\intermux-net.exe gui-bridge  (runs as the user; NDJSON over stdio, same protocol as intermux/gui_bridge.py)
- │            ├─ starts the apps as the user (created suspended, registered, then resumed)
- │            └─ talks to the service over a named pipe
- └─ once:   InterMux.exe --setup  (elevated by UAC) installs the service
+InterMux.exe  (Rust, runs as the user)
+ ├─ the Rune window
+ ├─ child: InterMux.exe --bridge   (Rust; NDJSON over stdio, same protocol as intermux/gui_bridge.py)
+ │           ├─ starts the apps as the user (created suspended, registered, then resumed)
+ │           └─ talks to the service over the named pipe
+ ├─ embedded: intermux-net.exe (Go engine) and wintun.dll, written only by setup
+ └─ once: InterMux.exe --setup (elevated by UAC) installs the files and the service
+          InterMux.exe --uninstall (from Apps & features) removes everything
 
-InterMuxEngine service (C:\Program Files\InterMux\intermux-net.exe service-run, LocalSystem)
+InterMuxEngine service (C:\Program Files\InterMux\intermux-net.exe service run, LocalSystem, Go)
  ├─ Wintun adapter "InterMux", up only while at least one binding exists
  ├─ gVisor stack, owning-process lookup, per-binding rules, DNS, speed limits, counters
- └─ named pipe \\.\pipe\InterMux\engine: SYSTEM and Administrators full; signed-in users read/write;
-    every request is checked against the caller's SID
+ └─ named pipe \\.\pipe\InterMux\engine: SYSTEM and Administrators full; Authenticated Users
+    read/write data only (no new pipe instances); every request is checked against the caller's SID
 ```
 
 ### 4.1 First run and setup
@@ -82,11 +84,11 @@ InterMuxEngine service (C:\Program Files\InterMux\intermux-net.exe service-run, 
 5. The elevated `InterMux.exe --setup` then:
    - copies itself to `C:\Program Files\InterMux\InterMux.exe`;
    - writes the embedded engine there;
-   - runs `intermux-net.exe service install`, which writes `wintun.dll` beside itself, creates the service with a start permission for Authenticated Users, starts it, and adds a Start menu shortcut and an "Apps & features" entry.
-6. The window then starts `C:\Program Files\InterMux\intermux-net.exe gui-bridge` as the user, with `INTERMUX_LAUNCHER` set. Later launches need no prompt, and the bridge starts the service if it's stopped.
+   - writes `wintun.dll` there, creates or updates the service with a start permission for Authenticated Users, starts it, and adds a Start menu shortcut and an "Apps & features" entry.
+6. The window then starts `InterMux.exe --bridge` as the user, with `INTERMUX_LAUNCHER` set. Later launches need no prompt, and the bridge starts the service if it's stopped.
 7. When a newer `InterMux.exe` carries a newer engine, step 2 fails on the version check and the window asks for setup again. That's one prompt per upgrade. The bridge's `setup_engine` op does the same UAC step from inside a running session.
 
-Uninstall goes through "Apps & features" and runs `intermux-net.exe uninstall`. It stops and deletes the service, restores routes, removes the Wintun adapter and the files, and removes the shortcut.
+Uninstall goes through "Apps & features" and runs `InterMux.exe --uninstall`. It stops and deletes the service, restores routes, removes the Wintun adapter and the files, and removes the shortcut.
 
 ### 4.2 Starting a bound app
 
@@ -118,7 +120,7 @@ Child processes are covered by following parent PIDs in the process snapshot. Br
 - Most Windows apps resolve names through the DNS Client service (`svchost.exe`). Those queries go through the default adapter's DNS servers, with a public resolver as fallback. Per-app DNS isolation therefore holds for apps that do their own DNS or DoH. The UI states this in one line, as the Linux edition's DNS hint does.
 - The InterMux adapter's DNS server is set to the engine's address, so Windows sends queries into Wintun while a binding exists.
 
-## 6. The Go bridge (`intermux-net.exe gui-bridge`)
+## 6. The bridge (`InterMux.exe --bridge`, Rust)
 
 It speaks the same protocol as `intermux/gui_bridge.py`: version 1, NDJSON, the same request checks and the same three queues (snapshot, reads, actions). The Rune window needs no protocol changes. The table maps each operation to its Windows version.
 
@@ -171,16 +173,16 @@ Each worker gets its own git worktree and branch from `feat/windows-v3` and a wr
 
 | Work item | Scope | Files |
 |------|-------|-------|
-| W1 Engine data plane | Section 5 and 5.1 | `windows/engine/internal/{netstack,tun,nics,pidmap,dns,engine}` |
-| W2 Bridge and service | Sections 4.1, 4.2 and 6: `gui-bridge`, `service install/run/uninstall`, `recover`, the named pipe for all users, app launch, Start menu scan, history, reports | `windows/engine/cmd`, `internal/{bridge,service,winapps,ipc}` |
-| W3 Window, packaging, CI | Sections 7 and 8 | `rust/intermux-ui`, `.github/workflows/build_windows.yml`, `scripts/` |
-| W4 Tests and docs | The end-to-end suite in section 8, `windows/README.md`, the main README platform table, the changelog, and fixing the "Windows stays in 2.x" lines in `docs/HANDOFF.md` and `docs/v3-plan.md` | after W1 to W3 merge |
+| W1 Engine data plane (Go) | Section 5 and 5.1 | `windows/engine/internal/{netstack,tun,nics,pidmap,dns,engine,journal}` |
+| Go service entry (done) | `service run`, `daemon`, `recover`, the all-users pipe | `windows/engine/cmd`, `internal/{ipc,service}` |
+| R Windows side in Rust | Sections 4.1, 4.2, 6, 7 and 8: bridge, setup, uninstall, window changes, packaging, CI build | `rust/intermux-ui`, `.github/workflows/build_windows.yml`, `scripts/` |
+| W4 Tests and docs | The end-to-end suite in section 8, `windows/README.md`, the main README platform table, the changelog, and fixing the "Windows stays in 2.x" lines in `docs/HANDOFF.md` and `docs/v3-plan.md` | after W1 and R merge |
 
 The interfaces between W1, W2 and W3 are fixed before they start:
 
 - the pipe methods stay as they are on `feat/windows-2.2.1`;
-- the CLI names are `gui-bridge`, `service install|run|uninstall`, `recover`, `uninstall` and `version`;
-- `InterMux.exe --setup` and the `INTERMUX_LAUNCHER` and `INTERMUX_ENGINE_EXE` variables are as described above.
+- `intermux-net.exe`: `service run`, `daemon`, `recover`, `check`, `interfaces`, `version`;
+- `InterMux.exe`: `--bridge`, `--setup`, `--uninstall`, `--version`; build variables `INTERMUX_ENGINE_EXE`, `INTERMUX_ENGINE_VERSION`, `INTERMUX_WINTUN_DLL`.
 
 ## 10. Decisions to make
 
