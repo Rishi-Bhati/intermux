@@ -115,7 +115,7 @@ def _int(value: Any, default: int = 0) -> int:
     return value if type(value) is int and value >= 0 else default
 
 
-def _limit(value: Any) -> Optional[Dict[str, Optional[float]]]:
+def clean_limit(value: Any) -> Optional[Dict[str, Optional[float]]]:
     if not isinstance(value, dict):
         return None
     clean: Dict[str, Optional[float]] = {}
@@ -139,7 +139,7 @@ def _route(raw: Any) -> Optional[Route]:
         iface=iface,
         network=_network(raw.get("network")),
         dns=raw["dns"] if isinstance(raw.get("dns"), str) and len(raw["dns"]) <= 256 and "\n" not in raw["dns"] else "",
-        limit=_limit(raw.get("limit")),
+        limit=clean_limit(raw.get("limit")),
         restore=raw["restore"] if isinstance(raw.get("restore"), bool) else True,
         running_choice=choice if choice in RUNNING_CHOICES else "ask",
         error=_str(raw.get("error"), 512),

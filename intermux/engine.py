@@ -1433,9 +1433,9 @@ def set_route_options(*, user: UserInfo, auto_restore: Optional[bool] = None, ro
             "routes": sum(1 for r in st.saved_routes if r.uid == user.uid)}
 
 
-def _links_now() -> Tuple[Dict[str, restore.Link], Dict[str, netinfo.Interface]]:
+def _links_now(need_ssids: bool = True) -> Tuple[Dict[str, restore.Link], Dict[str, netinfo.Interface]]:
     interfaces = netinfo.list_interfaces()
-    return (restore.links_from(interfaces, wifi.ssids()),
+    return (restore.links_from(interfaces, wifi.ssids() if need_ssids else {}),
             {i.name: i for i in interfaces})
 
 
@@ -1463,16 +1463,20 @@ def restore_pass(*, gone: Optional[Dict[Any, float]] = None, now: Optional[float
         return {}
     now = time.monotonic() if now is None else now
     gone = {} if gone is None else gone
-    if links is None or current is None:
-        try:
-            links, current = _links_now()
-        except (InterMuxError, OSError) as exc:
-            log.warning("cannot list interfaces: %s", exc)
-            return {}
     lanes: Dict[str, List[state.Binding]] = {}
     for b in st.bindings:
         if not b.released and only_iface in (None, b.iface) and (uid is None or b.uid == uid):
             lanes.setdefault(b.iface, []).append(b)
+    watched = [a for a in st.adoptions if only_iface in (None, a.iface) and (uid is None or a.uid == uid)]
+    if not lanes and not watched:
+        return {}
+    if links is None or current is None:
+        try:
+            links, current = _links_now(any(b.network for bs in lanes.values() for b in bs)
+                                        or any(a.network for a in watched))
+        except (InterMuxError, OSError) as exc:
+            log.warning("cannot list interfaces: %s", exc)
+            return {}
     report: Dict[str, List[str]] = {"restored": [], "paused": [], "removed": []}
     changed = False
 
@@ -1519,9 +1523,7 @@ def restore_pass(*, gone: Optional[Dict[Any, float]] = None, now: Optional[float
             _apply_lane(st, iface, current)
             changed = True
 
-    for a in list(st.adoptions):
-        if only_iface not in (None, a.iface) or (uid is not None and a.uid != uid):
-            continue
+    for a in watched:
         plan = restore.plan_lane(iface=a.iface, network=a.network, links=links, restore=a.restore,
                                  auto_restore=st.setting(a.uid, "auto_restore"))
         first = restore.track(gone, ("ad", a.id), plan, now)
@@ -1574,7 +1576,7 @@ def route_new_processes(new: Sequence[restore.NewProc], *, links: Optional[Dict[
         return {}
     if links is None:
         try:
-            links, _current = _links_now()
+            links, _current = _links_now(any(r.network for r in st.saved_routes))
         except (InterMuxError, OSError) as exc:
             log.warning("cannot list interfaces: %s", exc)
             return {}
