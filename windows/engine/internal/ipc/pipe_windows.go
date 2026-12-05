@@ -59,8 +59,8 @@ const (
 )
 
 var (
-	kernel32Pipe                  = syscall.NewLazyDLL("kernel32.dll")
-	procGetNamedPipeClientPID     = kernel32Pipe.NewProc("GetNamedPipeClientProcessId")
+	kernel32Pipe              = syscall.NewLazyDLL("kernel32.dll")
+	procGetNamedPipeClientPID = kernel32Pipe.NewProc("GetNamedPipeClientProcessId")
 )
 
 func pipeClientSID(pipeHandle windows.Handle) (string, error) {

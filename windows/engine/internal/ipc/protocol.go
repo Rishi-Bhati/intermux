@@ -18,7 +18,7 @@ const (
 )
 
 var (
-	adoptIDRe = regexp.MustCompile(`^[0-9a-f]{8,32}$`)
+	adoptIDRe    = regexp.MustCompile(`^[0-9a-f]{8,32}$`)
 	validActions = map[string]bool{
 		"ping":                 true,
 		"interfaces":           true,

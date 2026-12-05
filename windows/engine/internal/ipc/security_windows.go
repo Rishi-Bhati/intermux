@@ -70,16 +70,16 @@ func readPathDACL(target string) ([]ACLEntry, error) {
 
 	entries := make([]ACLEntry, 0, sizeInfo.AceCount)
 	for i := uint32(0); i < sizeInfo.AceCount; i++ {
-		var pAce uintptr
+		var pAce unsafe.Pointer
 		ok, _, _ := procGetAce.Call(uintptr(unsafe.Pointer(dacl)), uintptr(i), uintptr(unsafe.Pointer(&pAce)))
-		if ok == 0 || pAce == 0 {
+		if ok == 0 || pAce == nil {
 			continue
 		}
-		hdr := (*aceHeader)(unsafe.Pointer(pAce))
+		hdr := (*aceHeader)(pAce)
 		if hdr.AceType != accessAllowedACEType {
 			continue
 		}
-		ace := (*accessAllowedACE)(unsafe.Pointer(pAce))
+		ace := (*accessAllowedACE)(pAce)
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
 		entries = append(entries, ACLEntry{
 			SID:        sid.String(),

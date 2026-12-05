@@ -13,10 +13,19 @@ type Handler struct {
 	eng        *engine.Engine
 	exePath    string
 	onShutdown func()
+	// serviceMode is set for the shared all-users service: no caller may
+	// shut the engine down over the pipe (stop it through the SCM instead),
+	// and the per-user passwordless task does not apply.
+	serviceMode bool
 }
 
 func NewHandler(eng *engine.Engine, exePath string, onShutdown func()) *Handler {
 	return &Handler{eng: eng, exePath: exePath, onShutdown: onShutdown}
+}
+
+// NewServiceHandler builds the handler used by the InterMuxEngine service.
+func NewServiceHandler(eng *engine.Engine, exePath string) *Handler {
+	return &Handler{eng: eng, exePath: exePath, serviceMode: true}
 }
 
 func mapEngineErr(err error) Response {
@@ -229,6 +238,9 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 		return OkResponse(h.eng.Reset(boolParam(req.Params, "kill_apps"), callerSID))
 
 	case "passwordless_enable":
+		if h.serviceMode {
+			return ErrorResponse("not_supported", "not used with the InterMux service", nil)
+		}
 		if callerSID == "" {
 			return ErrorResponse("permission_denied", "caller SID unavailable", nil)
 		}
@@ -238,6 +250,9 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 		return OkResponse(map[string]any{"enabled": true, "task": TaskNameForSID(callerSID)})
 
 	case "passwordless_disable":
+		if h.serviceMode {
+			return ErrorResponse("not_supported", "not used with the InterMux service", nil)
+		}
 		if callerSID == "" {
 			return ErrorResponse("permission_denied", "caller SID unavailable", nil)
 		}
@@ -247,6 +262,9 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 		return OkResponse(map[string]any{"enabled": false, "task": TaskNameForSID(callerSID)})
 
 	case "shutdown":
+		if h.serviceMode {
+			return ErrorResponse("permission_denied", "stop the InterMuxEngine service instead", nil)
+		}
 		if h.onShutdown != nil {
 			go h.onShutdown()
 		}

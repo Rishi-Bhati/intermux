@@ -32,7 +32,9 @@ type stubResolver struct{}
 func (stubResolver) LookupTCP(netip.Addr, uint16, netip.Addr, uint16) (uint32, string, string, bool) {
 	return 0, "", "", false
 }
-func (stubResolver) LookupUDP(netip.Addr, uint16) (uint32, string, string, bool) { return 0, "", "", false }
+func (stubResolver) LookupUDP(netip.Addr, uint16) (uint32, string, string, bool) {
+	return 0, "", "", false
+}
 func (stubResolver) InspectPID(pid uint32) (pidmap.ProcInfo, bool) {
 	if pid == 1001 {
 		return pidmap.ProcInfo{PID: 1001, UserSID: "S-1-5-21-1-1001"}, true
@@ -42,8 +44,8 @@ func (stubResolver) InspectPID(pid uint32) (pidmap.ProcInfo, bool) {
 	}
 	return pidmap.ProcInfo{}, false
 }
-func (stubResolver) SnapshotProcs() []pidmap.ProcInfo                        { return nil }
-func (stubResolver) LivePIDs(pids []uint32) []uint32                         { return pids }
+func (stubResolver) SnapshotProcs() []pidmap.ProcInfo                          { return nil }
+func (stubResolver) LivePIDs(pids []uint32) []uint32                           { return pids }
 func (stubResolver) TerminatePIDs([]uint32, string, bool) ([]uint32, []uint32) { return nil, nil }
 
 func TestSecurityPipeSDDLAndDACLSafety(t *testing.T) {
