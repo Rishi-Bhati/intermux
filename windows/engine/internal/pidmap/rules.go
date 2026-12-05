@@ -106,8 +106,8 @@ func NewRuleTable() *RuleTable {
 
 // RegisterPID registers an explicit PID rule after verifying ownerSID matches procSID (when enforceSID is true).
 func (rt *RuleTable) RegisterPID(pid uint32, procSID string, rule RouteRule, enforceSID bool) error {
-	if pid == 0 {
-		return fmt.Errorf("invalid PID 0")
+	if pid == 0 || pid == 4 {
+		return fmt.Errorf("invalid system PID %d", pid)
 	}
 	if enforceSID {
 		if rule.OwnerSID == "" || procSID == "" || !strings.EqualFold(rule.OwnerSID, procSID) {
@@ -241,7 +241,7 @@ func (rt *RuleTable) resolveLocked(pid uint32, info ProcInfo, procMap map[uint32
 
 // ResolvePID resolves a PID (or on-demand lookup) to its matching RouteRule, enforcing same-SID matching.
 func (rt *RuleTable) ResolvePID(pid uint32, exe, userSID string, lookup func(uint32) (ProcInfo, bool)) (RouteRule, bool) {
-	if pid == 0 {
+	if pid == 0 || pid == 4 {
 		return RouteRule{}, false
 	}
 	rt.mu.RLock()

@@ -8,7 +8,7 @@ import (
 // PickSubnets selects collision-free IPv4 /24 and IPv6 /64 prefixes for the Wintun adapter.
 func PickSubnets(excludeV4 []netip.Prefix, excludeV6 []netip.Prefix) (netip.Prefix, netip.Prefix, error) {
 	v4Candidates := make([]netip.Prefix, 0, 560)
-	// Prefer 198.19.0.0/24..198.19.254.0/24 first (avoids 198.18.0.0/24 used by Clash/sing-box).
+	// Prefer 198.19.0.0/24..198.19.254.0/24 first (avoids 198.18.0.0/24 common in other tools).
 	for b := 0; b <= 254; b++ {
 		v4Candidates = append(v4Candidates, netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 19, byte(b), 1}), 24))
 	}

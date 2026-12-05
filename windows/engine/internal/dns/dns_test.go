@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/binary"
 	"net"
+	"net/netip"
+	"reflect"
 	"testing"
 	"time"
+
+	"github.com/Rishi-Bhati/intermux/windows/engine/internal/nics"
 )
 
 type mockDialer struct{}
@@ -52,7 +56,6 @@ func TestForwardUDP(t *testing.T) {
 	}
 	defer pc.Close()
 
-	// Spin up local stub responding with mirrored QID + QR=1.
 	go func() {
 		buf := make([]byte, 512)
 		n, addr, err := pc.ReadFrom(buf)
@@ -65,7 +68,6 @@ func TestForwardUDP(t *testing.T) {
 		_, _ = pc.WriteTo(reply, addr)
 	}()
 
-	// Dial directly to loopback stub port using a custom PacketConn wrapper.
 	stubAddr := pc.LocalAddr().(*net.UDPAddr)
 	mgr := NewManager(&stubPortDialer{port: stubAddr.Port})
 	q := BuildProbeQuery()
@@ -111,4 +113,91 @@ func TestOrderServers(t *testing.T) {
 		t.Fatalf("unexpected ordering: %v", ordered)
 	}
 	_ = time.Second
+}
+
+func TestResolvePolicyBoundUnboundAndSvchost(t *testing.T) {
+	mgr := NewManager(mockDialer{})
+	mgr.SetPolicy("Wi-Fi", []string{"8.8.8.8", "8.8.4.4"}, false)
+
+	boundTarget := nics.PinnedTarget{IfIndex: 20, LocalV4: netip.MustParseAddr("192.168.1.50")}
+	defTarget := nics.PinnedTarget{IfIndex: 10, LocalV4: netip.MustParseAddr("10.0.0.50")}
+
+	// 1. Bound app uses explicit binding DNS policy pinned to bound adapter.
+	d1 := mgr.ResolvePolicy(PolicyInput{
+		Bound:         true,
+		BoundIface:    "Wi-Fi",
+		BoundTarget:   boundTarget,
+		BoundNICDNS:   []string{"192.168.1.1"},
+		DefaultIface:  "Ethernet",
+		DefaultTarget: defTarget,
+		DefaultNICDNS: []string{"10.0.0.1"},
+		ExePath:       `C:\Apps\curl.exe`,
+	})
+	if d1.IsDefault || d1.Target.IfIndex != 20 || !reflect.DeepEqual(d1.Servers, []string{"8.8.8.8", "8.8.4.4"}) {
+		t.Fatalf("unexpected bound explicit policy: %+v", d1)
+	}
+
+	// 2. Bound app without explicit policy ("auto") uses bound adapter's own DNS servers.
+	d2 := mgr.ResolvePolicy(PolicyInput{
+		Bound:         true,
+		BoundIface:    "VPN",
+		BoundTarget:   nics.PinnedTarget{IfIndex: 30, LocalV4: netip.MustParseAddr("10.8.0.2")},
+		BoundNICDNS:   []string{"10.8.0.1"},
+		DefaultIface:  "Ethernet",
+		DefaultTarget: defTarget,
+		DefaultNICDNS: []string{"10.0.0.1"},
+		ExePath:       `C:\Apps\browser.exe`,
+	})
+	if d2.IsDefault || d2.Target.IfIndex != 30 || d2.Servers[0] != "10.8.0.1" {
+		t.Fatalf("unexpected bound auto policy: %+v", d2)
+	}
+
+	// 3. Unbound app uses default adapter DNS servers + PublicFallback pinned to default adapter.
+	d3 := mgr.ResolvePolicy(PolicyInput{
+		Bound:         false,
+		DefaultIface:  "Ethernet",
+		DefaultTarget: defTarget,
+		DefaultNICDNS: []string{"10.0.0.1"},
+		ExePath:       `C:\Apps\other.exe`,
+	})
+	if !d3.IsDefault || d3.Target.IfIndex != 10 || !reflect.DeepEqual(d3.Servers, []string{"10.0.0.1", "1.1.1.1", "9.9.9.9"}) {
+		t.Fatalf("unexpected unbound policy: %+v", d3)
+	}
+
+	// 4. svchost.exe (DNS Client service) always uses default adapter even if matched by a rule.
+	d4 := mgr.ResolvePolicy(PolicyInput{
+		Bound:         true,
+		BoundIface:    "Wi-Fi",
+		BoundTarget:   boundTarget,
+		BoundNICDNS:   []string{"192.168.1.1"},
+		DefaultIface:  "Ethernet",
+		DefaultTarget: defTarget,
+		DefaultNICDNS: nil, // tests fallback to 1.1.1.1 / 9.9.9.9
+		ExePath:       `C:\Windows\System32\svchost.exe`,
+	})
+	if !d4.IsDefault || !d4.IsSvchost || d4.Target.IfIndex != 10 || !reflect.DeepEqual(d4.Servers, PublicFallback) {
+		t.Fatalf("unexpected svchost policy: %+v", d4)
+	}
+}
+
+func TestIsDNSClientServicePaths(t *testing.T) {
+	for _, p := range []string{
+		`C:\Windows\System32\svchost.exe`,
+		`c:/windows/system32/svchost.exe`,
+		`D:\Windows\System32\..\System32\svchost.exe`,
+	} {
+		if !IsDNSClientService(p) {
+			t.Fatalf("expected %q to be recognized as DNS Client service", p)
+		}
+	}
+	for _, p := range []string{
+		"",
+		`C:\Temp\svchost.exe`,
+		`C:\Windows\SysWOW64\svchost.exe`,
+		`C:\Apps\curl.exe`,
+	} {
+		if IsDNSClientService(p) {
+			t.Fatalf("expected %q NOT to be recognized as DNS Client service", p)
+		}
+	}
 }

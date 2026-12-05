@@ -8,7 +8,6 @@ import (
 	"net/netip"
 	"sync"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -18,8 +17,8 @@ const (
 	afINET  = 2
 	afINET6 = 23
 
-	tcpTableOwnerPIDAll = 5
-	udpTableOwnerPID    = 1
+	tcpTableOwnerPIDConnections = 4
+	udpTableOwnerModule         = 2
 )
 
 var (
@@ -48,50 +47,74 @@ type mibTCP6RowOwnerPID struct {
 	OwningPID     uint32
 }
 
-type mibUDPRowOwnerPID struct {
-	LocalAddr [4]byte
-	LocalPort uint32
-	OwningPID uint32
+type mibUDPRowOwnerModule struct {
+	LocalAddr        [4]byte
+	LocalPort        uint32
+	OwningPID        uint32
+	_                uint32
+	CreateTimestamp  int64
+	Flags            uint32
+	_                uint32
+	OwningModuleInfo [16]uint64
 }
 
-type mibUDP6RowOwnerPID struct {
-	LocalAddr    [16]byte
-	LocalScopeID uint32
-	LocalPort    uint32
-	OwningPID    uint32
+type mibUDPTableOwnerModule struct {
+	NumEntries uint32
+	Table      [1]mibUDPRowOwnerModule
 }
+
+type mibUDP6RowOwnerModule struct {
+	LocalAddr        [16]byte
+	LocalScopeID     uint32
+	LocalPort        uint32
+	OwningPID        uint32
+	_                uint32
+	CreateTimestamp  int64
+	Flags            uint32
+	_                uint32
+	OwningModuleInfo [16]uint64
+}
+
+type mibUDP6TableOwnerModule struct {
+	NumEntries uint32
+	Table      [1]mibUDP6RowOwnerModule
+}
+
+// Compile-time Windows ABI layout assertions matching udpmib.h on 64-bit Windows.
+var (
+	_ [160]byte = [unsafe.Sizeof(mibUDPRowOwnerModule{})]byte{}
+	_ [16]byte  = [unsafe.Offsetof(mibUDPRowOwnerModule{}.CreateTimestamp)]byte{}
+	_ [176]byte = [unsafe.Sizeof(mibUDP6RowOwnerModule{})]byte{}
+	_ [32]byte  = [unsafe.Offsetof(mibUDP6RowOwnerModule{}.CreateTimestamp)]byte{}
+)
 
 func ntohsPort(raw uint32) uint16 {
 	var b [4]byte
-	*(*uint32)(unsafe.Pointer(&b[0])) = raw
+	binary.LittleEndian.PutUint32(b[:], raw)
 	return binary.BigEndian.Uint16(b[:2])
 }
 
-// SystemLookup implements Windows IP Helper socket attribution and process SID inspection.
-type SystemLookup struct {
+type winTableSource struct {
 	bufPool sync.Pool
-	cache   *FlowCache
 }
 
-// NewSystemLookup initializes a Windows SystemLookup.
-func NewSystemLookup() *SystemLookup {
-	return &SystemLookup{
+func newWinTableSource() *winTableSource {
+	return &winTableSource{
 		bufPool: sync.Pool{
 			New: func() any {
 				b := make([]byte, 64*1024)
 				return &b
 			},
 		},
-		cache: NewFlowCache(),
 	}
 }
 
-func (s *SystemLookup) getTable(proc *syscall.LazyProc, family uint32, tableClass uint32) ([]byte, error) {
-	bp := s.bufPool.Get().(*[]byte)
+func (w *winTableSource) getTable(proc *syscall.LazyProc, family uint32, tableClass uint32) ([]byte, error) {
+	bp := w.bufPool.Get().(*[]byte)
 	buf := *bp
 	defer func() {
 		*bp = buf
-		s.bufPool.Put(bp)
+		w.bufPool.Put(bp)
 	}()
 
 	size := uint32(len(buf))
@@ -118,170 +141,134 @@ func (s *SystemLookup) getTable(proc *syscall.LazyProc, family uint32, tableClas
 	return nil, errors.New("IP Helper table buffer overflow")
 }
 
-// LookupTCP maps an arriving TUN TCP 4-tuple to (pid, exe, userSID, ok).
-func (s *SystemLookup) LookupTCP(srcIP netip.Addr, srcPort uint16, dstIP netip.Addr, dstPort uint16) (uint32, string, string, bool) {
-	key := FlowKey{Proto: 6, SrcIP: srcIP, SrcPort: srcPort}
-	now := time.Now()
-	if pid, exe, sid, ok := s.cache.Get(key, now); ok && pid != 0 {
-		return pid, exe, sid, true
-	}
-
-	delays := []time.Duration{0, 100 * time.Microsecond, 500 * time.Microsecond}
-	for _, d := range delays {
-		if d > 0 {
-			time.Sleep(d)
-		}
-		pid := s.scanTCP(srcIP, srcPort, dstIP, dstPort)
-		if pid != 0 {
-			info, _ := s.InspectPID(pid)
-			s.cache.Put(key, pid, info.Exe, info.UserSID, 5*time.Second, time.Now())
-			return pid, info.Exe, info.UserSID, true
-		}
-	}
-	return 0, "", "", false
-}
-
-func (s *SystemLookup) scanTCP(srcIP netip.Addr, srcPort uint16, dstIP netip.Addr, dstPort uint16) uint32 {
-	if srcIP.Is4() {
-		raw, err := s.getTable(procGetExtendedTcpTable, afINET, tcpTableOwnerPIDAll)
+func (w *winTableSource) ReadTCP(isV6 bool) ([]TCPRow, error) {
+	if !isV6 {
+		raw, err := w.getTable(procGetExtendedTcpTable, afINET, tcpTableOwnerPIDConnections)
 		if err != nil || len(raw) < 4 {
-			return 0
+			return nil, err
 		}
-		count := *(*uint32)(unsafe.Pointer(&raw[0]))
+		count := binary.LittleEndian.Uint32(raw[:4])
 		rowSize := unsafe.Sizeof(mibTCPRowOwnerPID{})
 		if uintptr(len(raw)) < 4+uintptr(count)*rowSize {
-			return 0
+			return nil, errors.New("truncated IPv4 TCP table")
 		}
-		var fallback uint32
+		out := make([]TCPRow, 0, count)
 		for i := uint32(0); i < count; i++ {
 			row := (*mibTCPRowOwnerPID)(unsafe.Pointer(&raw[4+uintptr(i)*rowSize]))
-			lPort := ntohsPort(row.LocalPort)
-			if lPort != srcPort {
-				continue
-			}
-			lAddr := netip.AddrFrom4(row.LocalAddr)
-			rAddr := netip.AddrFrom4(row.RemoteAddr)
-			rPort := ntohsPort(row.RemotePort)
-			if lAddr == srcIP && rAddr == dstIP && rPort == dstPort {
-				return row.OwningPID
-			}
-			if (lAddr == srcIP || lAddr.IsUnspecified()) && fallback == 0 {
-				fallback = row.OwningPID
-			}
+			out = append(out, TCPRow{
+				LocalAddr:  netip.AddrFrom4(row.LocalAddr),
+				LocalPort:  ntohsPort(row.LocalPort),
+				RemoteAddr: netip.AddrFrom4(row.RemoteAddr),
+				RemotePort: ntohsPort(row.RemotePort),
+				State:      row.State,
+				PID:        row.OwningPID,
+			})
 		}
-		return fallback
+		return out, nil
 	}
 
-	raw, err := s.getTable(procGetExtendedTcpTable, afINET6, tcpTableOwnerPIDAll)
+	raw, err := w.getTable(procGetExtendedTcpTable, afINET6, tcpTableOwnerPIDConnections)
 	if err != nil || len(raw) < 4 {
-		return 0
+		return nil, err
 	}
-	count := *(*uint32)(unsafe.Pointer(&raw[0]))
+	count := binary.LittleEndian.Uint32(raw[:4])
 	rowSize := unsafe.Sizeof(mibTCP6RowOwnerPID{})
 	if uintptr(len(raw)) < 4+uintptr(count)*rowSize {
-		return 0
+		return nil, errors.New("truncated IPv6 TCP table")
 	}
-	var fallback uint32
+	out := make([]TCPRow, 0, count)
 	for i := uint32(0); i < count; i++ {
 		row := (*mibTCP6RowOwnerPID)(unsafe.Pointer(&raw[4+uintptr(i)*rowSize]))
-		lPort := ntohsPort(row.LocalPort)
-		if lPort != srcPort {
-			continue
-		}
-		lAddr := netip.AddrFrom16(row.LocalAddr)
-		rAddr := netip.AddrFrom16(row.RemoteAddr)
-		rPort := ntohsPort(row.RemotePort)
-		if lAddr == srcIP && rAddr == dstIP && rPort == dstPort {
-			return row.OwningPID
-		}
-		if (lAddr == srcIP || lAddr.IsUnspecified()) && fallback == 0 {
-			fallback = row.OwningPID
-		}
+		out = append(out, TCPRow{
+			LocalAddr:  netip.AddrFrom16(row.LocalAddr),
+			LocalPort:  ntohsPort(row.LocalPort),
+			RemoteAddr: netip.AddrFrom16(row.RemoteAddr),
+			RemotePort: ntohsPort(row.RemotePort),
+			State:      row.State,
+			PID:        row.OwningPID,
+		})
 	}
-	return fallback
+	return out, nil
+}
+
+func (w *winTableSource) ReadUDP(isV6 bool) ([]UDPRow, error) {
+	if !isV6 {
+		raw, err := w.getTable(procGetExtendedUdpTable, afINET, udpTableOwnerModule)
+		if err != nil || len(raw) < 4 {
+			return nil, err
+		}
+		count := binary.LittleEndian.Uint32(raw[:4])
+		tableOffset := unsafe.Offsetof(mibUDPTableOwnerModule{}.Table)
+		rowSize := unsafe.Sizeof(mibUDPRowOwnerModule{})
+		if uintptr(len(raw)) < tableOffset+uintptr(count)*rowSize {
+			return nil, errors.New("truncated IPv4 UDP module table")
+		}
+		out := make([]UDPRow, 0, count)
+		for i := uint32(0); i < count; i++ {
+			row := (*mibUDPRowOwnerModule)(unsafe.Pointer(&raw[tableOffset+uintptr(i)*rowSize]))
+			out = append(out, UDPRow{
+				LocalAddr:       netip.AddrFrom4(row.LocalAddr),
+				LocalPort:       ntohsPort(row.LocalPort),
+				PID:             row.OwningPID,
+				CreateTimestamp: row.CreateTimestamp,
+			})
+		}
+		return out, nil
+	}
+
+	raw, err := w.getTable(procGetExtendedUdpTable, afINET6, udpTableOwnerModule)
+	if err != nil || len(raw) < 4 {
+		return nil, err
+	}
+	count := binary.LittleEndian.Uint32(raw[:4])
+	tableOffset := unsafe.Offsetof(mibUDP6TableOwnerModule{}.Table)
+	rowSize := unsafe.Sizeof(mibUDP6RowOwnerModule{})
+	if uintptr(len(raw)) < tableOffset+uintptr(count)*rowSize {
+		return nil, errors.New("truncated IPv6 UDP module table")
+	}
+	out := make([]UDPRow, 0, count)
+	for i := uint32(0); i < count; i++ {
+		row := (*mibUDP6RowOwnerModule)(unsafe.Pointer(&raw[tableOffset+uintptr(i)*rowSize]))
+		out = append(out, UDPRow{
+			LocalAddr:       netip.AddrFrom16(row.LocalAddr),
+			LocalPort:       ntohsPort(row.LocalPort),
+			PID:             row.OwningPID,
+			CreateTimestamp: row.CreateTimestamp,
+		})
+	}
+	return out, nil
+}
+
+// SystemLookup implements Windows IP Helper socket attribution and process SID inspection.
+type SystemLookup struct {
+	procCache *ProcCache
+	table     *TableLookup
+}
+
+// NewSystemLookup initializes a Windows SystemLookup.
+func NewSystemLookup() *SystemLookup {
+	s := &SystemLookup{
+		procCache: NewProcCache(),
+	}
+	s.table = NewTableLookup(newWinTableSource(), s, WaitConfig{})
+	return s
+}
+
+// LookupTCP maps an arriving TUN TCP 4-tuple to (pid, exe, userSID, ok).
+func (s *SystemLookup) LookupTCP(srcIP netip.Addr, srcPort uint16, dstIP netip.Addr, dstPort uint16) (uint32, string, string, bool) {
+	return s.table.LookupTCP(srcIP, srcPort, dstIP, dstPort)
 }
 
 // LookupUDP maps an arriving TUN UDP endpoint to (pid, exe, userSID, ok), matching 0.0.0.0/:: wildcards.
 func (s *SystemLookup) LookupUDP(srcIP netip.Addr, srcPort uint16) (uint32, string, string, bool) {
-	key := FlowKey{Proto: 17, SrcIP: srcIP, SrcPort: srcPort}
-	now := time.Now()
-	if pid, exe, sid, ok := s.cache.Get(key, now); ok && pid != 0 {
-		return pid, exe, sid, true
-	}
-
-	delays := []time.Duration{0, 100 * time.Microsecond, 500 * time.Microsecond}
-	for _, d := range delays {
-		if d > 0 {
-			time.Sleep(d)
-		}
-		pid := s.scanUDP(srcIP, srcPort)
-		if pid != 0 {
-			info, _ := s.InspectPID(pid)
-			s.cache.Put(key, pid, info.Exe, info.UserSID, 5*time.Second, time.Now())
-			return pid, info.Exe, info.UserSID, true
-		}
-	}
-	return 0, "", "", false
+	return s.table.LookupUDP(srcIP, srcPort)
 }
 
-func (s *SystemLookup) scanUDP(srcIP netip.Addr, srcPort uint16) uint32 {
-	if srcIP.Is4() {
-		raw, err := s.getTable(procGetExtendedUdpTable, afINET, udpTableOwnerPID)
-		if err != nil || len(raw) < 4 {
-			return 0
-		}
-		count := *(*uint32)(unsafe.Pointer(&raw[0]))
-		rowSize := unsafe.Sizeof(mibUDPRowOwnerPID{})
-		if uintptr(len(raw)) < 4+uintptr(count)*rowSize {
-			return 0
-		}
-		var wildcard uint32
-		for i := uint32(0); i < count; i++ {
-			row := (*mibUDPRowOwnerPID)(unsafe.Pointer(&raw[4+uintptr(i)*rowSize]))
-			if ntohsPort(row.LocalPort) != srcPort {
-				continue
-			}
-			lAddr := netip.AddrFrom4(row.LocalAddr)
-			if lAddr == srcIP {
-				return row.OwningPID
-			}
-			if lAddr.IsUnspecified() && wildcard == 0 {
-				wildcard = row.OwningPID
-			}
-		}
-		return wildcard
-	}
-
-	raw, err := s.getTable(procGetExtendedUdpTable, afINET6, udpTableOwnerPID)
-	if err != nil || len(raw) < 4 {
-		return 0
-	}
-	count := *(*uint32)(unsafe.Pointer(&raw[0]))
-	rowSize := unsafe.Sizeof(mibUDP6RowOwnerPID{})
-	if uintptr(len(raw)) < 4+uintptr(count)*rowSize {
-		return 0
-	}
-	var wildcard uint32
-	for i := uint32(0); i < count; i++ {
-		row := (*mibUDP6RowOwnerPID)(unsafe.Pointer(&raw[4+uintptr(i)*rowSize]))
-		if ntohsPort(row.LocalPort) != srcPort {
-			continue
-		}
-		lAddr := netip.AddrFrom16(row.LocalAddr)
-		if lAddr == srcIP {
-			return row.OwningPID
-		}
-		if lAddr.IsUnspecified() && wildcard == 0 {
-			wildcard = row.OwningPID
-		}
-	}
-	return wildcard
-}
-
-// InspectPID reads executable path and token user SID for pid.
+// InspectPID reads executable path, process creation time, and token user SID for pid,
+// caching by (pid, creationTime) to prevent PID reuse bugs.
 func (s *SystemLookup) InspectPID(pid uint32) (ProcInfo, bool) {
 	info := ProcInfo{PID: pid}
-	if pid == 0 {
+	if IsSystemPID(pid) {
 		return info, false
 	}
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
@@ -289,6 +276,14 @@ func (s *SystemLookup) InspectPID(pid uint32) (ProcInfo, bool) {
 		return info, false
 	}
 	defer windows.CloseHandle(h)
+
+	var creation, exit, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(h, &creation, &exit, &kernel, &user); err == nil {
+		info.StartTime = (uint64(creation.HighDateTime) << 32) | uint64(creation.LowDateTime)
+	}
+	if cached, ok := s.procCache.Get(pid, info.StartTime); ok {
+		return cached, true
+	}
 
 	buf := make([]uint16, 1024)
 	size := uint32(len(buf))
@@ -303,6 +298,7 @@ func (s *SystemLookup) InspectPID(pid uint32) (ProcInfo, bool) {
 			info.UserSID = tu.User.Sid.String()
 		}
 	}
+	s.procCache.Put(info)
 	return info, true
 }
 
@@ -321,15 +317,18 @@ func (s *SystemLookup) SnapshotProcs() []ProcInfo {
 	}
 	out := make([]ProcInfo, 0, 256)
 	for {
-		p := ProcInfo{
-			PID:  pe.ProcessID,
-			PPID: pe.ParentProcessID,
+		if !IsSystemPID(pe.ProcessID) {
+			p := ProcInfo{
+				PID:  pe.ProcessID,
+				PPID: pe.ParentProcessID,
+			}
+			if details, ok := s.InspectPID(pe.ProcessID); ok {
+				p.Exe = details.Exe
+				p.UserSID = details.UserSID
+				p.StartTime = details.StartTime
+			}
+			out = append(out, p)
 		}
-		if details, ok := s.InspectPID(pe.ProcessID); ok {
-			p.Exe = details.Exe
-			p.UserSID = details.UserSID
-		}
-		out = append(out, p)
 		if err := windows.Process32Next(snap, &pe); err != nil {
 			break
 		}
@@ -341,6 +340,9 @@ func (s *SystemLookup) SnapshotProcs() []ProcInfo {
 func (s *SystemLookup) LivePIDs(pids []uint32) []uint32 {
 	live := make([]uint32, 0, len(pids))
 	for _, pid := range pids {
+		if IsSystemPID(pid) {
+			continue
+		}
 		h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 		if err != nil {
 			continue
@@ -376,8 +378,6 @@ func (s *SystemLookup) TerminatePIDs(pids []uint32, expectedSID string, force bo
 		windows.CloseHandle(h)
 		if err == nil {
 			stopped = append(stopped, pid)
-		} else if force {
-			still = append(still, pid)
 		} else {
 			still = append(still, pid)
 		}

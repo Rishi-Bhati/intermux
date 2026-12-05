@@ -3,10 +3,11 @@ package nics
 import (
 	"context"
 	"net"
+	"net/netip"
 	"strings"
 )
 
-// Kind represents a normalized adapter category matching Linux netinfo.py.
+// Kind represents a normalized adapter category for UI display.
 type Kind string
 
 const (
@@ -45,6 +46,62 @@ type NICInfo struct {
 	DefaultRoute  bool     `json:"default_route"`
 }
 
+// PrimaryIPv4 returns the adapter's first usable non-link-local IPv4 unicast address.
+func (n NICInfo) PrimaryIPv4() (netip.Addr, bool) {
+	for _, c := range n.IPv4CIDRs {
+		if p, err := netip.ParsePrefix(c); err == nil {
+			a := p.Addr()
+			if a.Is4() && !a.IsUnspecified() && !a.IsLoopback() && !a.IsLinkLocalUnicast() && !a.IsMulticast() {
+				return a, true
+			}
+		}
+	}
+	return netip.Addr{}, false
+}
+
+// GlobalIPv6 returns the adapter's first global unicast IPv6 address (excluding ULA and link-local).
+func (n NICInfo) GlobalIPv6() (netip.Addr, bool) {
+	for _, c := range n.IPv6CIDRs {
+		if p, err := netip.ParsePrefix(c); err == nil {
+			a := p.Addr()
+			if a.Is6() && a.IsGlobalUnicast() && !a.IsPrivate() && !a.IsLinkLocalUnicast() && !a.IsLoopback() && !a.IsMulticast() {
+				return a, true
+			}
+		}
+	}
+	return netip.Addr{}, false
+}
+
+// HasGlobalIPv6 reports whether the adapter has a global unicast IPv6 address.
+func (n NICInfo) HasGlobalIPv6() bool {
+	_, ok := n.GlobalIPv6()
+	return ok
+}
+
+// PinnedTarget carries interface indices and local unicast addresses for outbound socket binding/pinning.
+type PinnedTarget struct {
+	IfIndex  uint32
+	IfIndex6 uint32
+	LocalV4  netip.Addr
+	LocalV6  netip.Addr
+}
+
+// Target returns a PinnedTarget populated from n.
+func (n NICInfo) Target() PinnedTarget {
+	v4, _ := n.PrimaryIPv4()
+	v6, _ := n.GlobalIPv6()
+	idx6 := n.IfIndex6
+	if idx6 == 0 {
+		idx6 = n.IfIndex
+	}
+	return PinnedTarget{
+		IfIndex:  n.IfIndex,
+		IfIndex6: idx6,
+		LocalV4:  v4,
+		LocalV6:  v6,
+	}
+}
+
 // Provider enumerates network adapters.
 type Provider interface {
 	List(ctx context.Context, includeAll bool) ([]NICInfo, error)
@@ -58,14 +115,21 @@ type OutboundDialer interface {
 	ListenUDP(ctx context.Context, ifIndex uint32, network string) (net.PacketConn, error)
 }
 
+// TargetDialer extends OutboundDialer with explicit local unicast address binding + interface pinning.
+type TargetDialer interface {
+	OutboundDialer
+	DialTCPTarget(ctx context.Context, target PinnedTarget, network, addr string) (net.Conn, error)
+	ListenUDPTarget(ctx context.Context, target PinnedTarget, network string) (net.PacketConn, error)
+}
+
 const (
-	ifTypeEthernetCSMACD  = 6
-	ifTypePPP             = 23
-	ifTypePropVirtual     = 53
-	ifTypeIEEE80211       = 71
-	ifTypeTunnel          = 131
-	ifTypeWWANPP          = 243
-	ifTypeWWANPP2         = 244
+	ifTypeEthernetCSMACD   = 6
+	ifTypePPP              = 23
+	ifTypePropVirtual      = 53
+	ifTypeIEEE80211        = 71
+	ifTypeTunnel           = 131
+	ifTypeWWANPP           = 243
+	ifTypeWWANPP2          = 244
 	ifTypeSoftwareLoopback = 24
 )
 

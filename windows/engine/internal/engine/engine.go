@@ -11,18 +11,14 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/xjasonlyu/tun2socks/v2/core"
-	"github.com/xjasonlyu/tun2socks/v2/core/adapter"
-	"github.com/xjasonlyu/tun2socks/v2/core/device/iobased"
-	"gvisor.dev/gvisor/pkg/tcpip/stack"
-
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/counters"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/dns"
+	"github.com/Rishi-Bhati/intermux/windows/engine/internal/journal"
+	"github.com/Rishi-Bhati/intermux/windows/engine/internal/netstack"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/nics"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/pidmap"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/shaping"
@@ -82,7 +78,9 @@ type SetDNSResult struct {
 }
 
 type Engine struct {
-	mu          sync.RWMutex
+	tunSem chan struct{} // capacity-1 lock always acquired before mu when managing TUN/VPN lifecycle
+	mu     sync.RWMutex
+
 	mode        string // "wintun" or "socks"
 	enforceSID  bool
 	startedAt   time.Time
@@ -90,15 +88,26 @@ type Engine struct {
 	nicProvider nics.Provider
 	dialer      nics.OutboundDialer
 	pidLookup   PIDResolver
-	rules       *pidmap.RuleTable
-	counters    *counters.Registry
-	shaping     *shaping.Manager
-	dnsMgr      *dns.Manager
+	vpnRouter   nics.VPNRouter
+	tunOpener   func(tun.Config) (tun.Device, error)
+	journalPath string
+	journal     *journal.Journal
 
-	tunDev     tun.Device
-	gvisorStk  *stack.Stack
+	rules    *pidmap.RuleTable
+	counters *counters.Registry
+	shaping  *shaping.Manager
+	dnsMgr   *dns.Manager
+
+	wintunEnabled bool
+	wintunMTU     uint32
+	tunDev        tun.Device
+	netStk        *netstack.Stack
+	tunErr        string
+	snapOnce      sync.Once
+
 	bindings   map[string]*BindingRecord
 	adoptions  map[string]*AdoptionRecord
+	vpnRoutes  map[string][]nics.VPNRouteHandle
 	socksSrvs  map[string]*socks.Server
 	socksCreds map[string]socks.Credential
 
@@ -112,6 +121,9 @@ type Config struct {
 	NICProvider nics.Provider
 	Dialer      nics.OutboundDialer
 	PIDLookup   PIDResolver
+	VPNRouter   nics.VPNRouter
+	TUNOpener   func(tun.Config) (tun.Device, error)
+	JournalPath string
 	VerifyURL   string
 }
 
@@ -128,11 +140,21 @@ func New(cfg Config) *Engine {
 	if cfg.PIDLookup == nil {
 		cfg.PIDLookup = pidmap.NewSystemLookup()
 	}
+	if cfg.VPNRouter == nil {
+		cfg.VPNRouter = nics.SystemVPNRouter{}
+	}
+	if cfg.TUNOpener == nil {
+		cfg.TUNOpener = tun.Open
+	}
+	if cfg.JournalPath == "" {
+		cfg.JournalPath = journal.DefaultPath()
+	}
 	if cfg.VerifyURL == "" {
 		cfg.VerifyURL = DefaultVerifyURL
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{
+		tunSem:      make(chan struct{}, 1),
 		mode:        cfg.Mode,
 		enforceSID:  cfg.EnforceSID,
 		startedAt:   time.Now(),
@@ -140,12 +162,17 @@ func New(cfg Config) *Engine {
 		nicProvider: cfg.NICProvider,
 		dialer:      cfg.Dialer,
 		pidLookup:   cfg.PIDLookup,
+		vpnRouter:   cfg.VPNRouter,
+		tunOpener:   cfg.TUNOpener,
+		journalPath: cfg.JournalPath,
 		rules:       pidmap.NewRuleTable(),
 		counters:    counters.NewRegistry(),
 		shaping:     shaping.NewManager(),
 		dnsMgr:      dns.NewManager(cfg.Dialer),
+		wintunMTU:   tun.DefaultMTU,
 		bindings:    make(map[string]*BindingRecord),
 		adoptions:   make(map[string]*AdoptionRecord),
+		vpnRoutes:   make(map[string][]nics.VPNRouteHandle),
 		socksSrvs:   make(map[string]*socks.Server),
 		socksCreds:  make(map[string]socks.Credential),
 		ctx:         ctx,
@@ -155,54 +182,271 @@ func New(cfg Config) *Engine {
 	return e
 }
 
-// StartWintun initializes Wintun + gVisor + /1 routes and begins packet routing.
+func (e *Engine) lockTUN() {
+	e.tunSem <- struct{}{}
+}
+
+func (e *Engine) lockTUNContext(ctx context.Context) bool {
+	select {
+	case e.tunSem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (e *Engine) unlockTUN() {
+	<-e.tunSem
+}
+
+// StartWintun recovers any stale crash-journal state, enables lazy capture mode, and
+// records the requested MTU without creating the Wintun adapter until the first binding.
 func (e *Engine) StartWintun(mtu uint32) error {
+	e.lockTUN()
+	defer e.unlockTUN()
+
+	if err := journal.Recover(e.journalPath); err != nil {
+		return fmt.Errorf("crash journal recovery failed: %w", err)
+	}
+	j, err := journal.Open(e.journalPath)
+	if err != nil {
+		return fmt.Errorf("cannot open crash journal: %w", err)
+	}
+	if mtu == 0 {
+		mtu = tun.DefaultMTU
+	}
+
+	e.mu.Lock()
+	e.journal = j
+	e.mode = "wintun"
+	e.wintunEnabled = true
+	e.wintunMTU = mtu
+	e.tunErr = ""
+	hasActive := len(e.bindings) > 0 || len(e.adoptions) > 0
+	e.mu.Unlock()
+
+	e.snapOnce.Do(func() {
+		go e.procSnapshotLoop()
+	})
+
+	if hasActive {
+		return e.ensureTUNUpLocked()
+	}
+	return nil
+}
+
+func (e *Engine) ensureJournalLocked() *journal.Journal {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.journal == nil && e.journalPath != "" {
+		if j, err := journal.Open(e.journalPath); err == nil {
+			e.journal = j
+		}
+	}
+	return e.journal
+}
+
+func (e *Engine) ensureTUNUp() error {
+	e.lockTUN()
+	defer e.unlockTUN()
+	return e.ensureTUNUpLocked()
+}
+
+func (e *Engine) ensureTUNUpLocked() error {
+	e.mu.RLock()
+	enabled := e.wintunEnabled
+	up := e.tunDev != nil && e.netStk != nil
+	mtu := e.wintunMTU
+	e.mu.RUnlock()
+
+	if !enabled || up {
+		return nil
+	}
+
+	j := e.ensureJournalLocked()
+	dev, err := e.openTUNDevice(mtu, j)
+	if err != nil {
+		e.setTUNError(err)
+		return err
+	}
+
+	stk, err := netstack.New(netstack.Config{
+		Device:      dev,
+		RecreateTUN: e.recreateTUN,
+		OnTUNError:  e.setTUNError,
+		Resolver:    e,
+		Dialer:      e.dialer,
+		DNS:         e.dnsMgr,
+		Counters:    e.counters,
+		Shaping:     e.shaping,
+	})
+	if err != nil {
+		_ = dev.Close()
+		e.setTUNError(err)
+		return err
+	}
+
+	e.mu.Lock()
+	e.tunDev = dev
+	e.netStk = stk
+	e.tunErr = ""
+	e.mu.Unlock()
+	return nil
+}
+
+func (e *Engine) openTUNDevice(mtu uint32, j *journal.Journal) (tun.Device, error) {
+	if mtu == 0 {
+		mtu = tun.DefaultMTU
+	}
 	var ex4, ex6 []netip.Prefix
 	if list, err := e.nicProvider.List(e.ctx, true); err == nil {
 		for _, nic := range list {
 			for _, c := range nic.IPv4CIDRs {
-				if p, err := netip.ParsePrefix(c); err == nil {
+				if p, perr := netip.ParsePrefix(c); perr == nil {
 					ex4 = append(ex4, p)
 				}
 			}
 			for _, c := range nic.IPv6CIDRs {
-				if p, err := netip.ParsePrefix(c); err == nil {
+				if p, perr := netip.ParsePrefix(c); perr == nil {
 					ex6 = append(ex6, p)
 				}
 			}
 		}
 	}
-	dev, err := tun.Open(tun.Config{
+	return e.tunOpener(tun.Config{
 		AdapterName: tun.DefaultAdapterName,
 		MTU:         mtu,
 		ExcludeV4:   ex4,
 		ExcludeV6:   ex6,
 		EnableIPv6:  true,
+		Journal:     j,
 	})
-	if err != nil {
-		return err
+}
+
+func (e *Engine) recreateTUN(ctx context.Context) (tun.Device, error) {
+	if !e.lockTUNContext(ctx) {
+		return nil, ctx.Err()
 	}
-	ep, err := iobased.New(dev, dev.MTU(), 0)
-	if err != nil {
-		_ = dev.Close()
-		return err
+	defer e.unlockTUN()
+
+	if e.ctx.Err() != nil {
+		return nil, e.ctx.Err()
 	}
-	stk, err := core.CreateStack(&core.Config{
-		LinkEndpoint:     ep,
-		TransportHandler: e,
-	})
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	e.mu.RLock()
+	enabled := e.wintunEnabled
+	mtu := e.wintunMTU
+	active := len(e.bindings) + len(e.adoptions)
+	e.mu.RUnlock()
+	if !enabled || active == 0 {
+		return nil, errors.New("capture adapter no longer active")
+	}
+
+	j := e.ensureJournalLocked()
+	dev, err := e.openTUNDevice(mtu, j)
 	if err != nil {
-		_ = dev.Close()
-		return err
+		return nil, err
 	}
 	e.mu.Lock()
 	e.tunDev = dev
-	e.gvisorStk = stk
-	e.mode = "wintun"
+	e.tunErr = ""
+	e.mu.Unlock()
+	return dev, nil
+}
+
+func (e *Engine) setTUNError(err error) {
+	e.mu.Lock()
+	if err == nil {
+		e.tunErr = ""
+	} else {
+		e.tunErr = err.Error()
+	}
+	e.mu.Unlock()
+}
+
+func (e *Engine) teardownTUNIfIdle() {
+	e.lockTUN()
+	defer e.unlockTUN()
+
+	e.mu.RLock()
+	idle := len(e.bindings) == 0 && len(e.adoptions) == 0
+	e.mu.RUnlock()
+	if !idle {
+		return
+	}
+	e.teardownTUNLocked()
+}
+
+func (e *Engine) teardownTUNLocked() {
+	e.mu.Lock()
+	stk := e.netStk
+	dev := e.tunDev
+	e.netStk = nil
+	e.tunDev = nil
 	e.mu.Unlock()
 
-	go e.procSnapshotLoop()
+	if stk != nil {
+		_ = stk.Close()
+	} else if dev != nil {
+		_ = dev.Close()
+	}
+}
+
+func (e *Engine) ensureVPNRoutesForNIC(nic nics.NICInfo) error {
+	e.lockTUN()
+	defer e.unlockTUN()
+
+	e.mu.RLock()
+	enabled := e.wintunEnabled
+	key := strings.ToLower(nic.Name)
+	_, exists := e.vpnRoutes[key]
+	e.mu.RUnlock()
+
+	if !enabled || exists || e.vpnRouter == nil {
+		return nil
+	}
+	j := e.ensureJournalLocked()
+	handles, err := e.vpnRouter.EnsureDefaultRoutes(e.ctx, nic, j)
+	if err != nil {
+		return err
+	}
+	if len(handles) > 0 {
+		e.mu.Lock()
+		e.vpnRoutes[key] = handles
+		e.mu.Unlock()
+	}
 	return nil
+}
+
+func (e *Engine) cleanupUnusedVPNRoutes() {
+	e.lockTUN()
+	defer e.unlockTUN()
+
+	e.mu.Lock()
+	active := make(map[string]bool)
+	for _, b := range e.bindings {
+		active[strings.ToLower(b.Iface)] = true
+	}
+	for _, a := range e.adoptions {
+		active[strings.ToLower(a.Iface)] = true
+	}
+	var toRemove [][]nics.VPNRouteHandle
+	for k, handles := range e.vpnRoutes {
+		if !active[k] {
+			toRemove = append(toRemove, handles)
+			delete(e.vpnRoutes, k)
+		}
+	}
+	j := e.journal
+	e.mu.Unlock()
+
+	if e.vpnRouter != nil {
+		for _, handles := range toRemove {
+			_ = e.vpnRouter.RemoveDefaultRoutes(handles, j)
+		}
+	}
 }
 
 func (e *Engine) procSnapshotLoop() {
@@ -220,36 +464,39 @@ func (e *Engine) procSnapshotLoop() {
 	}
 }
 
-// Close shuts down SOCKS5 listeners, gVisor stack, and Wintun adapter cleanly.
+// Close shuts down SOCKS5 listeners, gVisor netstack, VPN routes, and Wintun adapter cleanly.
 func (e *Engine) Close() error {
 	e.cancel()
+
+	e.lockTUN()
+	defer e.unlockTUN()
+
 	e.mu.Lock()
 	srvs := make([]*socks.Server, 0, len(e.socksSrvs))
 	for _, s := range e.socksSrvs {
 		srvs = append(srvs, s)
 	}
 	e.socksSrvs = make(map[string]*socks.Server)
-	stk := e.gvisorStk
-	e.gvisorStk = nil
-	dev := e.tunDev
-	e.tunDev = nil
+	vpnMap := e.vpnRoutes
+	e.vpnRoutes = make(map[string][]nics.VPNRouteHandle)
+	j := e.journal
 	e.mu.Unlock()
 
 	for _, s := range srvs {
 		_ = s.Close()
 	}
-	if stk != nil {
-		stk.Close()
-	}
-	if dev != nil {
-		return dev.Close()
+	e.teardownTUNLocked()
+	if e.vpnRouter != nil {
+		for _, handles := range vpnMap {
+			_ = e.vpnRouter.RemoveDefaultRoutes(handles, j)
+		}
 	}
 	return nil
 }
 
-func (e *Engine) Mode() string      { e.mu.RLock(); defer e.mu.RUnlock(); return e.mode }
+func (e *Engine) Mode() string       { e.mu.RLock(); defer e.mu.RUnlock(); return e.mode }
 func (e *Engine) UptimeSec() float64 { return time.Since(e.startedAt).Seconds() }
-func (e *Engine) TunUp() bool       { e.mu.RLock(); defer e.mu.RUnlock(); return e.tunDev != nil }
+func (e *Engine) TunUp() bool        { e.mu.RLock(); defer e.mu.RUnlock(); return e.tunDev != nil }
 
 func (e *Engine) ListInterfaces(includeAll bool) ([]nics.NICInfo, error) {
 	return e.nicProvider.List(e.ctx, includeAll)
@@ -274,6 +521,7 @@ func (e *Engine) Status() map[string]any {
 	return map[string]any{
 		"mode":          e.mode,
 		"tun_up":        e.tunDev != nil,
+		"tun_error":     e.tunErr,
 		"bindings":      bindings,
 		"adoptions":     adoptions,
 		"dns":           e.dnsMgr.Snapshot(),
@@ -343,6 +591,7 @@ func (e *Engine) BindRegister(
 			procSID = info.UserSID
 		}
 		if err := e.rules.RegisterPID(pid, procSID, rule, e.enforceSID); err != nil {
+			e.rules.UnregisterBinding(id)
 			return nil, err
 		}
 	}
@@ -351,17 +600,26 @@ func (e *Engine) BindRegister(
 	}
 
 	var warnings []string
+	setDNSApplied := false
 	if dnsMode != nil && dnsMode != dns.Keep {
 		res, derr := e.SetDNS(nic.Name, dnsMode)
 		if derr != nil {
+			e.rules.UnregisterBinding(id)
 			return nil, derr
 		}
+		setDNSApplied = true
 		warnings = append(warnings, res.Warnings...)
 	}
+	setLimitApplied := false
 	if limitDown != nil || limitUp != nil {
 		if _, lerr := e.shaping.SetLimit(nic.Name, limitDown, limitUp); lerr != nil {
+			e.rules.UnregisterBinding(id)
+			if setDNSApplied {
+				e.dnsMgr.ClearPolicy(nic.Name)
+			}
 			return nil, lerr
 		}
+		setLimitApplied = true
 	}
 
 	rec := &BindingRecord{
@@ -379,16 +637,60 @@ func (e *Engine) BindRegister(
 	e.counters.EnsureInterface(nic.Name)
 	e.counters.EnsureBinding(id)
 
+	rollback := func() {
+		e.mu.Lock()
+		delete(e.bindings, id)
+		ifaceStillUsed := false
+		for _, b := range e.bindings {
+			if strings.EqualFold(b.Iface, nic.Name) {
+				ifaceStillUsed = true
+				break
+			}
+		}
+		if !ifaceStillUsed {
+			for _, a := range e.adoptions {
+				if strings.EqualFold(a.Iface, nic.Name) {
+					ifaceStillUsed = true
+					break
+				}
+			}
+		}
+		e.mu.Unlock()
+		e.rules.UnregisterBinding(id)
+		e.counters.RemoveBinding(id)
+		if !ifaceStillUsed {
+			if setDNSApplied {
+				e.dnsMgr.ClearPolicy(nic.Name)
+			}
+			if setLimitApplied {
+				e.shaping.Remove(nic.Name)
+			}
+		}
+		e.cleanupUnusedVPNRoutes()
+		e.teardownTUNIfIdle()
+	}
+
+	if err := e.ensureVPNRoutesForNIC(nic); err != nil {
+		rollback()
+		return nil, err
+	}
+	if err := e.ensureTUNUp(); err != nil {
+		rollback()
+		return nil, fmt.Errorf("capture adapter startup failed: %w", err)
+	}
+
 	var socksPort any
 	var socksCred any
 	if wantSocks || e.Mode() == "socks" {
 		port, cred, serr := e.ensureSocksForIface(nic, id)
 		if serr != nil {
+			rollback()
 			return nil, serr
 		}
 		socksPort = port
 		socksCred = cred
 	}
+	dns.Flush()
 	return map[string]any{
 		"binding":    rec,
 		"socks_port": socksPort,
@@ -424,6 +726,9 @@ func (e *Engine) BindUnregister(id, iface, app, callerSID string) (map[string]an
 
 	e.rules.UnregisterBinding(target.ID)
 	e.counters.RemoveBinding(target.ID)
+	e.cleanupUnusedVPNRoutes()
+	e.teardownTUNIfIdle()
+	dns.Flush()
 	return map[string]any{"removed": true, "id": target.ID}, nil
 }
 
@@ -471,6 +776,7 @@ func (e *Engine) AdoptPIDs(id, iface, app string, pids []uint32, callerSID strin
 		if e.enforceSID {
 			info, ok := e.pidLookup.InspectPID(pid)
 			if !ok {
+				e.rules.UnregisterBinding(id)
 				return nil, fmt.Errorf("not_found: PID %d not found", pid)
 			}
 			procSID = info.UserSID
@@ -496,6 +802,26 @@ func (e *Engine) AdoptPIDs(id, iface, app string, pids []uint32, callerSID strin
 	e.counters.EnsureInterface(nic.Name)
 	e.counters.EnsureBinding(id)
 
+	rollback := func() {
+		e.mu.Lock()
+		delete(e.adoptions, id)
+		e.mu.Unlock()
+		e.rules.UnregisterBinding(id)
+		e.counters.RemoveBinding(id)
+		e.cleanupUnusedVPNRoutes()
+		e.teardownTUNIfIdle()
+	}
+
+	if err := e.ensureVPNRoutesForNIC(nic); err != nil {
+		rollback()
+		return nil, err
+	}
+	if err := e.ensureTUNUp(); err != nil {
+		rollback()
+		return nil, fmt.Errorf("capture adapter startup failed: %w", err)
+	}
+
+	dns.Flush()
 	return map[string]any{
 		"adoption":   rec,
 		"moved_pids": pids,
@@ -520,6 +846,10 @@ func (e *Engine) ReleaseAdoption(id, callerSID string) (map[string]any, error) {
 
 	e.rules.UnregisterBinding(id)
 	e.counters.RemoveBinding(id)
+	e.cleanupUnusedVPNRoutes()
+	e.teardownTUNIfIdle()
+	dns.Flush()
+
 	still := e.pidLookup.LivePIDs(rec.PIDs)
 	return map[string]any{
 		"id":            id,
@@ -641,10 +971,14 @@ func (e *Engine) Verify(iface string) (VerifyResult, error) {
 		msg := "interface is not up or bindable"
 		return VerifyResult{Iface: nic.Name, Error: &msg}, nil
 	}
+	target := nic.Target()
 	client := &http.Client{
 		Timeout: 8 * time.Second,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if td, ok := e.dialer.(nics.TargetDialer); ok {
+					return td.DialTCPTarget(ctx, target, "tcp4", addr)
+				}
 				return e.dialer.DialTCP(ctx, nic.IfIndex, "tcp4", addr)
 			},
 		},
@@ -670,7 +1004,7 @@ func (e *Engine) Verify(iface string) (VerifyResult, error) {
 	return VerifyResult{Iface: nic.Name, PublicIP: &ip}, nil
 }
 
-// Reconnect refreshes interface lists and restarts any stale SOCKS listeners whose iface changed.
+// Reconnect refreshes interface lists and re-attaches Wintun if active bindings require it.
 func (e *Engine) Reconnect() (map[string]any, error) {
 	list, err := e.nicProvider.List(e.ctx, false)
 	if err != nil {
@@ -681,6 +1015,12 @@ func (e *Engine) Reconnect() (map[string]any, error) {
 		if n.Up && n.Bindable {
 			refreshed = append(refreshed, n.Name)
 		}
+	}
+	e.mu.RLock()
+	needTUN := e.wintunEnabled && (len(e.bindings) > 0 || len(e.adoptions) > 0) && e.tunDev == nil
+	e.mu.RUnlock()
+	if needTUN {
+		_ = e.ensureTUNUp()
 	}
 	return map[string]any{
 		"refreshed":      refreshed,
@@ -727,13 +1067,19 @@ func (e *Engine) TeardownIdle() map[string]any {
 		}
 	}
 	e.mu.Unlock()
+
+	e.cleanupUnusedVPNRoutes()
+	e.teardownTUNIfIdle()
+	if len(removed) > 0 {
+		dns.Flush()
+	}
 	return map[string]any{
-		"removed":           removed,
+		"removed":          removed,
 		"torn_down_ifaces": tornDown,
 	}
 }
 
-// Reset removes all bindings, adoptions, shaping, DNS, and optionally kills owned processes.
+// Reset removes all bindings, adoptions, shaping, DNS, VPN routes, and tears down Wintun.
 func (e *Engine) Reset(killApps bool, callerSID string) map[string]any {
 	e.mu.Lock()
 	var pidsToKill []uint32
@@ -758,6 +1104,9 @@ func (e *Engine) Reset(killApps bool, callerSID string) map[string]any {
 
 	e.rules.Clear()
 	e.counters.Reset()
+	e.cleanupUnusedVPNRoutes()
+	e.teardownTUNIfIdle()
+	dns.Flush()
 
 	var stillRunning []uint32
 	if killApps && len(pidsToKill) > 0 {
@@ -771,7 +1120,7 @@ func (e *Engine) Reset(killApps bool, callerSID string) map[string]any {
 	}
 }
 
-// resolveFlow resolves (ifIndex, ifaceName, bindingID, isBound, err) for an arriving Wintun flow.
+// resolveFlow resolves (ifIndex, ifaceName, bindingID, isBound, err) for an arriving flow.
 func (e *Engine) resolveFlow(pid uint32, exe, userSID string) (uint32, string, string, bool, error) {
 	if rule, ok := e.rules.ResolvePID(pid, exe, userSID, e.pidLookup.InspectPID); ok {
 		nic, err := e.nicProvider.GetByName(e.ctx, rule.Iface)
@@ -787,167 +1136,96 @@ func (e *Engine) resolveFlow(pid uint32, exe, userSID string) (uint32, string, s
 	return def.IfIndex, def.Name, "", false, nil
 }
 
-func addrFromBytes(raw []byte) netip.Addr {
-	if len(raw) == 4 {
-		return netip.AddrFrom4([4]byte(raw))
-	}
-	if len(raw) == 16 {
-		return netip.AddrFrom16([16]byte(raw))
-	}
-	return netip.Addr{}
-}
+// Resolve implements netstack.FlowResolver for TCP, UDP, ICMP, and port-53 DNS flows.
+func (e *Engine) Resolve(proto uint8, src, dst netip.AddrPort) (netstack.Decision, error) {
+	var pid uint32
+	var exe, sid string
 
-// HandleTCP implements tun2socks adapter.TransportHandler for arriving TCP connections.
-func (e *Engine) HandleTCP(conn adapter.TCPConn) {
-	defer conn.Close()
-	id := conn.ID()
-	srcIP := addrFromBytes(id.RemoteAddress.AsSlice())
-	dstIP := addrFromBytes(id.LocalAddress.AsSlice())
-	srcPort := id.RemotePort
-	dstPort := id.LocalPort
-
-	pid, exe, sid, _ := e.pidLookup.LookupTCP(srcIP, srcPort, dstIP, dstPort)
-	ifIndex, ifaceName, bindingID, isBound, err := e.resolveFlow(pid, exe, sid)
-	if err != nil {
-		return // kill-switch drop if bound interface is down
+	switch proto {
+	case 6:
+		pid, exe, sid, _ = e.pidLookup.LookupTCP(src.Addr(), src.Port(), dst.Addr(), dst.Port())
+	case 17:
+		pid, exe, sid, _ = e.pidLookup.LookupUDP(src.Addr(), src.Port())
 	}
 
-	if dstPort == 53 {
-		upstreams := e.dnsMgr.ServersFor(ifaceName, nil)
-		_ = e.dnsMgr.ForwardTCP(e.ctx, conn, ifIndex, upstreams)
-		return
+	var boundNIC nics.NICInfo
+	var defaultNIC nics.NICInfo
+	var bindingID string
+	var isBound bool
+
+	if rule, ok := e.rules.ResolvePID(pid, exe, sid, e.pidLookup.InspectPID); ok {
+		nic, err := e.nicProvider.GetByName(e.ctx, rule.Iface)
+		if err != nil || !nic.Up || !nic.Bindable {
+			return netstack.Decision{}, ErrInterfaceDown
+		}
+		boundNIC = nic
+		bindingID = rule.BindingID
+		isBound = true
+	} else {
+		def, err := e.nicProvider.DefaultPhysical(e.ctx)
+		if err != nil {
+			return netstack.Decision{}, err
+		}
+		defaultNIC = def
 	}
 
-	netName := "tcp4"
-	if dstIP.Is6() {
-		netName = "tcp6"
+	if dst.Port() == 53 && (proto == 6 || proto == 17) {
+		if isBound && defaultNIC.IfIndex == 0 {
+			if def, derr := e.nicProvider.DefaultPhysical(e.ctx); derr == nil {
+				defaultNIC = def
+			}
+		}
+		pd := e.dnsMgr.ResolvePolicy(dns.PolicyInput{
+			Bound:         isBound,
+			BoundIface:    boundNIC.Name,
+			BoundTarget:   boundNIC.Target(),
+			BoundNICDNS:   boundNIC.DNSServers,
+			DefaultIface:  defaultNIC.Name,
+			DefaultTarget: defaultNIC.Target(),
+			DefaultNICDNS: defaultNIC.DNSServers,
+			ExePath:       exe,
+		})
+		chosen := boundNIC
+		if pd.IsDefault {
+			chosen = defaultNIC
+			if pd.IsSvchost {
+				isBound = false
+				bindingID = ""
+			}
+		}
+		return netstack.Decision{
+			PID:         pid,
+			Exe:         exe,
+			UserSID:     sid,
+			IfaceName:   chosen.Name,
+			IfIndex:     pd.Target.IfIndex,
+			IfIndex6:    pd.Target.IfIndex6,
+			LocalV4:     pd.Target.LocalV4,
+			LocalV6:     pd.Target.LocalV6,
+			HasGlobalV6: chosen.HasGlobalIPv6(),
+			BindingID:   bindingID,
+			IsBound:     isBound,
+			IsDNS:       true,
+			DNSServers:  pd.Servers,
+		}, nil
 	}
-	target := net.JoinHostPort(dstIP.String(), strconv.Itoa(int(dstPort)))
-	dialCtx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
-	remote, err := e.dialer.DialTCP(dialCtx, ifIndex, netName, target)
-	cancel()
-	if err != nil {
-		return
-	}
-	defer remote.Close()
 
-	flow := e.counters.FlowStart(ifaceName, bindingID, pid)
-	defer flow.Close()
-
-	var downLim, upLim *shaping.DynamicLimiter
+	chosen := defaultNIC
 	if isBound {
-		grp := e.shaping.GetOrCreate(ifaceName)
-		downLim = grp.Down
-		upLim = grp.Up
+		chosen = boundNIC
 	}
-
-	done := make(chan struct{}, 2)
-	go func() {
-		defer func() { done <- struct{}{} }()
-		r := shaping.WrapReader(e.ctx, remote, downLim, flow.AddRX)
-		_, _ = io.Copy(conn, r)
-	}()
-	go func() {
-		defer func() { done <- struct{}{} }()
-		w := shaping.WrapWriter(e.ctx, remote, upLim, flow.AddTX)
-		_, _ = io.Copy(w, conn)
-	}()
-	<-done
-	<-done
-}
-
-// HandleUDP implements tun2socks adapter.TransportHandler for arriving UDP flows.
-func (e *Engine) HandleUDP(conn adapter.UDPConn) {
-	defer conn.Close()
-	id := conn.ID()
-	srcIP := addrFromBytes(id.RemoteAddress.AsSlice())
-	srcPort := id.RemotePort
-	dstIP := addrFromBytes(id.LocalAddress.AsSlice())
-	dstPort := id.LocalPort
-
-	pid, exe, sid, _ := e.pidLookup.LookupUDP(srcIP, srcPort)
-	ifIndex, ifaceName, bindingID, isBound, err := e.resolveFlow(pid, exe, sid)
-	if err != nil {
-		return
-	}
-
-	if dstPort == 53 {
-		upstreams := e.dnsMgr.ServersFor(ifaceName, nil)
-		buf := make([]byte, 4096)
-		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-		n, _, rerr := conn.ReadFrom(buf)
-		if rerr != nil {
-			return
-		}
-		reply, ferr := e.dnsMgr.ForwardUDP(e.ctx, buf[:n], ifIndex, upstreams)
-		if ferr == nil {
-			_, _ = conn.Write(reply)
-		}
-		return
-	}
-
-	netName := "udp4"
-	if dstIP.Is6() {
-		netName = "udp6"
-	}
-	remote, err := e.dialer.ListenUDP(e.ctx, ifIndex, netName)
-	if err != nil {
-		return
-	}
-	defer remote.Close()
-	dstAddr := &net.UDPAddr{IP: dstIP.AsSlice(), Port: int(dstPort)}
-
-	flow := e.counters.FlowStart(ifaceName, bindingID, pid)
-	defer flow.Close()
-
-	var downLim, upLim *shaping.DynamicLimiter
-	if isBound {
-		grp := e.shaping.GetOrCreate(ifaceName)
-		downLim = grp.Down
-		upLim = grp.Up
-	}
-
-	idleTimeout := 60 * time.Second
-	done := make(chan struct{}, 2)
-	go func() {
-		defer func() { done <- struct{}{} }()
-		buf := make([]byte, 65535)
-		for {
-			_ = remote.SetReadDeadline(time.Now().Add(idleTimeout))
-			n, _, err := remote.ReadFrom(buf)
-			if err != nil {
-				return
-			}
-			if downLim != nil {
-				if err := downLim.WaitDatagram(e.ctx, n); err != nil {
-					return
-				}
-			}
-			if _, err := conn.Write(buf[:n]); err != nil {
-				return
-			}
-			flow.AddRX(int64(n))
-		}
-	}()
-	go func() {
-		defer func() { done <- struct{}{} }()
-		buf := make([]byte, 65535)
-		for {
-			_ = conn.SetReadDeadline(time.Now().Add(idleTimeout))
-			n, _, err := conn.ReadFrom(buf)
-			if err != nil {
-				return
-			}
-			if upLim != nil {
-				if err := upLim.WaitDatagram(e.ctx, n); err != nil {
-					return
-				}
-			}
-			if _, err := remote.WriteTo(buf[:n], dstAddr); err != nil {
-				return
-			}
-			flow.AddTX(int64(n))
-		}
-	}()
-	<-done
+	tgt := chosen.Target()
+	return netstack.Decision{
+		PID:         pid,
+		Exe:         exe,
+		UserSID:     sid,
+		IfaceName:   chosen.Name,
+		IfIndex:     tgt.IfIndex,
+		IfIndex6:    tgt.IfIndex6,
+		LocalV4:     tgt.LocalV4,
+		LocalV6:     tgt.LocalV6,
+		HasGlobalV6: chosen.HasGlobalIPv6(),
+		BindingID:   bindingID,
+		IsBound:     isBound,
+	}, nil
 }

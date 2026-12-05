@@ -3,12 +3,15 @@ package tun
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
 	"os"
 	"runtime"
 	"strings"
+
+	"github.com/Rishi-Bhati/intermux/windows/engine/internal/journal"
 )
 
 const (
@@ -17,6 +20,19 @@ const (
 	DefaultMTU         = 9000
 	DefaultRingCap     = 0x400000 // 4 MiB
 )
+
+// ErrRingFull indicates a packet was dropped because the Wintun TX ring buffer was full.
+var ErrRingFull = errors.New("wintun send ring full")
+
+// ErrSessionDead indicates the Wintun session or adapter is permanently gone.
+var ErrSessionDead = errors.New("wintun session dead")
+
+// Stats reports Wintun device packet and error counters.
+type Stats struct {
+	OversizedDrops uint64 `json:"oversized_drops"`
+	TxRingDrops    uint64 `json:"tx_ring_drops"`
+	ReadErrors     uint64 `json:"read_errors"`
+}
 
 // Pinned SHA-256 checksums for official WireGuard Wintun 0.14.1 DLLs.
 var PinnedWintunSHA256 = map[string]string{
@@ -33,6 +49,7 @@ type Config struct {
 	ExcludeV4   []netip.Prefix
 	ExcludeV6   []netip.Prefix
 	EnableIPv6  bool
+	Journal     *journal.Journal
 }
 
 // Device represents an active L3 virtual TUN adapter.
@@ -44,6 +61,7 @@ type Device interface {
 	IfIndex() uint32
 	AddrV4() netip.Prefix
 	AddrV6() netip.Prefix
+	Stats() Stats
 	CleanupRoutes() error
 }
 
@@ -95,12 +113,21 @@ func VerifyWintunDLL(dllPath string) error {
 	return verifyWintunAuthenticodePlatform(dllPath)
 }
 
-// Open opens/creates the Wintun device, assigns subnet & MTU, and installs failsafe /1 routes.
+// Open opens/creates the Wintun device, assigns subnet & MTU, and installs complement capture routes.
 func Open(cfg Config) (Device, error) {
 	return openPlatform(cfg)
 }
 
-// SweepStale cleans up leftover InterMux adapters or /1 routes from a previous crash.
+// SweepStale cleans up leftover InterMux adapters or routes from a previous crash.
 func SweepStale(adapterName string) error {
 	return sweepStalePlatform(adapterName)
+}
+
+// IsFatalReadError reports whether err indicates the Wintun session or adapter is dead
+// and requires session/adapter recreation rather than a simple retry.
+func IsFatalReadError(err error) bool {
+	if errors.Is(err, ErrSessionDead) {
+		return true
+	}
+	return isFatalReadErrorPlatform(err)
 }
