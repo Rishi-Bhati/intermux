@@ -28,7 +28,16 @@ pub const HELPER_OPS: &[&str] = &[
     "reconnect",
     "teardown_idle",
     "reset",
+    "remove_route",
+    "restore_route",
+    "forget_route",
+    "start_app",
+    "set_settings",
+    "set_route_options",
+    "restore_now",
 ];
+/// The longest network identity (an SSID is at most 32 bytes; display text may be longer).
+pub const MAX_NETWORK_BYTES: usize = 128;
 /// Operations that take no arguments.
 pub const EMPTY_OPS: &[&str] = &["apps", "vpn_list", "save_report", "open_report"];
 /// Operations that change nothing; they run on the read queue.
@@ -305,7 +314,15 @@ enum Param {
     Limit,
     Mbit,
     Bool,
+    /// A boolean with no default: left out when not sent.
+    OptBool,
     AdoptId,
+    /// How `move_app` treats the running app: `close` (default) or `adopt`.
+    MovePolicy,
+    /// A remembered running-app choice: ask, close, adopt, separate.
+    Choice,
+    /// A network identity (SSID) or null.
+    Network,
 }
 
 const REQUIRED: bool = true;
@@ -318,8 +335,25 @@ fn spec(op: &str) -> &'static [(&'static str, Param, bool)] {
             ("running_policy", Param::Policy, false),
             ("dns", Param::Dns { keep: true }, false),
             ("limit", Param::Limit, false),
+            ("restore", Param::OptBool, false),
         ],
-        "adopt" | "stop_app" => &[("iface", Param::Iface, REQUIRED), ("app", Param::App, REQUIRED)],
+        "adopt" => &[
+            ("iface", Param::Iface, REQUIRED),
+            ("app", Param::App, REQUIRED),
+            ("restore", Param::OptBool, false),
+        ],
+        "stop_app" | "remove_route" | "restore_route" | "forget_route" | "start_app" => {
+            &[("iface", Param::Iface, REQUIRED), ("app", Param::App, REQUIRED)]
+        }
+        "set_settings" => &[("auto_restore", Param::OptBool, false), ("route_on_start", Param::OptBool, false)],
+        "set_route_options" => &[
+            ("iface", Param::Iface, REQUIRED),
+            ("app", Param::App, REQUIRED),
+            ("restore", Param::OptBool, false),
+            ("running_choice", Param::Choice, false),
+            ("network", Param::Network, false),
+        ],
+        "restore_now" => &[("iface", Param::Iface, REQUIRED)],
         "restart_app" => &[("iface", Param::Iface, REQUIRED), ("app", Param::App, REQUIRED)],
         "kill_app" => &[("app", Param::App, REQUIRED), ("force", Param::Bool, false)],
         "teardown_idle" | "reconnect" => &[],
@@ -336,6 +370,7 @@ fn spec(op: &str) -> &'static [(&'static str, Param, bool)] {
             ("iface", Param::Iface, REQUIRED),
             ("app", Param::App, REQUIRED),
             ("to", Param::Iface, REQUIRED),
+            ("running_policy", Param::MovePolicy, false),
         ],
         _ => &[],
     }
@@ -381,6 +416,7 @@ fn helper_args(op: &str, args: &Map<String, Value>) -> Check<Value> {
 fn default_param(kind: Param) -> Option<Value> {
     match kind {
         Param::Policy => Some(json!("ask")),
+        Param::MovePolicy => Some(json!("close")),
         Param::Dns { .. } => Some(json!("keep")),
         Param::Limit | Param::Mbit => Some(Value::Null),
         Param::Bool => Some(json!(false)),
@@ -393,10 +429,28 @@ fn check_param(name: &str, kind: Param, value: &Value) -> Check<Value> {
         Param::Iface => Ok(json!(check_iface(name, value)?)),
         Param::App => Ok(json!(check_app(name, value)?)),
         Param::Policy => match value.as_str() {
-            Some(policy @ ("ask" | "close" | "separate")) => Ok(json!(policy)),
-            _ => Err(BridgeError::invalid(format!("{name} must be one of ask, close, separate"))),
+            Some(policy @ ("ask" | "close" | "separate" | "adopt")) => Ok(json!(policy)),
+            _ => Err(BridgeError::invalid(format!("{name} must be one of ask, close, separate, adopt"))),
         },
-        Param::Bool => match value {
+        Param::MovePolicy => match value.as_str() {
+            Some(policy @ ("close" | "adopt")) => Ok(json!(policy)),
+            _ => Err(BridgeError::invalid(format!("{name} must be close or adopt"))),
+        },
+        Param::Choice => match value.as_str() {
+            Some(choice @ ("ask" | "close" | "adopt" | "separate")) => Ok(json!(choice)),
+            _ => Err(BridgeError::invalid(format!("{name} must be one of ask, close, adopt, separate"))),
+        },
+        Param::Network => match value {
+            Value::Null => Ok(Value::Null),
+            Value::String(text) if text.is_empty() => Ok(Value::Null),
+            Value::String(text) if text.len() <= MAX_NETWORK_BYTES && !text.chars().any(char::is_control) => {
+                Ok(value.clone())
+            }
+            _ => Err(BridgeError::invalid(format!(
+                "{name} must be null or a network name of up to {MAX_NETWORK_BYTES} bytes without control characters"
+            ))),
+        },
+        Param::Bool | Param::OptBool => match value {
             Value::Bool(_) => Ok(value.clone()),
             _ => Err(BridgeError::invalid(format!("{name} must be a boolean"))),
         },
@@ -746,7 +800,7 @@ mod tests {
         assert_eq!(message(request("batch", json!({"ops": [{"op": "bind", "iface": "Wi-Fi", "app": r"C:\a.exe", "x": 1}]}))),
             "unknown parameter for bind: x");
         assert_eq!(message(request("batch", json!({"ops": [{"op": "bind", "iface": "Wi-Fi", "app": r"C:\a.exe", "running_policy": "x"}]}))),
-            "running_policy must be one of ask, close, separate");
+            "running_policy must be one of ask, close, separate, adopt");
     }
 
     #[test]
@@ -766,6 +820,75 @@ mod tests {
         assert!(request("open_log", json!({"iface": "Wi-Fi", "app": r"C:\a.exe"})).is_ok());
         assert!(request("reset", json!({"kill_apps": true})).is_ok());
         assert_eq!(request("kill_app", json!({"app": r"C:\a.exe"})).unwrap().args["force"], json!(false));
+    }
+
+    #[test]
+    fn saved_route_ops_check_their_arguments() {
+        let lane = json!({"iface": "Wi-Fi", "app": r"C:\a.exe"});
+        for op in ["remove_route", "restore_route", "forget_route", "start_app", "stop_app"] {
+            let parsed = request(op, lane.clone()).unwrap();
+            assert_eq!(parsed.args, lane, "{op}");
+            assert_eq!(queue_for(op), Queue::Action, "{op}");
+            assert!(request(op, json!({"iface": "Wi-Fi"})).is_err(), "{op} without app");
+            assert!(request(op, json!({"iface": "Wi-Fi", "app": "a.exe"})).is_err(), "{op} relative app");
+            assert!(request(op, json!({"iface": "Wi-Fi", "app": r"C:\a.exe", "x": 1})).is_err(), "{op} extra");
+        }
+        // set_settings: optional booleans, nothing filled in that was not sent.
+        assert_eq!(request("set_settings", json!({"auto_restore": false})).unwrap().args, json!({"auto_restore": false}));
+        assert_eq!(request("set_settings", json!({})).unwrap().args, json!({}));
+        assert!(request("set_settings", json!({"auto_restore": "no"})).is_err());
+        assert!(request("set_settings", json!({"other": true})).is_err());
+        // set_route_options
+        let opts = |extra: Value| {
+            let mut args = lane.clone();
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            request("set_route_options", args)
+        };
+        assert_eq!(opts(json!({})).unwrap().args, lane);
+        let parsed = opts(json!({"restore": false, "running_choice": "adopt", "network": "mist"})).unwrap();
+        assert_eq!((parsed.args["restore"].clone(), parsed.args["running_choice"].clone(), parsed.args["network"].clone()),
+            (json!(false), json!("adopt"), json!("mist")));
+        assert_eq!(opts(json!({"network": null})).unwrap().args["network"], Value::Null);
+        assert_eq!(opts(json!({"network": ""})).unwrap().args["network"], Value::Null);
+        for bad in [json!({"running_choice": "always"}), json!({"network": 5}), json!({"network": "a\nb"}),
+            json!({"network": "x".repeat(129)}), json!({"restore": 1})] {
+            assert!(opts(bad.clone()).is_err(), "{bad}");
+        }
+        // restore_now
+        assert!(request("restore_now", json!({"iface": "Wi-Fi"})).is_ok());
+        assert!(request("restore_now", json!({"iface": "a/b"})).is_err());
+    }
+
+    #[test]
+    fn bind_and_move_accept_the_new_policies() {
+        let bind = |extra: Value| {
+            let mut op = json!({"op": "bind", "iface": "Wi-Fi", "app": r"C:\a.exe"});
+            for (k, v) in extra.as_object().unwrap() {
+                op[k] = v.clone();
+            }
+            request("batch", json!({"ops": [op]})).map(|r| r.args["ops"][0].clone())
+        };
+        let parsed = bind(json!({"running_policy": "adopt", "restore": false})).unwrap();
+        assert_eq!((parsed["running_policy"].clone(), parsed["restore"].clone()), (json!("adopt"), json!(false)));
+        assert!(bind(json!({})).unwrap().get("restore").is_none());
+        assert!(bind(json!({"restore": "yes"})).is_err());
+        let adopt = request("batch", json!({"ops": [{"op": "adopt", "iface": "Wi-Fi", "app": r"C:\a.exe", "restore": true}]})).unwrap();
+        assert_eq!(adopt.args["ops"][0]["restore"], true);
+
+        let mv = |extra: Value| {
+            let mut args = json!({"iface": "Wi-Fi", "app": r"C:\a.exe", "to": "Ethernet"});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            request("move_app", args)
+        };
+        assert_eq!(mv(json!({})).unwrap().args["running_policy"], "close");
+        assert_eq!(mv(json!({"running_policy": "adopt"})).unwrap().args["running_policy"], "adopt");
+        assert!(mv(json!({"running_policy": "separate"})).is_err());
+        // Old windows still send remove_namespace.
+        assert!(request("remove_namespace", json!({"iface": "Wi-Fi"})).is_ok());
     }
 
     #[test]

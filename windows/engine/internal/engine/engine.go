@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/counters"
@@ -45,6 +46,28 @@ type PIDResolver interface {
 	TerminatePIDs(pids []uint32, expectedSID string, force bool) ([]uint32, []uint32)
 }
 
+// RouteFlags are the per-route options shared by bindings, adoptions and pins.
+type RouteFlags struct {
+	// Restore keeps the route when its network goes away (traffic blocked, Waiting set) and
+	// resumes it when the network returns. Without it the route is removed on loss.
+	Restore bool `json:"restore"`
+	// Network is the SSID the route is tied to, or nil for "this adapter, whatever it is on".
+	Network *string `json:"network"`
+	// Waiting is set while the route's network is gone; its traffic is blocked.
+	Waiting bool `json:"waiting"`
+}
+
+// DefaultRouteFlags is used when a caller sends no flags: keep the route and block on loss,
+// which is what the engine always did before flags existed.
+func DefaultRouteFlags() RouteFlags { return RouteFlags{Restore: true} }
+
+func (f RouteFlags) network() string {
+	if f.Network == nil {
+		return ""
+	}
+	return *f.Network
+}
+
 type BindingRecord struct {
 	ID        string   `json:"id"`
 	Iface     string   `json:"iface"`
@@ -53,6 +76,7 @@ type BindingRecord struct {
 	PIDs      []uint32 `json:"pids"`
 	OwnerSID  string   `json:"owner_sid,omitempty"`
 	CreatedAt string   `json:"created_at"`
+	RouteFlags
 	// LivePIDs is filled in by Status: every process this record routes right now.
 	LivePIDs []uint32 `json:"live_pids"`
 }
@@ -65,7 +89,22 @@ type AdoptionRecord struct {
 	PIDs      []uint32 `json:"pids"`
 	OwnerSID  string   `json:"owner_sid,omitempty"`
 	CreatedAt string   `json:"created_at"`
+	RouteFlags
 	// LivePIDs is filled in by Status: every process this record routes right now.
+	LivePIDs []uint32 `json:"live_pids"`
+}
+
+// PinRecord is a persistent executable rule: any process of OwnerSID running App is routed
+// through Iface, also when it was started outside InterMux (route_on_start).
+type PinRecord struct {
+	ID        string `json:"id"`
+	Iface     string `json:"iface"`
+	App       string `json:"app"`
+	AppName   string `json:"app_name"`
+	OwnerSID  string `json:"owner_sid,omitempty"`
+	CreatedAt string `json:"created_at"`
+	RouteFlags
+	// LivePIDs is filled in by Status: processes the pin routes right now.
 	LivePIDs []uint32 `json:"live_pids"`
 }
 
@@ -112,9 +151,21 @@ type Engine struct {
 
 	bindings   map[string]*BindingRecord
 	adoptions  map[string]*AdoptionRecord
+	pins       map[string]*PinRecord
 	vpnRoutes  map[string][]nics.VPNRouteHandle
 	socksSrvs  map[string]*socks.Server
 	socksCreds map[string]socks.Credential
+
+	now       func() time.Time
+	bootID    string
+	events    *EventRing
+	watchOnce sync.Once
+
+	statePath      string
+	persist        atomic.Bool // set once the saved state has been loaded; saves before that would clobber it
+	vpnSyncPending atomic.Bool
+	saveMu         sync.Mutex
+	lastSaved      []byte
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -130,6 +181,10 @@ type Config struct {
 	TUNOpener   func(tun.Config) (tun.Device, error)
 	JournalPath string
 	VerifyURL   string
+	// StatePath is where routes survive service restarts; default routes-state.json beside the journal.
+	StatePath string
+	// Now is the clock (tests use a fake one).
+	Now func() time.Time
 }
 
 func New(cfg Config) *Engine {
@@ -157,6 +212,12 @@ func New(cfg Config) *Engine {
 	if cfg.VerifyURL == "" {
 		cfg.VerifyURL = DefaultVerifyURL
 	}
+	if cfg.StatePath == "" {
+		cfg.StatePath = filepath.Join(filepath.Dir(cfg.JournalPath), StateFileName)
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{
 		tunSem:      make(chan struct{}, 1),
@@ -177,6 +238,11 @@ func New(cfg Config) *Engine {
 		wintunMTU:   tun.DefaultMTU,
 		bindings:    make(map[string]*BindingRecord),
 		adoptions:   make(map[string]*AdoptionRecord),
+		pins:        make(map[string]*PinRecord),
+		now:         cfg.Now,
+		bootID:      genHexID(8),
+		events:      NewEventRing(EventRingSize),
+		statePath:   cfg.StatePath,
 		vpnRoutes:   make(map[string][]nics.VPNRouteHandle),
 		socksSrvs:   make(map[string]*socks.Server),
 		socksCreds:  make(map[string]socks.Credential),
@@ -221,17 +287,22 @@ func (e *Engine) StartWintun(mtu uint32) error {
 		mtu = tun.DefaultMTU
 	}
 
+	e.loadState()
+
 	e.mu.Lock()
 	e.journal = j
 	e.mode = "wintun"
 	e.wintunEnabled = true
 	e.wintunMTU = mtu
 	e.tunErr = ""
-	hasActive := len(e.bindings) > 0 || len(e.adoptions) > 0
+	hasActive := e.activeCountLocked() > 0
 	e.mu.Unlock()
 
 	e.snapOnce.Do(func() {
 		go e.procSnapshotLoop()
+	})
+	e.watchOnce.Do(func() {
+		go e.networkWatchLoop()
 	})
 
 	if hasActive {
@@ -343,7 +414,7 @@ func (e *Engine) recreateTUN(ctx context.Context) (tun.Device, error) {
 	e.mu.RLock()
 	enabled := e.wintunEnabled
 	mtu := e.wintunMTU
-	active := len(e.bindings) + len(e.adoptions)
+	active := e.activeCountLocked()
 	e.mu.RUnlock()
 	if !enabled || active == 0 {
 		return nil, errors.New("capture adapter no longer active")
@@ -376,7 +447,7 @@ func (e *Engine) teardownTUNIfIdle() {
 	defer e.unlockTUN()
 
 	e.mu.RLock()
-	idle := len(e.bindings) == 0 && len(e.adoptions) == 0
+	idle := e.activeCountLocked() == 0
 	e.mu.RUnlock()
 	if !idle {
 		return
@@ -436,6 +507,9 @@ func (e *Engine) cleanupUnusedVPNRoutes() {
 	}
 	for _, a := range e.adoptions {
 		active[strings.ToLower(a.Iface)] = true
+	}
+	for _, p := range e.pins {
+		active[strings.ToLower(p.Iface)] = true
 	}
 	var toRemove [][]nics.VPNRouteHandle
 	for k, handles := range e.vpnRoutes {
@@ -499,6 +573,9 @@ func (e *Engine) Close() error {
 	return nil
 }
 
+// EnforcesSID reports whether requests are checked against the caller's SID.
+func (e *Engine) EnforcesSID() bool { return e.enforceSID }
+
 func (e *Engine) Mode() string       { e.mu.RLock(); defer e.mu.RUnlock(); return e.mode }
 func (e *Engine) UptimeSec() float64 { return time.Since(e.startedAt).Seconds() }
 func (e *Engine) TunUp() bool        { e.mu.RLock(); defer e.mu.RUnlock(); return e.tunDev != nil }
@@ -524,6 +601,12 @@ func (e *Engine) Status() map[string]any {
 		view.LivePIDs = e.pidLookup.LivePIDs(liveMembers(members[a.ID], a.PIDs))
 		adoptions = append(adoptions, view)
 	}
+	pins := make([]PinRecord, 0, len(e.pins))
+	for _, p := range e.pins {
+		view := *p
+		view.LivePIDs = e.pidLookup.LivePIDs(liveMembers(members[p.ID], nil))
+		pins = append(pins, view)
+	}
 	socksPorts := make(map[string]int, len(e.socksSrvs))
 	for k, s := range e.socksSrvs {
 		socksPorts[k] = s.Port()
@@ -534,6 +617,9 @@ func (e *Engine) Status() map[string]any {
 		"tun_error":     e.tunErr,
 		"bindings":      bindings,
 		"adoptions":     adoptions,
+		"pins":          pins,
+		"events_boot":   e.bootID,
+		"events_last":   e.events.LastID(),
 		"dns":           e.dnsMgr.Snapshot(),
 		"limits":        e.shaping.Snapshot(),
 		"socks_proxies": socksPorts,
@@ -547,6 +633,11 @@ func liveMembers(a, b []uint32) []uint32 {
 	out = append(out, b...)
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// appBaseName is the file name of a Windows path, also when tests run elsewhere.
+func appBaseName(app string) string {
+	return filepath.Base(strings.ReplaceAll(app, `\`, "/"))
 }
 
 func genHexID(nbytes int) string {
@@ -575,7 +666,7 @@ func (e *Engine) ensureSocksForIface(nic nics.NICInfo, bindingID string) (int, *
 	return srv.Port(), &cred, nil
 }
 
-// BindRegister registers a bound application/PIDs on iface. Enforces same-SID ownership when enforceSID=true.
+// BindRegister registers a bound application/PIDs on iface with the default route flags.
 func (e *Engine) BindRegister(
 	id, iface, app string,
 	pids []uint32,
@@ -584,6 +675,20 @@ func (e *Engine) BindRegister(
 	limitDown, limitUp *float64,
 	wantSocks bool,
 ) (map[string]any, error) {
+	return e.BindRegisterFlags(id, iface, app, pids, callerSID, dnsMode, limitDown, limitUp, wantSocks, DefaultRouteFlags())
+}
+
+// BindRegisterFlags registers a bound application/PIDs on iface. Enforces same-SID ownership when enforceSID=true.
+func (e *Engine) BindRegisterFlags(
+	id, iface, app string,
+	pids []uint32,
+	callerSID string,
+	dnsMode any,
+	limitDown, limitUp *float64,
+	wantSocks bool,
+	flags RouteFlags,
+) (map[string]any, error) {
+	flags.Waiting = false
 	nic, err := e.nicProvider.GetByName(e.ctx, iface)
 	if err != nil {
 		return nil, fmt.Errorf("not_found: %w", err)
@@ -642,13 +747,14 @@ func (e *Engine) BindRegister(
 	}
 
 	rec := &BindingRecord{
-		ID:        id,
-		Iface:     nic.Name,
-		App:       app,
-		AppName:   filepath.Base(app),
-		PIDs:      append([]uint32(nil), pids...),
-		OwnerSID:  callerSID,
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		ID:         id,
+		Iface:      nic.Name,
+		App:        app,
+		AppName:    appBaseName(app),
+		PIDs:       append([]uint32(nil), pids...),
+		OwnerSID:   callerSID,
+		CreatedAt:  e.now().UTC().Format(time.RFC3339),
+		RouteFlags: flags,
 	}
 	e.mu.Lock()
 	e.bindings[id] = rec
@@ -710,6 +816,7 @@ func (e *Engine) BindRegister(
 		socksCred = cred
 	}
 	dns.Flush()
+	e.saveState()
 	return map[string]any{
 		"binding":    rec,
 		"socks_port": socksPort,
@@ -748,11 +855,18 @@ func (e *Engine) BindUnregister(id, iface, app, callerSID string) (map[string]an
 	e.cleanupUnusedVPNRoutes()
 	e.teardownTUNIfIdle()
 	dns.Flush()
+	e.saveState()
 	return map[string]any{"removed": true, "id": target.ID}, nil
 }
 
 // AdoptPIDs shifts already-running PIDs (and same-SID children) onto iface without restarting.
 func (e *Engine) AdoptPIDs(id, iface, app string, pids []uint32, callerSID string) (map[string]any, error) {
+	return e.AdoptPIDsFlags(id, iface, app, pids, callerSID, DefaultRouteFlags())
+}
+
+// AdoptPIDsFlags is AdoptPIDs with explicit route flags.
+func (e *Engine) AdoptPIDsFlags(id, iface, app string, pids []uint32, callerSID string, flags RouteFlags) (map[string]any, error) {
+	flags.Waiting = false
 	if len(pids) == 0 {
 		return nil, errors.New("invalid_request: at least one PID is required")
 	}
@@ -807,13 +921,14 @@ func (e *Engine) AdoptPIDs(id, iface, app string, pids []uint32, callerSID strin
 	}
 
 	rec := &AdoptionRecord{
-		ID:        id,
-		Iface:     nic.Name,
-		App:       app,
-		AppName:   filepath.Base(app),
-		PIDs:      append([]uint32(nil), pids...),
-		OwnerSID:  callerSID,
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		ID:         id,
+		Iface:      nic.Name,
+		App:        app,
+		AppName:    appBaseName(app),
+		PIDs:       append([]uint32(nil), pids...),
+		OwnerSID:   callerSID,
+		CreatedAt:  e.now().UTC().Format(time.RFC3339),
+		RouteFlags: flags,
 	}
 	e.mu.Lock()
 	e.adoptions[id] = rec
@@ -841,6 +956,7 @@ func (e *Engine) AdoptPIDs(id, iface, app string, pids []uint32, callerSID strin
 	}
 
 	dns.Flush()
+	e.saveState()
 	return map[string]any{
 		"adoption":   rec,
 		"moved_pids": pids,
@@ -868,6 +984,7 @@ func (e *Engine) ReleaseAdoption(id, callerSID string) (map[string]any, error) {
 	e.cleanupUnusedVPNRoutes()
 	e.teardownTUNIfIdle()
 	dns.Flush()
+	e.saveState()
 
 	still := e.pidLookup.LivePIDs(rec.PIDs)
 	return map[string]any{
@@ -1036,11 +1153,13 @@ func (e *Engine) Reconnect() (map[string]any, error) {
 		}
 	}
 	e.mu.RLock()
-	needTUN := e.wintunEnabled && (len(e.bindings) > 0 || len(e.adoptions) > 0) && e.tunDev == nil
+	needTUN := e.wintunEnabled && e.activeCountLocked() > 0 && e.tunDev == nil
 	e.mu.RUnlock()
 	if needTUN {
 		_ = e.ensureTUNUp()
 	}
+	// Re-check waiting routes now instead of at the next poll ("Restore now").
+	e.WatchNetworks()
 	return map[string]any{
 		"refreshed":      refreshed,
 		"tun_reattached": e.TunUp(),
@@ -1078,6 +1197,9 @@ func (e *Engine) TeardownIdle() map[string]any {
 		}
 	}
 
+	for _, p := range e.pins {
+		activeIfaces[p.Iface] = true
+	}
 	var tornDown []string
 	for iface, srv := range e.socksSrvs {
 		if !activeIfaces[iface] {
@@ -1095,6 +1217,7 @@ func (e *Engine) TeardownIdle() map[string]any {
 	e.teardownTUNIfIdle()
 	if len(removed) > 0 {
 		dns.Flush()
+		e.saveState()
 	}
 	return map[string]any{
 		"removed":          removed,
@@ -1108,6 +1231,7 @@ func (e *Engine) Reset(killApps bool, callerSID string) map[string]any {
 	var pidsToKill []uint32
 	remBindings := len(e.bindings)
 	remAdoptions := len(e.adoptions)
+	remPins := len(e.pins)
 	for _, b := range e.bindings {
 		pidsToKill = append(pidsToKill, b.PIDs...)
 	}
@@ -1116,6 +1240,7 @@ func (e *Engine) Reset(killApps bool, callerSID string) map[string]any {
 	}
 	e.bindings = make(map[string]*BindingRecord)
 	e.adoptions = make(map[string]*AdoptionRecord)
+	e.pins = make(map[string]*PinRecord)
 	for iface, srv := range e.socksSrvs {
 		_ = srv.Close()
 		delete(e.socksSrvs, iface)
@@ -1130,6 +1255,7 @@ func (e *Engine) Reset(killApps bool, callerSID string) map[string]any {
 	e.cleanupUnusedVPNRoutes()
 	e.teardownTUNIfIdle()
 	dns.Flush()
+	e.saveState()
 
 	var stillRunning []uint32
 	if killApps && len(pidsToKill) > 0 {
@@ -1138,6 +1264,7 @@ func (e *Engine) Reset(killApps bool, callerSID string) map[string]any {
 	return map[string]any{
 		"removed_bindings":  remBindings,
 		"removed_adoptions": remAdoptions,
+		"removed_pins":      remPins,
 		"still_running":     stillRunning,
 		"routes_restored":   true,
 	}
@@ -1146,8 +1273,12 @@ func (e *Engine) Reset(killApps bool, callerSID string) map[string]any {
 // resolveFlow resolves (ifIndex, ifaceName, bindingID, isBound, err) for an arriving flow.
 func (e *Engine) resolveFlow(pid uint32, exe, userSID string) (uint32, string, string, bool, error) {
 	if rule, ok := e.rules.ResolvePID(pid, exe, userSID, e.pidLookup.InspectPID); ok {
+		waiting, network := e.routeGate(rule.BindingID)
+		if waiting {
+			return 0, rule.Iface, rule.BindingID, true, ErrInterfaceDown
+		}
 		nic, err := e.nicProvider.GetByName(e.ctx, rule.Iface)
-		if err != nil || !nic.Up || !nic.Bindable {
+		if err != nil || !nic.Up || !nic.Bindable || !onNetwork(nic, network) {
 			return 0, rule.Iface, rule.BindingID, true, ErrInterfaceDown
 		}
 		return nic.IfIndex, nic.Name, rule.BindingID, true, nil
@@ -1177,8 +1308,13 @@ func (e *Engine) Resolve(proto uint8, src, dst netip.AddrPort) (netstack.Decisio
 	var isBound bool
 
 	if rule, ok := e.rules.ResolvePID(pid, exe, sid, e.pidLookup.InspectPID); ok {
+		// A waiting route's traffic is blocked, never sent another way.
+		waiting, network := e.routeGate(rule.BindingID)
+		if waiting {
+			return netstack.Decision{}, ErrInterfaceDown
+		}
 		nic, err := e.nicProvider.GetByName(e.ctx, rule.Iface)
-		if err != nil || !nic.Up || !nic.Bindable {
+		if err != nil || !nic.Up || !nic.Bindable || !onNetwork(nic, network) {
 			return netstack.Decision{}, ErrInterfaceDown
 		}
 		boundNIC = nic

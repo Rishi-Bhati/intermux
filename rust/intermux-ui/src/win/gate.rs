@@ -70,7 +70,11 @@ pub fn engine_state() -> EngineState {
         return EngineState { installed: true, running: true, version, needs_setup: false };
     }
     let status = service::status(SERVICE_NAME).unwrap_or(service::Status::Missing);
-    let installed = status != service::Status::Missing && paths::installed_engine().is_file();
+    // The service alone is not enough: a System Restore can remove the files and keep the
+    // service, and the engine cannot capture anything without wintun.dll beside it.
+    let installed = status != service::Status::Missing
+        && paths::installed_engine().is_file()
+        && paths::installed_wintun().is_file();
     let running = status == service::Status::Running;
     let version = if installed { installed_version() } else { None };
     let mut state = EngineState::assess(installed, running, version, payload::ENGINE_VERSION);

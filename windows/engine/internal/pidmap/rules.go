@@ -26,6 +26,9 @@ type RouteRule struct {
 	AppPath   string
 	OwnerSID  string
 	IsAdopt   bool
+	// IsPin marks a persistent executable rule (route_on_start). Pins lose to any binding or
+	// adoption rule for the same executable and user.
+	IsPin bool
 }
 
 // NormalizeExe canonicalizes an executable path for case-insensitive Windows matching.
@@ -90,7 +93,7 @@ func (c *FlowCache) Put(k FlowKey, pid uint32, exe, userSID string, ttl time.Dur
 type RuleTable struct {
 	mu        sync.RWMutex
 	pidRules  map[uint32]RouteRule
-	exeRules  map[string]RouteRule
+	exeRules  map[string][]RouteRule // per executable; several users may route the same exe
 	inherited map[uint32]RouteRule
 	procs     map[uint32]ProcInfo
 }
@@ -99,7 +102,7 @@ type RuleTable struct {
 func NewRuleTable() *RuleTable {
 	return &RuleTable{
 		pidRules:  make(map[uint32]RouteRule),
-		exeRules:  make(map[string]RouteRule),
+		exeRules:  make(map[string][]RouteRule),
 		inherited: make(map[uint32]RouteRule),
 		procs:     make(map[uint32]ProcInfo),
 	}
@@ -122,7 +125,8 @@ func (rt *RuleTable) RegisterPID(pid uint32, procSID string, rule RouteRule, enf
 	return nil
 }
 
-// RegisterExe registers an executable path rule scoped to OwnerSID.
+// RegisterExe registers an executable path rule scoped to OwnerSID. The newest binding rule
+// for an (exe, owner) wins; pin rules always rank after binding rules.
 func (rt *RuleTable) RegisterExe(appPath string, rule RouteRule) {
 	norm := NormalizeExe(appPath)
 	if norm == "" {
@@ -130,8 +134,56 @@ func (rt *RuleTable) RegisterExe(appPath string, rule RouteRule) {
 	}
 	rule.AppPath = norm
 	rt.mu.Lock()
-	rt.exeRules[norm] = rule
-	rt.mu.Unlock()
+	defer rt.mu.Unlock()
+	list := rt.exeRules[norm]
+	out := make([]RouteRule, 0, len(list)+1)
+	for _, r := range list {
+		if r.BindingID != rule.BindingID {
+			out = append(out, r)
+		}
+	}
+	if rule.IsPin {
+		out = append(out, rule)
+	} else {
+		out = append([]RouteRule{rule}, out...)
+	}
+	rt.exeRules[norm] = out
+}
+
+// exeRuleLocked returns the best exe rule for (exe, user): bindings first, then pins.
+func (rt *RuleTable) exeRuleLocked(exe, userSID string) (RouteRule, bool) {
+	for _, r := range rt.exeRules[NormalizeExe(exe)] {
+		if sameSID(r.OwnerSID, userSID) {
+			return r, true
+		}
+	}
+	return RouteRule{}, false
+}
+
+// RetargetBinding points every rule of bindingID at iface (the route moved to another adapter).
+func (rt *RuleTable) RetargetBinding(bindingID, iface string) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	for pid, r := range rt.pidRules {
+		if r.BindingID == bindingID {
+			r.Iface = iface
+			rt.pidRules[pid] = r
+		}
+	}
+	for exe, list := range rt.exeRules {
+		for i := range list {
+			if list[i].BindingID == bindingID {
+				list[i].Iface = iface
+			}
+		}
+		rt.exeRules[exe] = list
+	}
+	for pid, r := range rt.inherited {
+		if r.BindingID == bindingID {
+			r.Iface = iface
+			rt.inherited[pid] = r
+		}
+	}
 }
 
 // MembersByBinding lists, per binding ID, the PIDs currently routed by it: the registered PIDs,
@@ -163,9 +215,17 @@ func (rt *RuleTable) UnregisterBinding(bindingID string) {
 			delete(rt.pidRules, pid)
 		}
 	}
-	for exe, r := range rt.exeRules {
-		if r.BindingID == bindingID {
+	for exe, list := range rt.exeRules {
+		kept := list[:0]
+		for _, r := range list {
+			if r.BindingID != bindingID {
+				kept = append(kept, r)
+			}
+		}
+		if len(kept) == 0 {
 			delete(rt.exeRules, exe)
+		} else {
+			rt.exeRules[exe] = kept
 		}
 	}
 	for pid, r := range rt.inherited {
@@ -180,7 +240,7 @@ func (rt *RuleTable) UnregisterBinding(bindingID string) {
 func (rt *RuleTable) Clear() {
 	rt.mu.Lock()
 	rt.pidRules = make(map[uint32]RouteRule)
-	rt.exeRules = make(map[string]RouteRule)
+	rt.exeRules = make(map[string][]RouteRule)
 	rt.inherited = make(map[uint32]RouteRule)
 	rt.mu.Unlock()
 }
@@ -233,7 +293,7 @@ func (rt *RuleTable) resolveLocked(pid uint32, info ProcInfo, procMap map[uint32
 		return r, true
 	}
 	if info.Exe != "" {
-		if r, ok := rt.exeRules[NormalizeExe(info.Exe)]; ok && sameSID(r.OwnerSID, info.UserSID) {
+		if r, ok := rt.exeRuleLocked(info.Exe, info.UserSID); ok {
 			return r, true
 		}
 	}
@@ -252,7 +312,7 @@ func (rt *RuleTable) resolveLocked(pid uint32, info ProcInfo, procMap map[uint32
 			return r, true
 		}
 		if parent.Exe != "" {
-			if r, ok := rt.exeRules[NormalizeExe(parent.Exe)]; ok && sameSID(r.OwnerSID, info.UserSID) {
+			if r, ok := rt.exeRuleLocked(parent.Exe, info.UserSID); ok {
 				return r, true
 			}
 		}
@@ -276,7 +336,7 @@ func (rt *RuleTable) ResolvePID(pid uint32, exe, userSID string, lookup func(uin
 		return r, true
 	}
 	if exe != "" {
-		if r, ok := rt.exeRules[NormalizeExe(exe)]; ok && sameSID(r.OwnerSID, userSID) {
+		if r, ok := rt.exeRuleLocked(exe, userSID); ok {
 			rt.mu.RUnlock()
 			return r, true
 		}
@@ -311,7 +371,7 @@ func (rt *RuleTable) ResolvePID(pid uint32, exe, userSID string, lookup func(uin
 			return r, true
 		}
 		if info.Exe != "" {
-			if r, ok := rt.exeRules[NormalizeExe(info.Exe)]; ok && sameSID(r.OwnerSID, userSID) {
+			if r, ok := rt.exeRuleLocked(info.Exe, userSID); ok {
 				rt.mu.RUnlock()
 				rt.mu.Lock()
 				rt.inherited[pid] = r
@@ -326,4 +386,12 @@ func (rt *RuleTable) ResolvePID(pid uint32, exe, userSID string, lookup func(uin
 		curPID = info.PPID
 	}
 	return RouteRule{}, false
+}
+
+// Proc returns the last snapshot's entry for pid.
+func (rt *RuleTable) Proc(pid uint32) (ProcInfo, bool) {
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	p, ok := rt.procs[pid]
+	return p, ok
 }

@@ -9,5 +9,6 @@ pub mod launch;
 pub mod lnk;
 pub mod protocol;
 pub mod report;
+pub mod routes;
 pub mod snapshot;
 pub mod text;

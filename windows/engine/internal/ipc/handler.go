@@ -107,7 +107,11 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 				return ErrorResponse("invalid_request", err.Error(), nil)
 			}
 		}
-		res, err := h.eng.BindRegister(
+		flags, err := parseRouteFlags(req.Params)
+		if err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
+		}
+		res, err := h.eng.BindRegisterFlags(
 			strParam(req.Params, "id"),
 			iface,
 			app,
@@ -117,6 +121,7 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 			downLim,
 			upLim,
 			boolParam(req.Params, "socks"),
+			flags,
 		)
 		if err != nil {
 			return mapEngineErr(err)
@@ -153,7 +158,11 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 		if err != nil || len(pids) == 0 {
 			return ErrorResponse("invalid_request", "pids must be a non-empty list of integers", nil)
 		}
-		res, err := h.eng.AdoptPIDs(id, iface, app, pids, callerSID)
+		flags, err := parseRouteFlags(req.Params)
+		if err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
+		}
+		res, err := h.eng.AdoptPIDsFlags(id, iface, app, pids, callerSID, flags)
 		if err != nil {
 			return mapEngineErr(err)
 		}
@@ -169,6 +178,83 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 			return mapEngineErr(err)
 		}
 		return OkResponse(res)
+
+	case "set_route_options":
+		id := strParam(req.Params, "id")
+		if err := validateRouteID(id); err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
+		}
+		restore, hasRestore, err := parseRestoreParam(req.Params)
+		if err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
+		}
+		network, hasNetwork, err := parseNetworkParam(req.Params)
+		if err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
+		}
+		var restorePtr *bool
+		if hasRestore {
+			restorePtr = &restore
+		}
+		res, err := h.eng.SetRouteOptions(id, callerSID, restorePtr, hasNetwork, network)
+		if err != nil {
+			return mapEngineErr(err)
+		}
+		return OkResponse(res)
+
+	case "remove_route":
+		id := strParam(req.Params, "id")
+		if err := validateRouteID(id); err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
+		}
+		res, err := h.eng.RemoveRoute(id, callerSID)
+		if err != nil {
+			return mapEngineErr(err)
+		}
+		return OkResponse(res)
+
+	case "pin_exe":
+		if h.eng.EnforcesSID() && callerSID == "" {
+			return ErrorResponse("permission_denied", "caller SID unavailable", nil)
+		}
+		iface, err := ValidateIfaceName(strParam(req.Params, "iface"))
+		if err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
+		}
+		app := strParam(req.Params, "app")
+		if app == "" {
+			return ErrorResponse("invalid_request", "app is required", nil)
+		}
+		flags, err := parseRouteFlags(req.Params)
+		if err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
+		}
+		res, err := h.eng.PinExe(app, iface, callerSID, flags)
+		if err != nil {
+			return mapEngineErr(err)
+		}
+		return OkResponse(res)
+
+	case "unpin_exe":
+		if h.eng.EnforcesSID() && callerSID == "" {
+			return ErrorResponse("permission_denied", "caller SID unavailable", nil)
+		}
+		app := strParam(req.Params, "app")
+		if app == "" {
+			return ErrorResponse("invalid_request", "app is required", nil)
+		}
+		res, err := h.eng.UnpinExe(app, callerSID)
+		if err != nil {
+			return mapEngineErr(err)
+		}
+		return OkResponse(res)
+
+	case "events":
+		since, err := parseSince(req.Params)
+		if err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
+		}
+		return OkResponse(h.eng.Events(since, callerSID))
 
 	case "set_dns":
 		iface, err := ValidateIfaceName(strParam(req.Params, "iface"))

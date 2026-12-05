@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/dns"
+	"github.com/Rishi-Bhati/intermux/windows/engine/internal/engine"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/shaping"
 )
 
@@ -37,7 +38,13 @@ var (
 		"shutdown":             true,
 		"passwordless_enable":  true,
 		"passwordless_disable": true,
+		"set_route_options":    true,
+		"pin_exe":              true,
+		"unpin_exe":            true,
+		"remove_route":         true,
+		"events":               true,
 	}
+	routeIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
 
 type Request struct {
@@ -202,4 +209,90 @@ func parseDNSParam(raw any, allowKeep bool) (any, error) {
 	default:
 		return nil, errors.New("dns must be 'auto', 'keep', or list of IPv4 strings")
 	}
+}
+
+// MaxNetworkBytes bounds a network identity (an SSID is at most 32 bytes; sanitising may grow it).
+const MaxNetworkBytes = 128
+
+// parseNetworkParam reads "network": a non-empty string, or null/"" for none. present reports
+// whether the key was sent at all.
+func parseNetworkParam(params map[string]any) (network *string, present bool, err error) {
+	raw, ok := params["network"]
+	if !ok {
+		return nil, false, nil
+	}
+	if raw == nil {
+		return nil, true, nil
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return nil, true, errors.New("network must be a string or null")
+	}
+	if s == "" {
+		return nil, true, nil
+	}
+	if len(s) > MaxNetworkBytes {
+		return nil, true, errors.New("network is too long")
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return nil, true, errors.New("network contains control characters")
+		}
+	}
+	return &s, true, nil
+}
+
+// parseRestoreParam reads "restore" (bool). present reports whether it was sent.
+func parseRestoreParam(params map[string]any) (restore bool, present bool, err error) {
+	raw, ok := params["restore"]
+	if !ok || raw == nil {
+		return false, false, nil
+	}
+	b, ok := raw.(bool)
+	if !ok {
+		return false, true, errors.New("restore must be a boolean")
+	}
+	return b, true, nil
+}
+
+// parseRouteFlags reads restore and network for bind_register, adopt_pids and pin_exe.
+// Restore defaults to true: a route whose network goes away is kept and blocked, as before.
+func parseRouteFlags(params map[string]any) (engine.RouteFlags, error) {
+	flags := engine.DefaultRouteFlags()
+	restore, present, err := parseRestoreParam(params)
+	if err != nil {
+		return flags, err
+	}
+	if present {
+		flags.Restore = restore
+	}
+	network, _, err := parseNetworkParam(params)
+	if err != nil {
+		return flags, err
+	}
+	flags.Network = network
+	return flags, nil
+}
+
+func validateRouteID(id string) error {
+	if !routeIDRe.MatchString(id) {
+		return errors.New("invalid route id")
+	}
+	return nil
+}
+
+func parseSince(params map[string]any) (uint64, error) {
+	raw, ok := params["since"]
+	if !ok || raw == nil {
+		return 0, nil
+	}
+	num, ok := raw.(json.Number)
+	if !ok {
+		return 0, errors.New("since must be an integer")
+	}
+	v, err := num.Int64()
+	if err != nil || v < 0 {
+		return 0, errors.New("since must be a non-negative integer")
+	}
+	return uint64(v), nil
 }
