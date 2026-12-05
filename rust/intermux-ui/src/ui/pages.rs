@@ -313,6 +313,15 @@ fn advanced(state: &State) -> El {
                     s.composer.dns.text = "quad9".into()
                 })),
         )
+        .children(state.snapshot.as_ref().is_some_and(|s| s.is_windows()).then(|| {
+            copy(
+                "Apps that use the Windows DNS service resolve names through your default network; apps with their own DNS use the bound adapter.",
+                12.0,
+                420.0,
+                FAINT,
+            )
+            .wrap()
+        }))
         .child(
             row()
                 .gap(9.0)
@@ -488,7 +497,7 @@ pub(super) fn queue(state: &State) -> El {
         .collect();
     let pending = ids.len();
     let idle = state.busy().is_none();
-    let label = if state.snapshot.as_ref().is_some_and(|s| s.passwordless) {
+    let label = if state.snapshot.as_ref().is_some_and(|s| s.passwordless || s.is_windows()) {
         "Run pending launches together."
     } else {
         "Starting the queue uses one authorization prompt."
@@ -708,6 +717,49 @@ pub(super) fn vpn(state: &State) -> El {
         )
 }
 
+/// The one screen shown on Windows until the engine service is installed or updated.
+pub(super) fn setup(state: &State) -> El {
+    let working = state.busy() == Some("setup_engine");
+    let updating = state.snapshot.as_ref().is_some_and(|s| s.engine.installed);
+    let detail = if updating {
+        "This version of InterMux carries a newer engine. Updating it takes one administrator approval."
+    } else {
+        "InterMux needs a one-time setup to route apps. Windows will ask for administrator permission."
+    };
+    let mut card = panel()
+        .w(520.0)
+        .padding(22.0)
+        .gap(14.0)
+        .child(copy("Set up InterMux", 24.0, 700.0, TEXT).role("heading"))
+        .child(copy(detail, 14.0, 420.0, MUTED).wrap())
+        .child(copy(
+            "Setup installs a small background service in Program Files. Apps you do not route are never touched.",
+            13.0,
+            420.0,
+            FAINT,
+        ).wrap())
+        .child(row().child(button(
+            "setup-engine",
+            if working { "Setting up…" } else { "Set up InterMux" },
+            Button::Primary,
+            !working,
+            |s| {
+                s.status = None;
+                s.request("setup_engine", json!({}));
+            },
+        )));
+    if let Some((message, problem)) = &state.status {
+        card = card.child(copy(message.clone(), 13.0, 500.0, if *problem { AMBER } else { FOCUS }).wrap());
+    }
+    row()
+        .key("intermux-setup")
+        .w_full()
+        .h_full()
+        .fill(ink(BG))
+        .center()
+        .child(card)
+}
+
 pub(super) fn settings(state: &State) -> El {
     let idle = state.busy().is_none();
     let passwordless = state.snapshot.as_ref().is_some_and(|s| s.passwordless);
@@ -749,8 +801,9 @@ pub(super) fn settings(state: &State) -> El {
                 move |s| s.request("open_report_folder", json!({"path": saved})),
             )));
     }
+    let windows = state.snapshot.as_ref().is_some_and(|s| s.is_windows());
     col().w_full().gap(13.0)
-        .child(panel().padding(15.0).gap(10.0)
+        .children((!windows).then(|| panel().padding(15.0).gap(10.0)
             .child(section("Authorization", "By default, InterMux asks for an administrator password before changing routes."))
             .child(row().gap(9.0).center_y().flex_wrap()
                 .child(badge(if passwordless { "Passwordless enabled" } else { "Password required" },
@@ -763,7 +816,7 @@ pub(super) fn settings(state: &State) -> El {
                             ("Enable passwordless routing?", "Programs running as you will be able to change InterMux routes without a password. Changing this setting always requires an administrator password.", "Enable passwordless")
                         };
                         s.confirm(title, detail.into(), button, "passwordless", json!({"on": !passwordless}));
-                    }))))
+                    })))))
         .child(panel().padding(15.0).gap(11.0)
             .child(section("Route recovery", "Re-add routes after a connection returns, or remove routes with no running applications."))
             .child(row().gap(8.0).flex_wrap()

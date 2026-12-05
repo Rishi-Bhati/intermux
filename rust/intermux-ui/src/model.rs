@@ -65,6 +65,25 @@ pub struct Snapshot {
     pub dependencies: Vec<String>,
     pub daemon_connected: bool,
     pub vpn_available: bool,
+    /// `"windows"` on Windows; empty elsewhere.
+    pub platform: String,
+    pub engine: Engine,
+}
+
+/// The Windows engine service as the bridge reports it (absent on Linux).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Engine {
+    pub installed: bool,
+    pub running: bool,
+    pub version: Option<String>,
+    pub needs_setup: bool,
+}
+
+impl Snapshot {
+    pub fn is_windows(&self) -> bool {
+        self.platform == "windows"
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -768,6 +787,7 @@ impl State {
                     "open_log" => "Log opened",
                     "open_report" => "Report opened",
                     "open_report_folder" => "Report folder opened",
+                    "setup_engine" => "InterMux is set up",
                     _ => "Operation finished",
                 }
                 .to_string();

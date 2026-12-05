@@ -274,6 +274,7 @@ fn sidebar(state: &State) -> El {
         .iter()
         .filter(|job| job.outcome.is_none())
         .count();
+    let windows = state.snapshot.as_ref().is_some_and(|s| s.is_windows());
     let mut rail = col()
         .w(184.0)
         .h_full()
@@ -292,16 +293,18 @@ fn sidebar(state: &State) -> El {
                     Page::Routes,
                     state.page,
                     None,
-                ))
-                .child(nav_item("nav-vpn", "VPN", "◇", Page::Vpn, state.page, None))
-                .child(nav_item(
-                    "nav-settings",
-                    "Settings",
-                    "⚙",
-                    Page::Settings,
-                    state.page,
-                    None,
                 ));
+            if !windows {
+                nav = nav.child(nav_item("nav-vpn", "VPN", "◇", Page::Vpn, state.page, None));
+            }
+            nav = nav.child(nav_item(
+                "nav-settings",
+                "Settings",
+                "⚙",
+                Page::Settings,
+                state.page,
+                None,
+            ));
             if pending > 0 || !state.queue.is_empty() || state.page == Page::Queue {
                 nav = nav.child(nav_item(
                     "nav-queue",
@@ -349,6 +352,7 @@ fn status(state: &State) -> Option<El> {
                 "running_apps" => "Checking for running copies…",
                 "resolve_app" => "Checking the application…",
                 "save_report" => "Collecting diagnostics…",
+                "setup_engine" => "Setting up InterMux. Approve the Windows administrator prompt.",
                 "vpn_connect" => "Connecting the VPN…",
                 "vpn_disconnect" => "Disconnecting the VPN…",
                 _ => "Working…",
@@ -387,6 +391,9 @@ fn status(state: &State) -> Option<El> {
 pub fn view(state: &State, ctx: &mut Cx<State>) -> El {
     ctx.foreground(ink(TEXT));
     ctx.focus_ring(2.0, 2.0, ink(FOCUS));
+    if state.snapshot.as_ref().is_some_and(|s| s.is_windows() && s.engine.needs_setup) {
+        return pages::setup(state);
+    }
     let (title, detail) = page_title(state.page);
     let title_block = heading(title, detail);
     let header = if state.page != Page::Routes {

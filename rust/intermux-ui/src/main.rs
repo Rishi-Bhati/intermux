@@ -1,12 +1,20 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod bridge;
+mod cli;
 mod model;
 mod ui;
+mod wincore;
+#[cfg(windows)]
+mod win;
 
 use model::State;
 use rune::{App, AppSpec};
 use std::cell::RefCell;
+#[cfg(unix)]
 use std::fs::File;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::fd::{FromRawFd, RawFd};
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -18,10 +26,12 @@ use std::time::Duration;
 const DEFAULT_SIZE: (f32, f32) = (1240.0, 775.0);
 const MIN_SIZE: (f32, f32) = (660.0, 480.0);
 const WINDOW_UNAVAILABLE: u8 = 75;
+#[cfg(unix)]
 const READY_FD: &str = "INTERMUX_UI_READY_FD";
 
 /// The launcher's pipe for "the first frame is on screen": until a byte arrives there, any exit
 /// (a panic or a driver crash included) makes the launcher open the Tk interface instead.
+#[cfg(unix)]
 fn take_ready_pipe() -> Option<File> {
     let fd: RawFd = std::env::var(READY_FD).ok()?.parse().ok()?;
     // SAFETY: called before any other thread starts, so nothing else reads or writes the environment.
@@ -34,13 +44,33 @@ fn take_ready_pipe() -> Option<File> {
     Some(unsafe { File::from_raw_fd(fd) })
 }
 
+/// The exit status the Windows setup and bridge entry points return.
+#[cfg(windows)]
+fn exit_with(code: u8) -> ExitCode {
+    ExitCode::from(code)
+}
+
 fn main() -> ExitCode {
+    match cli::parse(std::env::args().skip(1)) {
+        cli::Command::Version => return print_version(),
+        #[cfg(windows)]
+        cli::Command::Bridge => return exit_with(win::bridge::run()),
+        #[cfg(windows)]
+        cli::Command::Setup => return exit_with(win::setup::run_setup()),
+        #[cfg(windows)]
+        cli::Command::Uninstall => return exit_with(win::setup::run_uninstall()),
+        _ => {}
+    }
     // The native launcher is deliberately outside the privileged polkit executable.
+    #[cfg(unix)]
     if unsafe { libc::getuid() == 0 || libc::geteuid() == 0 } {
         eprintln!("InterMux must run as a regular user.");
         return ExitCode::FAILURE;
     }
+    #[cfg(unix)]
     let ready_pipe = RefCell::new(take_ready_pipe());
+    #[cfg(not(unix))]
+    let ready_pipe: RefCell<Option<std::fs::File>> = RefCell::new(None);
     rune::set_app_id("intermux");
     let headless = rune::is_headless();
     let preview = std::env::args().any(|arg| arg == "--scene" || arg.starts_with("--scene="));
@@ -106,6 +136,13 @@ fn main() -> ExitCode {
         handle.window_error(),
         !ready.load(Ordering::Acquire),
     )
+}
+
+fn print_version() -> ExitCode {
+    #[cfg(windows)]
+    win::attach_parent_console();
+    println!("{}", cli::version_line());
+    ExitCode::SUCCESS
 }
 
 fn finish(result: Result<(), String>, window_error: Option<String>, startup: bool) -> ExitCode {
