@@ -387,3 +387,11 @@ func (rt *RuleTable) ResolvePID(pid uint32, exe, userSID string, lookup func(uin
 	}
 	return RouteRule{}, false
 }
+
+// Proc returns the last snapshot's entry for pid.
+func (rt *RuleTable) Proc(pid uint32) (ProcInfo, bool) {
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	p, ok := rt.procs[pid]
+	return p, ok
+}

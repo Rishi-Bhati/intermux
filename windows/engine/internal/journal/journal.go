@@ -284,3 +284,13 @@ func copyMap(m map[string]string) map[string]string {
 	}
 	return cp
 }
+
+// WriteProtectedFile writes data to path atomically with the same protection as the journal:
+// the directory and file get a protected DACL (SYSTEM and Administrators only) on Windows,
+// mode 0600 elsewhere. Used for other engine state kept beside the journal.
+func WriteProtectedFile(path string, data []byte) error {
+	if err := ensureSecureDirPlatform(filepath.Dir(path)); err != nil {
+		return err
+	}
+	return writeAtomicPlatform(path, data)
+}

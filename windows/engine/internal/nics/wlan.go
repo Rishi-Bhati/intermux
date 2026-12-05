@@ -11,9 +11,9 @@ import (
 // Native Wifi structure layouts (wlanapi.h). All fields are little-endian; the layouts are the
 // same on 386, amd64 and arm64 because every member is 4-byte aligned.
 const (
-	wlanIfaceListHeader   = 8                   // dwNumberOfItems, dwIndex
-	wlanIfaceInfoSize     = 16 + 256*2 + 4      // GUID, WCHAR[256] description, state
-	wlanConnSSIDLenOffset = 4 + 4 + 256*2       // isState, wlanConnectionMode, strProfileName
+	wlanIfaceListHeader   = 8              // dwNumberOfItems, dwIndex
+	wlanIfaceInfoSize     = 16 + 256*2 + 4 // GUID, WCHAR[256] description, state
+	wlanConnSSIDLenOffset = 4 + 4 + 256*2  // isState, wlanConnectionMode, strProfileName
 	wlanConnSSIDOffset    = wlanConnSSIDLenOffset + 4
 	wlanConnMinSize       = wlanConnSSIDOffset + 32
 	wlanStateConnected    = 1 // wlan_interface_state_connected
