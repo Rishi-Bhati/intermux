@@ -48,11 +48,23 @@ type sockaddrIn6 struct {
 	ScopeID  uint32
 }
 
+// icmpv6EchoReply mirrors ICMPV6_ECHO_REPLY_LH on 64-bit Windows:
+// packed IPV6_ADDRESS_EX (26 bytes) followed by 2-byte alignment padding,
+// then Status (offset 28) and RoundTripTime (offset 32).
+type icmpv6EchoReply struct {
+	Address       [26]byte
+	_             [2]byte
+	Status        uint32
+	RoundTripTime uint32
+}
+
 // Compile-time Windows 64-bit ABI assertions for iphlpapi ICMP structures.
 var (
 	_ [16]byte = [unsafe.Sizeof(ipOptionInformation{})]byte{}
 	_ [40]byte = [unsafe.Sizeof(icmpEchoReply{})]byte{}
 	_ [28]byte = [unsafe.Sizeof(sockaddrIn6{})]byte{}
+	_ [36]byte = [unsafe.Sizeof(icmpv6EchoReply{})]byte{}
+	_ [28]byte = [unsafe.Offsetof(icmpv6EchoReply{}.Status)]byte{}
 )
 
 func sendICMPEchoV4(srcIP, dstIP netip.Addr, ttl uint8, timeoutMs uint32, payload []byte) (uint8, []byte, bool) {
@@ -105,6 +117,8 @@ func sendICMPEchoV4(srcIP, dstIP netip.Addr, ttl uint8, timeoutMs uint32, payloa
 		uintptr(timeoutMs),
 	)
 	runtime.KeepAlive(payload)
+	runtime.KeepAlive(&opts)
+	runtime.KeepAlive(replyBuf)
 	if cnt == 0 {
 		return 0, nil, false
 	}
@@ -112,14 +126,19 @@ func sendICMPEchoV4(srcIP, dstIP netip.Addr, ttl uint8, timeoutMs uint32, payloa
 	if rep.Status != 0 {
 		return 0, nil, false
 	}
-	// Reply payload immediately follows the icmpEchoReply header in replyBuf, or match request.
 	hdrSz := int(unsafe.Sizeof(icmpEchoReply{}))
 	dataLen := int(rep.DataSize)
+	base := uintptr(unsafe.Pointer(&replyBuf[0]))
 	var outPayload []byte
-	if dataLen > 0 && hdrSz+dataLen <= len(replyBuf) {
-		outPayload = append([]byte(nil), replyBuf[hdrSz:hdrSz+dataLen]...)
-	} else if len(payload) > 0 {
-		outPayload = append([]byte(nil), payload...)
+	if dataLen > 0 {
+		if rep.Data >= base && rep.Data+uintptr(dataLen) <= base+uintptr(len(replyBuf)) {
+			off := int(rep.Data - base)
+			outPayload = append([]byte(nil), replyBuf[off:off+dataLen]...)
+		} else if hdrSz+dataLen <= len(replyBuf) {
+			outPayload = append([]byte(nil), replyBuf[hdrSz:hdrSz+dataLen]...)
+		} else if len(payload) > 0 {
+			outPayload = append([]byte(nil), payload...)
+		}
 	}
 	rTTL := rep.Options.TTL
 	if rTTL == 0 {
@@ -154,8 +173,8 @@ func sendICMPEchoV6(srcIP, dstIP netip.Addr, hopLimit uint8, timeoutMs uint32, p
 	if len(payload) > 0 {
 		reqPtr = uintptr(unsafe.Pointer(&payload[0]))
 	}
-	const icmpv6ReplyHeaderSize = 34 // packed ICMPV6_ECHO_REPLY size (26 + 4 + 4)
-	replySize := icmpv6ReplyHeaderSize + len(payload) + 64
+	hdrSz := int(unsafe.Sizeof(icmpv6EchoReply{}))
+	replySize := hdrSz + len(payload) + 64
 	replyBuf := make([]byte, replySize)
 
 	cnt, _, _ := procIcmp6SendEcho2.Call(
@@ -173,16 +192,20 @@ func sendICMPEchoV6(srcIP, dstIP netip.Addr, hopLimit uint8, timeoutMs uint32, p
 		uintptr(timeoutMs),
 	)
 	runtime.KeepAlive(payload)
+	runtime.KeepAlive(&srcSA)
+	runtime.KeepAlive(&dstSA)
+	runtime.KeepAlive(&opts)
+	runtime.KeepAlive(replyBuf)
 	if cnt == 0 {
 		return nil, false
 	}
-	status := binary.LittleEndian.Uint32(replyBuf[26:30])
-	if status != 0 {
+	rep := (*icmpv6EchoReply)(unsafe.Pointer(&replyBuf[0]))
+	if rep.Status != 0 {
 		return nil, false
 	}
 	outPayload := append([]byte(nil), payload...)
-	if icmpv6ReplyHeaderSize+len(payload) <= len(replyBuf) {
-		copy(outPayload, replyBuf[icmpv6ReplyHeaderSize:icmpv6ReplyHeaderSize+len(payload)])
+	if hdrSz+len(payload) <= len(replyBuf) {
+		copy(outPayload, replyBuf[hdrSz:hdrSz+len(payload)])
 	}
 	return outPayload, true
 }

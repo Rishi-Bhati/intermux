@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -89,9 +90,11 @@ func writeAtomicPlatform(path string, data []byte) error {
 			return fmt.Errorf("CreateFile(%s): %w", cand, err)
 		}
 	}
-	if h == 0 {
+	if h == 0 || h == windows.InvalidHandle {
+		runtime.KeepAlive(sd)
 		return fmt.Errorf("failed to allocate temp journal file in %s", dir)
 	}
+	runtime.KeepAlive(sd)
 
 	cleanupTmp := true
 	defer func() {

@@ -4,6 +4,7 @@ package tun
 
 import (
 	"fmt"
+	"runtime"
 	"syscall"
 	"unsafe"
 
@@ -58,21 +59,17 @@ var (
 	}
 
 	// Standard Windows WFP layer and condition GUIDs from fwpmu.h.
-	layerALEAuthRecvAcceptV4 = windows.GUID{
-		Data1: 0xe1cd9fe7, Data2: 0xf4b5, Data3: 0x4273,
-		Data4: [8]byte{0x96, 0xc0, 0x59, 0x2e, 0x48, 0x7b, 0x86, 0x50},
+	layerInboundICMPErrorV4 = windows.GUID{
+		Data1: 0x61499990, Data2: 0x3cb6, Data3: 0x4e84,
+		Data4: [8]byte{0xb9, 0x50, 0x53, 0xb9, 0x4b, 0x69, 0x64, 0xf3},
 	}
-	layerALEAuthRecvAcceptV6 = windows.GUID{
-		Data1: 0xa3b42c97, Data2: 0x9f04, Data3: 0x4672,
-		Data4: [8]byte{0xb8, 0x7e, 0xce, 0xe9, 0xc4, 0x83, 0x25, 0x7f},
+	layerInboundICMPErrorV6 = windows.GUID{
+		Data1: 0x65f9bdff, Data2: 0x3b2d, Data3: 0x4e5d,
+		Data4: [8]byte{0xb8, 0xc6, 0xc7, 0x20, 0x65, 0x1f, 0xe8, 0x98},
 	}
 	condIPLocalInterface = windows.GUID{
 		Data1: 0x4cd62a49, Data2: 0x59c3, Data3: 0x4969,
 		Data4: [8]byte{0xb7, 0xf3, 0xbd, 0xa5, 0xd3, 0x28, 0x90, 0xa4},
-	}
-	condIPProtocol = windows.GUID{
-		Data1: 0x3971ef2b, Data2: 0x623e, Data3: 0x4f9a,
-		Data4: [8]byte{0x8c, 0xb1, 0x6e, 0x79, 0xb8, 0x06, 0xb9, 0xa7},
 	}
 	condICMPType = windows.GUID{
 		Data1: 0x0c1ba1af, Data2: 0x5765, Data3: 0x453f,
@@ -192,8 +189,12 @@ func addWintunICMPFilters(luid uint64, j *journal.Journal) (*wfpHandle, error) {
 		displayData: wfpDisplayData0{name: provName, description: provDesc},
 	}
 	if r1, _, _ := procFwpmProviderAdd0.Call(eng, uintptr(unsafe.Pointer(&prov)), 0); r1 != 0 && uint32(r1) != wfpErrAlreadyExists {
+		runtime.KeepAlive(provName)
+		runtime.KeepAlive(provDesc)
 		return nil, fmt.Errorf("FwpmProviderAdd0 failed: 0x%x", uint32(r1))
 	}
+	runtime.KeepAlive(provName)
+	runtime.KeepAlive(provDesc)
 
 	subName, _ := windows.UTF16PtrFromString("InterMux ICMP Error Permit")
 	sub := wfpSublayer0{
@@ -203,24 +204,21 @@ func addWintunICMPFilters(luid uint64, j *journal.Journal) (*wfpHandle, error) {
 		weight:      0x8000,
 	}
 	if r1, _, _ := procFwpmSubLayerAdd0.Call(eng, uintptr(unsafe.Pointer(&sub)), 0); r1 != 0 && uint32(r1) != wfpErrAlreadyExists {
+		runtime.KeepAlive(subName)
 		return nil, fmt.Errorf("FwpmSubLayerAdd0 failed: 0x%x", uint32(r1))
 	}
+	runtime.KeepAlive(subName)
 
 	luidVal := luid
 	handle := &wfpHandle{}
 
-	addPermit := func(name string, layer windows.GUID, proto uint8, icmpTypes []uint16) error {
-		conds := make([]wfpCondition0, 0, 2+len(icmpTypes))
+	addPermit := func(name string, layer windows.GUID, icmpTypes []uint16) error {
+		conds := make([]wfpCondition0, 0, 1+len(icmpTypes))
 		conds = append(conds,
 			wfpCondition0{
 				fieldKey:  condIPLocalInterface,
 				matchType: wfpMatchEqual,
 				value:     wfpValue0{typ: wfpTypeUint64, value: uintptr(unsafe.Pointer(&luidVal))},
-			},
-			wfpCondition0{
-				fieldKey:  condIPProtocol,
-				matchType: wfpMatchEqual,
-				value:     wfpValue0{typ: wfpTypeUint8, value: uintptr(proto)},
 			},
 		)
 		for _, typ := range icmpTypes {
@@ -243,7 +241,12 @@ func addWintunICMPFilters(luid uint64, j *journal.Journal) (*wfpHandle, error) {
 			action:              wfpAction0{typ: wfpActionPermit},
 		}
 		var fid uint64
-		if r1, _, _ := procFwpmFilterAdd0.Call(eng, uintptr(unsafe.Pointer(&filter)), 0, uintptr(unsafe.Pointer(&fid))); r1 != 0 {
+		r1, _, _ := procFwpmFilterAdd0.Call(eng, uintptr(unsafe.Pointer(&filter)), 0, uintptr(unsafe.Pointer(&fid)))
+		runtime.KeepAlive(luidVal)
+		runtime.KeepAlive(conds)
+		runtime.KeepAlive(nm)
+		runtime.KeepAlive(&filter)
+		if r1 != 0 {
 			return fmt.Errorf("FwpmFilterAdd0(%s) failed: 0x%x", name, uint32(r1))
 		}
 		jid := fmt.Sprintf("wfp-%d", fid)
@@ -261,22 +264,28 @@ func addWintunICMPFilters(luid uint64, j *journal.Journal) (*wfpHandle, error) {
 		return nil
 	}
 
-	if err := addPermit("InterMux permit inbound ICMPv4 errors", layerALEAuthRecvAcceptV4, 1, []uint16{3, 11}); err != nil {
-		for _, jid := range handle.journalIDs {
-			_ = j.Done(jid)
+	if err := addPermit("InterMux permit inbound ICMPv4 errors", layerInboundICMPErrorV4, []uint16{3, 11}); err != nil {
+		if j != nil {
+			for _, jid := range handle.journalIDs {
+				_ = j.Done(jid)
+			}
 		}
 		return nil, err
 	}
-	if err := addPermit("InterMux permit inbound ICMPv6 errors", layerALEAuthRecvAcceptV6, 58, []uint16{1, 2, 3}); err != nil {
-		for _, jid := range handle.journalIDs {
-			_ = j.Done(jid)
+	if err := addPermit("InterMux permit inbound ICMPv6 errors", layerInboundICMPErrorV6, []uint16{1, 2, 3}); err != nil {
+		if j != nil {
+			for _, jid := range handle.journalIDs {
+				_ = j.Done(jid)
+			}
 		}
 		return nil, err
 	}
 
 	if r1, _, _ := procFwpmTxnCommit0.Call(eng); r1 != 0 {
-		for _, jid := range handle.journalIDs {
-			_ = j.Done(jid)
+		if j != nil {
+			for _, jid := range handle.journalIDs {
+				_ = j.Done(jid)
+			}
 		}
 		return nil, fmt.Errorf("FwpmTransactionCommit0 failed: 0x%x", uint32(r1))
 	}

@@ -66,6 +66,9 @@ func TestJournalRecordDoneAndReverseRecover(t *testing.T) {
 	if err := j.Record(Entry{ID: "wfp-1", Kind: KindWFP, Data: map[string]string{"filter_id": "42"}}); err != nil {
 		t.Fatal(err)
 	}
+	if err := j.Record(Entry{ID: "wfp-2", Kind: KindWFP, Data: map[string]string{"filter_id": "43"}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := j.Record(Entry{ID: "vpn-1", Kind: KindVPNRoute, Data: map[string]string{"prefix": "0.0.0.0/0", "ifindex": "9"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -78,15 +81,15 @@ func TestJournalRecordDoneAndReverseRecover(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-Open failed: %v", err)
 	}
-	if got := len(j2.Entries()); got != 3 {
-		t.Fatalf("expected 3 remaining entries, got %d", got)
+	if got := len(j2.Entries()); got != 4 {
+		t.Fatalf("expected 4 remaining entries, got %d", got)
 	}
 
 	undo := &fakeUndoer{}
 	if err := RecoverWith(path, undo); err != nil {
 		t.Fatalf("RecoverWith failed: %v", err)
 	}
-	wantOps := []string{"vpn:0.0.0.0/0", "route:1.0.0.0/8", "adapter:InterMux"}
+	wantOps := []string{"vpn:0.0.0.0/0", "wfp:43", "route:1.0.0.0/8", "adapter:InterMux"}
 	if !reflect.DeepEqual(undo.ops, wantOps) {
 		t.Fatalf("unexpected reverse undo order: got %v want %v", undo.ops, wantOps)
 	}

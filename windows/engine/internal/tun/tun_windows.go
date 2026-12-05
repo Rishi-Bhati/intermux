@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -627,6 +628,8 @@ func openPlatform(cfg Config) (Device, error) {
 
 	if wh, werr := addWintunICMPFilters(uint64(luid), cfg.Journal); werr == nil {
 		wfp = wh
+	} else {
+		log.Printf("tun: failed to install WFP ICMP error filters (continuing): %v", werr)
 	}
 
 	readEvt, _, _ := syscall.SyscallN(wintunProcs.getReadWaitEvent, session)
