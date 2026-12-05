@@ -195,3 +195,50 @@ func TestProcCacheDetectsPIDReuse(t *testing.T) {
 		t.Fatal("expected system PID 4 never cached")
 	}
 }
+
+func TestUDPLookupRejectsPIDReuseViaCreateTimestamp(t *testing.T) {
+	src := netip.MustParseAddr("198.19.0.1")
+	const sockTS = int64(10_000_000_000)
+
+	fs := &fakeTableSource{
+		udpRows: [][]UDPRow{
+			{
+				{
+					LocalAddr:       src,
+					LocalPort:       53535,
+					PID:             777,
+					CreateTimestamp: sockTS,
+				},
+			},
+		},
+	}
+
+	// Case 1: process started AFTER socket CreateTimestamp -> PID was reused -> reject attribution.
+	reusedInsp := &fakeInspector{
+		procs: map[uint32]ProcInfo{
+			777: {PID: 777, StartTime: uint64(sockTS + 5_000_000), Exe: `c:\new\other.exe`, UserSID: "S-1-5-21-1-999"},
+		},
+	}
+	tlReused := NewTableLookup(fs, reusedInsp, WaitConfig{
+		NormalDeadline: 5 * time.Millisecond,
+		InitialBackoff: 1 * time.Millisecond,
+	})
+	if pid, _, _, ok := tlReused.LookupUDP(src, 53535); ok {
+		t.Fatalf("expected reused PID to be rejected, got pid=%d", pid)
+	}
+
+	// Case 2: process started BEFORE socket CreateTimestamp -> valid attribution.
+	validInsp := &fakeInspector{
+		procs: map[uint32]ProcInfo{
+			777: {PID: 777, StartTime: uint64(sockTS - 5_000_000), Exe: `c:\apps\real.exe`, UserSID: "S-1-5-21-1-1001"},
+		},
+	}
+	tlValid := NewTableLookup(fs, validInsp, WaitConfig{
+		NormalDeadline: 5 * time.Millisecond,
+		InitialBackoff: 1 * time.Millisecond,
+	})
+	pid, exe, sid, ok := tlValid.LookupUDP(src, 53535)
+	if !ok || pid != 777 || exe != `c:\apps\real.exe` || sid != "S-1-5-21-1-1001" {
+		t.Fatalf("expected valid attribution, got pid=%d exe=%q sid=%q ok=%v", pid, exe, sid, ok)
+	}
+}

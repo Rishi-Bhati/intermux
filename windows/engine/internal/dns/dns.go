@@ -8,7 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"path/filepath"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -45,12 +45,12 @@ func Flush() {
 
 // IsDNSClientService reports whether exePath is the Windows DNS Client service (svchost.exe).
 func IsDNSClientService(exePath string) bool {
-	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(exePath), "/", `\`))
-	if norm == "" {
+	fwd := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(exePath), `\`, "/"))
+	if fwd == "" {
 		return false
 	}
-	norm = filepath.Clean(norm)
-	return norm == `c:\windows\system32\svchost.exe` || strings.HasSuffix(norm, `\windows\system32\svchost.exe`)
+	fwd = path.Clean(fwd)
+	return fwd == "c:/windows/system32/svchost.exe" || strings.HasSuffix(fwd, "/windows/system32/svchost.exe")
 }
 
 // PolicyInput holds the inputs needed to decide upstream DNS servers and egress adapter.

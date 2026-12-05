@@ -51,8 +51,21 @@ func TestSelectDefaultRouteAdapterFromFakeForwardTable(t *testing.T) {
 	if !HasDefaultRoute(routes, 130, 30, 4) {
 		t.Fatal("expected HasDefaultRoute true for LUID 130")
 	}
+	if !HasDefaultRoute(routes, 0, 30, 4) {
+		t.Fatal("expected HasDefaultRoute true via IfIndex fallback")
+	}
 	if HasDefaultRoute(routes, 140, 40, 6) {
 		t.Fatal("expected HasDefaultRoute false for LUID 140 IPv6")
+	}
+
+	// Verify metric tie-breaking chooses lowest IfIndex deterministically.
+	tiedRoutes := []ForwardRoute{
+		{IfIndex: 40, LUID: 140, Prefix: netip.MustParsePrefix("0.0.0.0/0"), RouteMetric: 10}, // 10+15=25
+		{IfIndex: 30, LUID: 130, Prefix: netip.MustParsePrefix("0.0.0.0/0"), RouteMetric: 20}, // 20+5=25
+	}
+	bestTie, mTie, ok := SelectDefaultRouteAdapter(tiedRoutes, ifaces, 4)
+	if !ok || bestTie.IfIndex != 30 || mTie != 25 {
+		t.Fatalf("unexpected tie-break winner: %+v metric=%d ok=%v", bestTie, mTie, ok)
 	}
 }
 

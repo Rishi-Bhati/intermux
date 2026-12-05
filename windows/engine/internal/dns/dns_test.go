@@ -179,3 +179,25 @@ func TestResolvePolicyBoundUnboundAndSvchost(t *testing.T) {
 		t.Fatalf("unexpected svchost policy: %+v", d4)
 	}
 }
+
+func TestIsDNSClientServicePaths(t *testing.T) {
+	for _, p := range []string{
+		`C:\Windows\System32\svchost.exe`,
+		`c:/windows/system32/svchost.exe`,
+		`D:\Windows\System32\..\System32\svchost.exe`,
+	} {
+		if !IsDNSClientService(p) {
+			t.Fatalf("expected %q to be recognized as DNS Client service", p)
+		}
+	}
+	for _, p := range []string{
+		"",
+		`C:\Temp\svchost.exe`,
+		`C:\Windows\SysWOW64\svchost.exe`,
+		`C:\Apps\curl.exe`,
+	} {
+		if IsDNSClientService(p) {
+			t.Fatalf("expected %q NOT to be recognized as DNS Client service", p)
+		}
+	}
+}

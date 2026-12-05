@@ -465,7 +465,11 @@ func lookupAdapterTarget(ifIndex uint32, isV6 bool) (PinnedTarget, error) {
 	}
 	aa := (*windows.IpAdapterAddresses)(unsafe.Pointer(&buf[0]))
 	for ; aa != nil; aa = aa.Next {
-		if aa.IfIndex != ifIndex && aa.Ipv6IfIndex != ifIndex {
+		if isV6 {
+			if aa.Ipv6IfIndex != ifIndex && aa.IfIndex != ifIndex {
+				continue
+			}
+		} else if aa.IfIndex != ifIndex {
 			continue
 		}
 		var nic NICInfo

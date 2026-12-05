@@ -8,13 +8,23 @@ import (
 )
 
 const (
-	DefaultNormalDeadline  = 50 * time.Millisecond
-	DefaultLoadDeadline    = 250 * time.Millisecond
-	DefaultLoadThreshold   = 64
-	DefaultInitialBackoff  = 1 * time.Millisecond
-	DefaultMaxBackoff      = 10 * time.Millisecond
-	maxProcCacheEntries    = 4096
+	DefaultNormalDeadline = 50 * time.Millisecond
+	DefaultLoadDeadline   = 250 * time.Millisecond
+	DefaultLoadThreshold  = 64
+	DefaultInitialBackoff = 1 * time.Millisecond
+	DefaultMaxBackoff     = 10 * time.Millisecond
+	maxProcCacheEntries   = 4096
+	pidReuseClockSlack    = int64(1_000_000) // 100 ms in 100-ns Windows FILETIME units
 )
+
+// IsPIDReused reports whether procStartTime is newer than socketCreateTS (beyond clock slack),
+// indicating the PID was recycled after the UDP socket was created.
+func IsPIDReused(socketCreateTS int64, procStartTime uint64) bool {
+	if socketCreateTS <= 0 || procStartTime == 0 {
+		return false
+	}
+	return procStartTime > uint64(socketCreateTS+pidReuseClockSlack)
+}
 
 // IsSystemPID reports whether pid belongs to Windows System Idle (0) or System (4).
 func IsSystemPID(pid uint32) bool {
@@ -353,7 +363,9 @@ func (l *TableLookup) LookupUDP(srcIP netip.Addr, srcPort uint16) (uint32, strin
 		if err == nil {
 			if row, ok := MatchUDPRow(rows, srcIP, srcPort); ok && !IsSystemPID(row.PID) {
 				info := l.inspect(row.PID)
-				return row.PID, info.Exe, info.UserSID, true
+				if !IsPIDReused(row.CreateTimestamp, info.StartTime) {
+					return row.PID, info.Exe, info.UserSID, true
+				}
 			}
 		}
 
