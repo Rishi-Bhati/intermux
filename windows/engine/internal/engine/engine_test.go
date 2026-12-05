@@ -352,6 +352,118 @@ func TestLazyWintunLifecycleVPNRoutesAndRollback(t *testing.T) {
 	}
 }
 
+func TestTeardownIdleResetAndRecreateNoDeadlock(t *testing.T) {
+	np := &fakeNICProvider{
+		list: []nics.NICInfo{
+			{Name: "Ethernet", IfIndex: 10, LUID: 110, Kind: nics.KindEthernet, Up: true, Bindable: true, DefaultRoute: true, IPv4CIDRs: []string{"192.168.1.10/24"}},
+		},
+	}
+	live := map[uint32]bool{100: true}
+	var liveMu sync.Mutex
+	pr := &dynamicPIDResolver{
+		base: &fakePIDResolver{
+			procs: map[uint32]pidmap.ProcInfo{
+				100: {PID: 100, PPID: 1, Exe: `C:\Apps\a.exe`, UserSID: "S-1-5-21-1-1001"},
+			},
+		},
+		isLive: func(pid uint32) bool {
+			liveMu.Lock()
+			defer liveMu.Unlock()
+			return live[pid]
+		},
+	}
+
+	eng := New(Config{
+		Mode:        "wintun",
+		EnforceSID:  true,
+		NICProvider: np,
+		PIDLookup:   pr,
+		Dialer:      &recordingDialer{},
+		JournalPath: filepath.Join(t.TempDir(), "journal.json"),
+		TUNOpener: func(cfg tun.Config) (tun.Device, error) {
+			return newFakeTUNDev(), nil
+		},
+	})
+	defer eng.Close()
+
+	if err := eng.StartWintun(1500); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.BindRegister("b1", "Ethernet", `C:\Apps\a.exe`, []uint32{100}, "S-1-5-21-1-1001", "keep", nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if !eng.TunUp() {
+		t.Fatal("expected tun_up true")
+	}
+
+	// TeardownIdle when PID 100 exits removes binding and closes Wintun.
+	liveMu.Lock()
+	live[100] = false
+	liveMu.Unlock()
+	eng.TeardownIdle()
+	if eng.TunUp() {
+		t.Fatal("expected tun_up false after TeardownIdle")
+	}
+
+	// Re-register and verify Reset tears down Wintun and concurrent recreateTUN does not deadlock.
+	liveMu.Lock()
+	live[100] = true
+	liveMu.Unlock()
+	if _, err := eng.BindRegister("b2", "Ethernet", `C:\Apps\a.exe`, []uint32{100}, "S-1-5-21-1-1001", "keep", nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if !eng.TunUp() {
+		t.Fatal("expected tun_up true after b2")
+	}
+	recCtx, recCancel := context.WithCancel(context.Background())
+	eng.lockTUN()
+	done := make(chan error, 1)
+	go func() {
+		_, rerr := eng.recreateTUN(recCtx)
+		done <- rerr
+	}()
+	recCancel()
+	if rerr := <-done; rerr == nil {
+		t.Fatal("expected cancelled recreateTUN to abort instead of blocking")
+	}
+	eng.unlockTUN()
+
+	eng.Reset(false, "S-1-5-21-1-1001")
+	if eng.TunUp() {
+		t.Fatal("expected tun_up false after Reset")
+	}
+}
+
+type dynamicPIDResolver struct {
+	base   *fakePIDResolver
+	isLive func(uint32) bool
+}
+
+func (d *dynamicPIDResolver) LookupTCP(srcIP netip.Addr, srcPort uint16, dstIP netip.Addr, dstPort uint16) (uint32, string, string, bool) {
+	return d.base.LookupTCP(srcIP, srcPort, dstIP, dstPort)
+}
+func (d *dynamicPIDResolver) LookupUDP(srcIP netip.Addr, srcPort uint16) (uint32, string, string, bool) {
+	return d.base.LookupUDP(srcIP, srcPort)
+}
+func (d *dynamicPIDResolver) InspectPID(pid uint32) (pidmap.ProcInfo, bool) {
+	return d.base.InspectPID(pid)
+}
+func (d *dynamicPIDResolver) SnapshotProcs() []pidmap.ProcInfo {
+	return d.base.SnapshotProcs()
+}
+func (d *dynamicPIDResolver) LivePIDs(pids []uint32) []uint32 {
+	var out []uint32
+	for _, p := range pids {
+		if d.isLive(p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+func (d *dynamicPIDResolver) TerminatePIDs(pids []uint32, expectedSID string, force bool) ([]uint32, []uint32) {
+	return d.base.TerminatePIDs(pids, expectedSID, force)
+}
+
 func TestResolveDNSRoutingForBoundUnboundAndSvchost(t *testing.T) {
 	np := &fakeNICProvider{
 		list: []nics.NICInfo{

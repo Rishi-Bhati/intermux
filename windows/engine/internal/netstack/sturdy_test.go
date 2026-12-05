@@ -245,6 +245,133 @@ func TestNetstackPort53TCPDNSForwarding(t *testing.T) {
 	}
 }
 
+func TestSturdyLinkEndpointFatalRecreatesOnceAndReportsError(t *testing.T) {
+	dnsPkt, _, _ := BuildUDPPacket(
+		netip.MustParseAddrPort("198.19.0.1:43002"),
+		netip.MustParseAddrPort("198.19.0.2:53"),
+		dns.BuildProbeQuery(),
+	)
+
+	dnsSrv, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dnsSrv.Close()
+	dnsPort := dnsSrv.LocalAddr().(*net.UDPAddr).Port
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, addr, err := dnsSrv.ReadFrom(buf)
+			if err != nil || n < 12 {
+				return
+			}
+			resp := append([]byte(nil), buf[:n]...)
+			binary.BigEndian.PutUint16(resp[2:4], 0x8180)
+			_, _ = dnsSrv.WriteTo(resp, addr)
+		}
+	}()
+
+	dev1 := newScriptedTUN(
+		func([]byte) (int, error) { return 0, tun.ErrSessionDead },
+	)
+	dev2 := newScriptedTUN(
+		func(p []byte) (int, error) {
+			copy(p, dnsPkt)
+			return len(dnsPkt), nil
+		},
+		func([]byte) (int, error) { return 0, tun.ErrSessionDead },
+	)
+
+	var recreateCalls atomic.Int32
+	errCh := make(chan string, 4)
+	stk, err := New(Config{
+		Device:   dev1,
+		Resolver: &testResolver{dnsPort: dnsPort},
+		Dialer:   &localLoopDialer{dnsPort: dnsPort},
+		DNS:      dns.NewManager(&localLoopDialer{dnsPort: dnsPort}),
+		RecreateTUN: func(ctx context.Context) (tun.Device, error) {
+			recreateCalls.Add(1)
+			return dev2, nil
+		},
+		OnTUNError: func(err error) {
+			if err == nil {
+				errCh <- ""
+			} else {
+				errCh <- err.Error()
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stk.Close()
+
+	// Expect nil clear after successful recreation, then fatal error on second session death.
+	var gotClear, gotFatal bool
+	deadline := time.After(2 * time.Second)
+	for !(gotClear && gotFatal) {
+		select {
+		case msg := <-errCh:
+			if msg == "" {
+				gotClear = true
+			} else {
+				gotFatal = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for recreate+fatal sequence: gotClear=%v gotFatal=%v", gotClear, gotFatal)
+		}
+	}
+	if recreateCalls.Load() != 1 {
+		t.Fatalf("expected exactly 1 recreate attempt, got %d", recreateCalls.Load())
+	}
+
+	// Verify dev2 handled the valid packet before its fatal error.
+	writeDeadline := time.Now().Add(2 * time.Second)
+	nWrites := 0
+	for time.Now().Before(writeDeadline) {
+		dev2.mu.Lock()
+		nWrites = len(dev2.writes)
+		dev2.mu.Unlock()
+		if nWrites > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if nWrites == 0 {
+		t.Fatal("expected recreated device to forward DNS response before second fatal error")
+	}
+}
+
+type fullRingTUN struct {
+	scriptedTUN
+}
+
+func (f *fullRingTUN) Write(p []byte) (int, error) {
+	return 0, tun.ErrRingFull
+}
+
+func TestSturdyLinkEndpointRingFullWriteDropsAndCounts(t *testing.T) {
+	dev := &fullRingTUN{scriptedTUN: *newScriptedTUN()}
+	stk, err := New(Config{
+		Device:   dev,
+		Resolver: &testResolver{},
+		Dialer:   &localLoopDialer{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stk.Close()
+
+	stk.writeUDPReply(
+		netip.MustParseAddrPort("1.1.1.1:53"),
+		netip.MustParseAddrPort("198.19.0.1:41000"),
+		[]byte("drop-me"),
+	)
+	if stk.ep.txDrops.Load() != 1 {
+		t.Fatalf("expected 1 txDrop on ErrRingFull, got %d", stk.ep.txDrops.Load())
+	}
+}
+
 type tcpRedirectDialer struct {
 	port int
 }

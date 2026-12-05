@@ -70,6 +70,9 @@ func TestNATTableInsertLookupQueueLimitAndFakeClockExpiry(t *testing.T) {
 
 	// Lookup existing entry returns same pointer and refreshes idle timer.
 	advance(50 * time.Second)
+	if got, ok := tbl.Get(key); !ok || got != entry {
+		t.Fatal("expected tbl.Get hit before expiry")
+	}
 	entry2, isNew2, _ := tbl.LookupOrCreate(key)
 	if isNew2 || entry2 != entry {
 		t.Fatal("expected existing entry lookup")
@@ -83,6 +86,9 @@ func TestNATTableInsertLookupQueueLimitAndFakeClockExpiry(t *testing.T) {
 
 	// Advance another 40s (90s idle since touch) -> expires!
 	advance(40 * time.Second)
+	if _, ok := tbl.Get(key); ok {
+		t.Fatal("expected tbl.Get miss once idle timeout elapsed")
+	}
 	exp := tbl.SweepExpired()
 	if len(exp) != 1 || exp[0] != entry {
 		t.Fatalf("expected entry to expire at 90s, got %+v", exp)
@@ -656,5 +662,175 @@ tcpDone:
 		}
 		ic := header.ICMPv4(ip.Payload())
 		return ic.Type() == header.ICMPv4EchoReply && ic.Ident() == 7 && ic.Sequence() == 1
+	})
+
+	// 8. Port 53 IPv6 UDP DNS query to Wintun v6 gateway ([fd00:696d:7800::2]:53) works even when !HasGlobalV6.
+	v6DNSSrc := netip.AddrPortFrom(netip.MustParseAddr("fd00:696d:7800::1"), 42002)
+	v6DNSDst := netip.AddrPortFrom(netip.MustParseAddr("fd00:696d:7800::2"), 53)
+	v6DNSReq, _, _ := BuildUDPPacket(v6DNSSrc, v6DNSDst, dns.BuildProbeQuery())
+	dev.inCh <- v6DNSReq
+	_ = waitOutPacket(t, dev, 2*time.Second, func(b []byte) bool {
+		if b[0]>>4 != 6 {
+			return false
+		}
+		ip6 := header.IPv6(b)
+		if ip6.TransportProtocol() != header.UDPProtocolNumber {
+			return false
+		}
+		u := header.UDP(ip6.Payload())
+		return u.SourcePort() == 53 && u.DestinationPort() == 42002 &&
+			netipAddrFromTCPIP(ip6.SourceAddress()) == v6DNSDst.Addr() &&
+			dns.IsValidProbeReply(u.Payload())
+	})
+}
+
+type blockingDialer struct {
+	unblock chan struct{}
+}
+
+func (d *blockingDialer) DialTCP(ctx context.Context, ifIndex uint32, network, addr string) (net.Conn, error) {
+	if d.unblock != nil {
+		select {
+		case <-d.unblock:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	_, port, _ := net.SplitHostPort(addr)
+	return (&net.Dialer{}).DialContext(ctx, "tcp4", net.JoinHostPort("127.0.0.1", port))
+}
+
+func (d *blockingDialer) ListenUDP(ctx context.Context, ifIndex uint32, network string) (net.PacketConn, error) {
+	return net.ListenPacket("udp4", "127.0.0.1:0")
+}
+
+func TestNetstackTrueHalfCloseAndInFlightDialCap(t *testing.T) {
+	// Server waits for client EOF, then writes "after-fin" before closing.
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	port := uint16(ln.Addr().(*net.TCPAddr).Port)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				got, _ := io.ReadAll(conn)
+				_, _ = conn.Write(append(got, []byte(":after-fin")...))
+			}(c)
+		}
+	}()
+
+	dev := newFakeTUNDevice()
+	dialer := &blockingDialer{}
+	stk, err := New(Config{
+		Device:      dev,
+		Resolver:    &testResolver{},
+		Dialer:      dialer,
+		Counters:    counters.NewRegistry(),
+		Shaping:     shaping.NewManager(),
+		MaxTCPDials: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stk.Close()
+
+	clientIP := netip.MustParseAddr("198.19.0.1")
+	pubIP := netip.MustParseAddr("203.0.113.10")
+	dst := netip.AddrPortFrom(pubIP, port)
+
+	// Open 3 connections concurrently with MaxTCPDials=2 and leave first two open (no FIN yet).
+	// Because dialSem is released after handshake, the 3rd must still succeed.
+	var seqs [3]uint32
+	for i := 0; i < 3; i++ {
+		src := netip.AddrPortFrom(clientIP, uint16(45000+i))
+		dev.inCh <- buildTCPSYN(src, dst, uint32(1000+i))
+		synAck := waitOutPacket(t, dev, 2*time.Second, func(b []byte) bool {
+			if b[0]>>4 != 4 {
+				return false
+			}
+			ip := header.IPv4(b)
+			if ip.TransportProtocol() != header.TCPProtocolNumber {
+				return false
+			}
+			tcph := header.TCP(ip.Payload())
+			return tcph.DestinationPort() == uint16(45000+i) &&
+				tcph.Flags().Contains(header.TCPFlagSyn|header.TCPFlagAck)
+		})
+		seqs[i] = header.TCP(header.IPv4(synAck).Payload()).SequenceNumber()
+		dev.inCh <- buildTCPAckDataFin(src, dst, uint32(1001+i), seqs[i]+1, header.TCPFlagAck|header.TCPFlagPsh, []byte("req"))
+	}
+
+	// Send FIN on connection 0; server should receive EOF and reply "req:after-fin".
+	src0 := netip.AddrPortFrom(clientIP, 45000)
+	dev.inCh <- buildTCPAckDataFin(src0, dst, 1001+3, seqs[0]+1, header.TCPFlagAck|header.TCPFlagFin, nil)
+
+	var resp string
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case b := <-dev.outCh:
+			if b[0]>>4 != 4 {
+				continue
+			}
+			ip := header.IPv4(b)
+			if ip.TransportProtocol() != header.TCPProtocolNumber {
+				continue
+			}
+			tcph := header.TCP(ip.Payload())
+			if tcph.DestinationPort() != 45000 {
+				continue
+			}
+			if len(tcph.Payload()) > 0 {
+				resp += string(tcph.Payload())
+				dev.inCh <- buildTCPAckDataFin(src0, dst, 1005, tcph.SequenceNumber()+uint32(len(tcph.Payload())), header.TCPFlagAck, nil)
+			}
+			if tcph.Flags().Contains(header.TCPFlagFin) && resp == "req:after-fin" {
+				goto halfCloseOK
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for true half-close reply, got %q", resp)
+		}
+	}
+halfCloseOK:
+	// Now verify dial semaphore rejects when MaxTCPDials (2) dials are blocked in flight.
+	unblock := make(chan struct{})
+	defer close(unblock)
+	dev2 := newFakeTUNDevice()
+	stk2, err := New(Config{
+		Device:         dev2,
+		Resolver:       &testResolver{},
+		Dialer:         &blockingDialer{unblock: unblock},
+		Counters:       counters.NewRegistry(),
+		Shaping:        shaping.NewManager(),
+		MaxTCPDials:    2,
+		TCPDialTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stk2.Close()
+
+	for i := 0; i < 2; i++ {
+		dev2.inCh <- buildTCPSYN(netip.AddrPortFrom(clientIP, uint16(46000+i)), dst, 100)
+	}
+	time.Sleep(40 * time.Millisecond)
+	dev2.inCh <- buildTCPSYN(netip.AddrPortFrom(clientIP, 46002), dst, 100)
+	_ = waitOutPacket(t, dev2, 2*time.Second, func(b []byte) bool {
+		if b[0]>>4 != 4 {
+			return false
+		}
+		ip := header.IPv4(b)
+		if ip.TransportProtocol() != header.TCPProtocolNumber {
+			return false
+		}
+		tcph := header.TCP(ip.Payload())
+		return tcph.DestinationPort() == 46002 && tcph.Flags().Contains(header.TCPFlagRst)
 	})
 }

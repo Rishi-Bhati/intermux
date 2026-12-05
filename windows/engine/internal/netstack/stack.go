@@ -77,7 +77,7 @@ type FlowResolver interface {
 // Config configures a userspace gVisor network stack attached to a Wintun device.
 type Config struct {
 	Device         tun.Device
-	RecreateTUN    func() (tun.Device, error)
+	RecreateTUN    func(context.Context) (tun.Device, error)
 	OnTUNError     func(error)
 	Resolver       FlowResolver
 	Dialer         nics.OutboundDialer
@@ -160,6 +160,12 @@ func New(cfg Config) (*Stack, error) {
 		icmpSem: make(chan struct{}, defaultMaxICMPInFlight),
 	}
 
+	tcpFwd := tcp.NewForwarder(s, 0, cfg.MaxTCPInFlight, ns.handleTCPRequest)
+	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpFwd.HandlePacket)
+	s.SetTransportProtocolHandler(udp.ProtocolNumber, ns.handleUDP)
+	s.SetTransportProtocolHandler(icmp.ProtocolNumber4, ns.handleICMPv4)
+	s.SetTransportProtocolHandler(icmp.ProtocolNumber6, ns.handleICMPv6)
+
 	ep := newTUNLinkEndpoint(ctx, cfg.Device, cfg.RecreateTUN, cfg.OnTUNError)
 	ns.ep = ep
 
@@ -184,12 +190,6 @@ func New(cfg Config) (*Stack, error) {
 		{Destination: header.IPv4EmptySubnet, NIC: nicID},
 		{Destination: header.IPv6EmptySubnet, NIC: nicID},
 	})
-
-	tcpFwd := tcp.NewForwarder(s, 0, cfg.MaxTCPInFlight, ns.handleTCPRequest)
-	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpFwd.HandlePacket)
-	s.SetTransportProtocolHandler(udp.ProtocolNumber, ns.handleUDP)
-	s.SetTransportProtocolHandler(icmp.ProtocolNumber4, ns.handleICMPv4)
-	s.SetTransportProtocolHandler(icmp.ProtocolNumber6, ns.handleICMPv6)
 
 	ns.reapWg.Add(1)
 	go ns.natReapLoop()
@@ -268,18 +268,26 @@ func (s *Stack) handleTCPRequest(req *tcp.ForwarderRequest) {
 	}
 	defer complete(true)
 
-	// Cap concurrent outbound dials so a SYN flood cannot exhaust goroutines/sockets.
+	// Cap concurrent outbound dials so a SYN flood cannot exhaust goroutines/sockets,
+	// releasing the dial slot once handshake/connect finishes.
 	waitTimer := time.NewTimer(250 * time.Millisecond)
 	select {
 	case s.dialSem <- struct{}{}:
 		waitTimer.Stop()
-		defer func() { <-s.dialSem }()
 	case <-waitTimer.C:
 		return
 	case <-s.ctx.Done():
 		waitTimer.Stop()
 		return
 	}
+	dialHeld := true
+	releaseDial := func() {
+		if dialHeld {
+			dialHeld = false
+			<-s.dialSem
+		}
+	}
+	defer releaseDial()
 
 	id := req.ID()
 	srcIP := netipAddrFromTCPIP(id.RemoteAddress)
@@ -313,6 +321,7 @@ func (s *Stack) handleTCPRequest(req *tcp.ForwarderRequest) {
 			return
 		}
 		complete(false)
+		releaseDial()
 
 		configureTCPEndpoint(ep)
 		client := gonet.NewTCPConn(&wq, ep)
@@ -357,6 +366,7 @@ func (s *Stack) handleTCPRequest(req *tcp.ForwarderRequest) {
 		return
 	}
 	complete(false)
+	releaseDial()
 
 	configureTCPEndpoint(ep)
 	client := gonet.NewTCPConn(&wq, ep)
@@ -408,13 +418,21 @@ func relayTCPWithAccounting(
 	go func() {
 		r := shaping.WrapReader(ctx, remote, downLim, addRX)
 		_, err := io.Copy(client, r)
-		_ = client.CloseWrite()
+		if err != nil {
+			_ = client.Close()
+			_ = remote.Close()
+		} else {
+			_ = client.CloseWrite()
+		}
 		done <- err
 	}()
 	go func() {
 		w := shaping.WrapWriter(ctx, remote, upLim, addTX)
 		_, err := io.Copy(w, client)
-		if cw, ok := remote.(closeWriter); ok {
+		if err != nil {
+			_ = client.Close()
+			_ = remote.Close()
+		} else if cw, ok := remote.(closeWriter); ok {
 			_ = cw.CloseWrite()
 		}
 		done <- err

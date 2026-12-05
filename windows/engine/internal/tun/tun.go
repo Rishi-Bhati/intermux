@@ -24,6 +24,9 @@ const (
 // ErrRingFull indicates a packet was dropped because the Wintun TX ring buffer was full.
 var ErrRingFull = errors.New("wintun send ring full")
 
+// ErrSessionDead indicates the Wintun session or adapter is permanently gone.
+var ErrSessionDead = errors.New("wintun session dead")
+
 // Stats reports Wintun device packet and error counters.
 type Stats struct {
 	OversizedDrops uint64 `json:"oversized_drops"`
@@ -123,5 +126,8 @@ func SweepStale(adapterName string) error {
 // IsFatalReadError reports whether err indicates the Wintun session or adapter is dead
 // and requires session/adapter recreation rather than a simple retry.
 func IsFatalReadError(err error) bool {
+	if errors.Is(err, ErrSessionDead) {
+		return true
+	}
 	return isFatalReadErrorPlatform(err)
 }

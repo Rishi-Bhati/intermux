@@ -78,8 +78,8 @@ type SetDNSResult struct {
 }
 
 type Engine struct {
-	tunMu sync.Mutex // always acquired before mu when managing TUN/VPN lifecycle
-	mu    sync.RWMutex
+	tunSem chan struct{} // capacity-1 lock always acquired before mu when managing TUN/VPN lifecycle
+	mu     sync.RWMutex
 
 	mode        string // "wintun" or "socks"
 	enforceSID  bool
@@ -154,6 +154,7 @@ func New(cfg Config) *Engine {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{
+		tunSem:      make(chan struct{}, 1),
 		mode:        cfg.Mode,
 		enforceSID:  cfg.EnforceSID,
 		startedAt:   time.Now(),
@@ -181,11 +182,28 @@ func New(cfg Config) *Engine {
 	return e
 }
 
+func (e *Engine) lockTUN() {
+	e.tunSem <- struct{}{}
+}
+
+func (e *Engine) lockTUNContext(ctx context.Context) bool {
+	select {
+	case e.tunSem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (e *Engine) unlockTUN() {
+	<-e.tunSem
+}
+
 // StartWintun recovers any stale crash-journal state, enables lazy capture mode, and
 // records the requested MTU without creating the Wintun adapter until the first binding.
 func (e *Engine) StartWintun(mtu uint32) error {
-	e.tunMu.Lock()
-	defer e.tunMu.Unlock()
+	e.lockTUN()
+	defer e.unlockTUN()
 
 	if err := journal.Recover(e.journalPath); err != nil {
 		return fmt.Errorf("crash journal recovery failed: %w", err)
@@ -229,8 +247,8 @@ func (e *Engine) ensureJournalLocked() *journal.Journal {
 }
 
 func (e *Engine) ensureTUNUp() error {
-	e.tunMu.Lock()
-	defer e.tunMu.Unlock()
+	e.lockTUN()
+	defer e.unlockTUN()
 	return e.ensureTUNUpLocked()
 }
 
@@ -305,12 +323,17 @@ func (e *Engine) openTUNDevice(mtu uint32, j *journal.Journal) (tun.Device, erro
 	})
 }
 
-func (e *Engine) recreateTUN() (tun.Device, error) {
-	e.tunMu.Lock()
-	defer e.tunMu.Unlock()
+func (e *Engine) recreateTUN(ctx context.Context) (tun.Device, error) {
+	if !e.lockTUNContext(ctx) {
+		return nil, ctx.Err()
+	}
+	defer e.unlockTUN()
 
 	if e.ctx.Err() != nil {
 		return nil, e.ctx.Err()
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	e.mu.RLock()
 	enabled := e.wintunEnabled
@@ -344,8 +367,8 @@ func (e *Engine) setTUNError(err error) {
 }
 
 func (e *Engine) teardownTUNIfIdle() {
-	e.tunMu.Lock()
-	defer e.tunMu.Unlock()
+	e.lockTUN()
+	defer e.unlockTUN()
 
 	e.mu.RLock()
 	idle := len(e.bindings) == 0 && len(e.adoptions) == 0
@@ -372,8 +395,8 @@ func (e *Engine) teardownTUNLocked() {
 }
 
 func (e *Engine) ensureVPNRoutesForNIC(nic nics.NICInfo) error {
-	e.tunMu.Lock()
-	defer e.tunMu.Unlock()
+	e.lockTUN()
+	defer e.unlockTUN()
 
 	e.mu.RLock()
 	enabled := e.wintunEnabled
@@ -398,8 +421,8 @@ func (e *Engine) ensureVPNRoutesForNIC(nic nics.NICInfo) error {
 }
 
 func (e *Engine) cleanupUnusedVPNRoutes() {
-	e.tunMu.Lock()
-	defer e.tunMu.Unlock()
+	e.lockTUN()
+	defer e.unlockTUN()
 
 	e.mu.Lock()
 	active := make(map[string]bool)
@@ -445,8 +468,8 @@ func (e *Engine) procSnapshotLoop() {
 func (e *Engine) Close() error {
 	e.cancel()
 
-	e.tunMu.Lock()
-	defer e.tunMu.Unlock()
+	e.lockTUN()
+	defer e.unlockTUN()
 
 	e.mu.Lock()
 	srvs := make([]*socks.Server, 0, len(e.socksSrvs))
@@ -577,19 +600,26 @@ func (e *Engine) BindRegister(
 	}
 
 	var warnings []string
+	setDNSApplied := false
 	if dnsMode != nil && dnsMode != dns.Keep {
 		res, derr := e.SetDNS(nic.Name, dnsMode)
 		if derr != nil {
 			e.rules.UnregisterBinding(id)
 			return nil, derr
 		}
+		setDNSApplied = true
 		warnings = append(warnings, res.Warnings...)
 	}
+	setLimitApplied := false
 	if limitDown != nil || limitUp != nil {
 		if _, lerr := e.shaping.SetLimit(nic.Name, limitDown, limitUp); lerr != nil {
 			e.rules.UnregisterBinding(id)
+			if setDNSApplied {
+				e.dnsMgr.ClearPolicy(nic.Name)
+			}
 			return nil, lerr
 		}
+		setLimitApplied = true
 	}
 
 	rec := &BindingRecord{
@@ -610,9 +640,32 @@ func (e *Engine) BindRegister(
 	rollback := func() {
 		e.mu.Lock()
 		delete(e.bindings, id)
+		ifaceStillUsed := false
+		for _, b := range e.bindings {
+			if strings.EqualFold(b.Iface, nic.Name) {
+				ifaceStillUsed = true
+				break
+			}
+		}
+		if !ifaceStillUsed {
+			for _, a := range e.adoptions {
+				if strings.EqualFold(a.Iface, nic.Name) {
+					ifaceStillUsed = true
+					break
+				}
+			}
+		}
 		e.mu.Unlock()
 		e.rules.UnregisterBinding(id)
 		e.counters.RemoveBinding(id)
+		if !ifaceStillUsed {
+			if setDNSApplied {
+				e.dnsMgr.ClearPolicy(nic.Name)
+			}
+			if setLimitApplied {
+				e.shaping.Remove(nic.Name)
+			}
+		}
 		e.cleanupUnusedVPNRoutes()
 		e.teardownTUNIfIdle()
 	}

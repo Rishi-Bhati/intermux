@@ -25,7 +25,7 @@ type tunLinkEndpoint struct {
 	dispatcher   stack.NetworkDispatcher
 	mtu          atomic.Uint32
 	linkAddr     tcpip.LinkAddress
-	recreateTUN  func() (tun.Device, error)
+	recreateTUN  func(context.Context) (tun.Device, error)
 	onTUNError   func(error)
 	onClose      func()
 
@@ -46,7 +46,7 @@ var _ stack.LinkEndpoint = (*tunLinkEndpoint)(nil)
 func newTUNLinkEndpoint(
 	parent context.Context,
 	dev tun.Device,
-	recreateTUN func() (tun.Device, error),
+	recreateTUN func(context.Context) (tun.Device, error),
 	onTUNError func(error),
 ) *tunLinkEndpoint {
 	ctx, cancel := context.WithCancel(parent)
@@ -243,7 +243,10 @@ func (e *tunLinkEndpoint) readLoop() {
 					recoveredOnce = true
 					log.Printf("netstack: Wintun session died (%v), attempting single adapter/session recreation", err)
 					_ = d.Close()
-					newDev, rerr := e.recreateTUN()
+					newDev, rerr := e.recreateTUN(e.ctx)
+					if e.ctx.Err() != nil {
+						return
+					}
 					if rerr == nil && newDev != nil {
 						e.mu.Lock()
 						e.dev = newDev
