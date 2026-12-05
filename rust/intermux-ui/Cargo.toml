@@ -6,10 +6,40 @@ rust-version = "1.100"
 license = "MIT"
 
 [dependencies]
-libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "21e5342b9a4cc33eeee88071b4b1f0eafb1247d4", default-features = false, features = ["accessibility", "embedded-fonts", "svg", "native-file-dialog"] }
+
+# The zip writer for support reports checks entries with a CRC-32 (already in the dependency tree).
+crc32fast = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Win32 and COM for the Windows service setup, the bridge and the setup screen.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# Manifest, icon and version information for InterMux.exe.
+[build-dependencies]
+winresource = "0.1"
 
 [patch.crates-io]
 wgpu-hal = { git = "https://github.com/anomalyco/rune.git", rev = "21e5342b9a4cc33eeee88071b4b1f0eafb1247d4" }
