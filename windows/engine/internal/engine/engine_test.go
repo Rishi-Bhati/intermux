@@ -2,16 +2,23 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/Rishi-Bhati/intermux/windows/engine/internal/journal"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/nics"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/pidmap"
+	"github.com/Rishi-Bhati/intermux/windows/engine/internal/tun"
 )
 
 type fakeNICProvider struct {
@@ -42,12 +49,22 @@ func (f *fakeNICProvider) DefaultPhysical(ctx context.Context) (nics.NICInfo, er
 
 type fakePIDResolver struct {
 	procs map[uint32]pidmap.ProcInfo
+	udp   map[uint16]uint32
+	tcp   map[uint16]uint32
 }
 
 func (f *fakePIDResolver) LookupTCP(srcIP netip.Addr, srcPort uint16, dstIP netip.Addr, dstPort uint16) (uint32, string, string, bool) {
+	if pid, ok := f.tcp[srcPort]; ok {
+		p := f.procs[pid]
+		return pid, p.Exe, p.UserSID, true
+	}
 	return 0, "", "", false
 }
 func (f *fakePIDResolver) LookupUDP(srcIP netip.Addr, srcPort uint16) (uint32, string, string, bool) {
+	if pid, ok := f.udp[srcPort]; ok {
+		p := f.procs[pid]
+		return pid, p.Exe, p.UserSID, true
+	}
 	return 0, "", "", false
 }
 func (f *fakePIDResolver) InspectPID(pid uint32) (pidmap.ProcInfo, bool) {
@@ -86,6 +103,63 @@ func (d *recordingDialer) DialTCP(ctx context.Context, ifIndex uint32, network, 
 func (d *recordingDialer) ListenUDP(ctx context.Context, ifIndex uint32, network string) (net.PacketConn, error) {
 	d.lastIfIndex = ifIndex
 	return net.ListenPacket("udp4", "127.0.0.1:0")
+}
+
+type fakeTUNDev struct {
+	closed atomic.Bool
+	closeC chan struct{}
+}
+
+func newFakeTUNDev() *fakeTUNDev {
+	return &fakeTUNDev{closeC: make(chan struct{})}
+}
+func (d *fakeTUNDev) Name() string        { return "InterMux" }
+func (d *fakeTUNDev) MTU() uint32         { return 1500 }
+func (d *fakeTUNDev) LUID() uint64        { return 999 }
+func (d *fakeTUNDev) IfIndex() uint32     { return 99 }
+func (d *fakeTUNDev) AddrV4() netip.Prefix { return netip.MustParsePrefix("198.19.0.1/24") }
+func (d *fakeTUNDev) AddrV6() netip.Prefix { return netip.MustParsePrefix("fd00:696d:7800::1/64") }
+func (d *fakeTUNDev) Stats() tun.Stats    { return tun.Stats{} }
+func (d *fakeTUNDev) CleanupRoutes() error { return nil }
+func (d *fakeTUNDev) Read(p []byte) (int, error) {
+	<-d.closeC
+	return 0, errors.New("closed")
+}
+func (d *fakeTUNDev) Write(p []byte) (int, error) { return len(p), nil }
+func (d *fakeTUNDev) Close() error {
+	if d.closed.CompareAndSwap(false, true) {
+		close(d.closeC)
+	}
+	return nil
+}
+
+type fakeVPNRouter struct {
+	mu      sync.Mutex
+	added   []string
+	removed []string
+}
+
+func (v *fakeVPNRouter) EnsureDefaultRoutes(ctx context.Context, nic nics.NICInfo, j *journal.Journal) ([]nics.VPNRouteHandle, error) {
+	if nic.DefaultRoute {
+		return nil, nil
+	}
+	v.mu.Lock()
+	v.added = append(v.added, nic.Name)
+	v.mu.Unlock()
+	return []nics.VPNRouteHandle{{
+		LUID:   nic.LUID,
+		Prefix: netip.MustParsePrefix("0.0.0.0/0"),
+		Metric: 4096,
+	}}, nil
+}
+
+func (v *fakeVPNRouter) RemoveDefaultRoutes(handles []nics.VPNRouteHandle, j *journal.Journal) error {
+	v.mu.Lock()
+	for _, h := range handles {
+		v.removed = append(v.removed, fmt.Sprintf("%d:%s", h.LUID, h.Prefix))
+	}
+	v.mu.Unlock()
+	return nil
 }
 
 func TestFlowRoutingKillSwitchAndCrossSID(t *testing.T) {
@@ -176,5 +250,175 @@ func TestVerifyAndAdoptionLimit(t *testing.T) {
 	}
 	if _, err := eng.AdoptPIDs("", "Wi-Fi", `C:\app.exe`, []uint32{500}, "S-1-5-21-1-1001"); err == nil {
 		t.Fatal("expected 21st adoption to be rejected")
+	}
+}
+
+func TestLazyWintunLifecycleVPNRoutesAndRollback(t *testing.T) {
+	np := &fakeNICProvider{
+		list: []nics.NICInfo{
+			{Name: "Ethernet", IfIndex: 10, LUID: 110, Kind: nics.KindEthernet, Up: true, Bindable: true, DefaultRoute: true, IPv4CIDRs: []string{"192.168.1.10/24"}},
+			{Name: "VPN", IfIndex: 30, LUID: 130, Kind: nics.KindVPN, Up: true, Bindable: true, DefaultRoute: false, IPv4CIDRs: []string{"10.8.0.2/24"}},
+		},
+	}
+	pr := &fakePIDResolver{
+		procs: map[uint32]pidmap.ProcInfo{
+			100: {PID: 100, PPID: 1, Exe: `C:\Apps\a.exe`, UserSID: "S-1-5-21-1-1001"},
+			101: {PID: 101, PPID: 1, Exe: `C:\Apps\b.exe`, UserSID: "S-1-5-21-1-1001"},
+		},
+	}
+
+	var openCalls atomic.Int32
+	var shouldFail atomic.Bool
+	var lastDev *fakeTUNDev
+	vpn := &fakeVPNRouter{}
+	jPath := filepath.Join(t.TempDir(), "journal.json")
+
+	eng := New(Config{
+		Mode:        "wintun",
+		EnforceSID:  true,
+		NICProvider: np,
+		PIDLookup:   pr,
+		Dialer:      &recordingDialer{},
+		VPNRouter:   vpn,
+		JournalPath: jPath,
+		TUNOpener: func(cfg tun.Config) (tun.Device, error) {
+			openCalls.Add(1)
+			if shouldFail.Load() {
+				return nil, errors.New("wintun boom")
+			}
+			lastDev = newFakeTUNDev()
+			return lastDev, nil
+		},
+	})
+	defer eng.Close()
+
+	// 1. StartWintun does NOT open Wintun yet.
+	if err := eng.StartWintun(1500); err != nil {
+		t.Fatalf("StartWintun failed: %v", err)
+	}
+	if eng.TunUp() || openCalls.Load() != 0 {
+		t.Fatalf("expected lazy Wintun to remain down after StartWintun")
+	}
+
+	// 2. Failed Wintun open on first BindRegister leaves zero half-made state.
+	shouldFail.Store(true)
+	if _, err := eng.BindRegister("b-fail", "VPN", `C:\Apps\a.exe`, []uint32{100}, "S-1-5-21-1-1001", "keep", nil, nil, false); err == nil {
+		t.Fatal("expected BindRegister to fail when Wintun fails")
+	}
+	if eng.TunUp() {
+		t.Fatal("expected tun_up false after failed BindRegister")
+	}
+	if st := eng.Status(); len(st["bindings"].([]*BindingRecord)) != 0 || st["tun_error"] == "" {
+		t.Fatalf("expected rolled-back bindings and reported tun_error, got %+v", st)
+	}
+	if len(vpn.added) != len(vpn.removed) {
+		t.Fatalf("expected VPN route rolled back on failure: added=%v removed=%v", vpn.added, vpn.removed)
+	}
+
+	// 3. First successful BindRegister opens Wintun once + adds VPN default route.
+	shouldFail.Store(false)
+	if _, err := eng.BindRegister("b1", "VPN", `C:\Apps\a.exe`, []uint32{100}, "S-1-5-21-1-1001", "keep", nil, nil, false); err != nil {
+		t.Fatalf("BindRegister failed: %v", err)
+	}
+	if !eng.TunUp() || openCalls.Load() != 2 {
+		t.Fatalf("expected Wintun up on first binding: up=%v calls=%d", eng.TunUp(), openCalls.Load())
+	}
+
+	// 4. Second binding/adoption is idempotent (does NOT reopen Wintun).
+	if _, err := eng.AdoptPIDs("a1", "VPN", `C:\Apps\b.exe`, []uint32{101}, "S-1-5-21-1-1001"); err != nil {
+		t.Fatalf("AdoptPIDs failed: %v", err)
+	}
+	if openCalls.Load() != 2 {
+		t.Fatalf("expected idempotent Wintun open count 2, got %d", openCalls.Load())
+	}
+
+	// 5. Removing first binding keeps Wintun up and VPN route active.
+	if _, err := eng.BindUnregister("b1", "", "", "S-1-5-21-1-1001"); err != nil {
+		t.Fatal(err)
+	}
+	if !eng.TunUp() {
+		t.Fatal("expected Wintun to remain up while adoption a1 is active")
+	}
+
+	// 6. Releasing last adoption tears down Wintun and removes VPN default route.
+	if _, err := eng.ReleaseAdoption("a1", "S-1-5-21-1-1001"); err != nil {
+		t.Fatal(err)
+	}
+	if eng.TunUp() || !lastDev.closed.Load() {
+		t.Fatal("expected Wintun closed when last binding/adoption removed")
+	}
+	if len(vpn.removed) < 2 {
+		t.Fatalf("expected VPN route removed when last binding on VPN left: %v", vpn.removed)
+	}
+}
+
+func TestResolveDNSRoutingForBoundUnboundAndSvchost(t *testing.T) {
+	np := &fakeNICProvider{
+		list: []nics.NICInfo{
+			{
+				Name:         "Ethernet",
+				IfIndex:      10,
+				Kind:         nics.KindEthernet,
+				Up:           true,
+				Bindable:     true,
+				DefaultRoute: true,
+				IPv4CIDRs:    []string{"192.168.1.50/24"},
+				DNSServers:   []string{"192.168.1.1"},
+			},
+			{
+				Name:       "VPN",
+				IfIndex:    30,
+				Kind:       nics.KindVPN,
+				Up:         true,
+				Bindable:   true,
+				IPv4CIDRs:  []string{"10.8.0.2/24"},
+				DNSServers: []string{"10.8.0.1"},
+			},
+		},
+	}
+	pr := &fakePIDResolver{
+		procs: map[uint32]pidmap.ProcInfo{
+			100: {PID: 100, Exe: `C:\Apps\bound.exe`, UserSID: "S-1-5-21-1-1001"},
+			200: {PID: 200, Exe: `C:\Windows\System32\svchost.exe`, UserSID: "S-1-5-18"},
+			300: {PID: 300, Exe: `C:\Apps\unbound.exe`, UserSID: "S-1-5-21-1-1001"},
+		},
+		udp: map[uint16]uint32{
+			40100: 100,
+			40200: 200,
+			40300: 300,
+		},
+	}
+
+	eng := New(Config{
+		Mode:        "wintun",
+		EnforceSID:  true,
+		NICProvider: np,
+		PIDLookup:   pr,
+		Dialer:      &recordingDialer{},
+	})
+	defer eng.Close()
+
+	if _, err := eng.BindRegister("b1", "VPN", `C:\Apps\bound.exe`, []uint32{100}, "S-1-5-21-1-1001", "keep", nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+
+	dnsDst := netip.MustParseAddrPort("198.19.0.2:53")
+
+	// Bound app port 53 -> VPN adapter + VPN DNS servers.
+	decBound, err := eng.Resolve(17, netip.MustParseAddrPort("198.19.0.1:40100"), dnsDst)
+	if err != nil || !decBound.IsDNS || decBound.IfIndex != 30 || decBound.DNSServers[0] != "10.8.0.1" {
+		t.Fatalf("unexpected bound DNS decision: %+v err=%v", decBound, err)
+	}
+
+	// svchost.exe port 53 -> default adapter + default DNS servers.
+	decSvc, err := eng.Resolve(17, netip.MustParseAddrPort("198.19.0.1:40200"), dnsDst)
+	if err != nil || !decSvc.IsDNS || decSvc.IfIndex != 10 || !reflect.DeepEqual(decSvc.DNSServers, []string{"192.168.1.1", "1.1.1.1", "9.9.9.9"}) {
+		t.Fatalf("unexpected svchost DNS decision: %+v err=%v", decSvc, err)
+	}
+
+	// Unbound app port 53 -> default adapter + default DNS servers.
+	decUnbound, err := eng.Resolve(17, netip.MustParseAddrPort("198.19.0.1:40300"), dnsDst)
+	if err != nil || !decUnbound.IsDNS || decUnbound.IfIndex != 10 || decUnbound.DNSServers[0] != "192.168.1.1" {
+		t.Fatalf("unexpected unbound DNS decision: %+v err=%v", decUnbound, err)
 	}
 }

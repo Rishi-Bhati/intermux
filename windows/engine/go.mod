@@ -3,7 +3,6 @@ module github.com/Rishi-Bhati/intermux/windows/engine
 go 1.26.3
 
 require (
-	github.com/xjasonlyu/tun2socks/v2 v2.7.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/time v0.16.0
 	golang.zx2c4.com/wireguard/windows v1.1.1
