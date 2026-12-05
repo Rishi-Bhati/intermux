@@ -85,6 +85,8 @@ pub struct EngineNic {
     pub rx_bytes: u64,
     pub tx_bytes: u64,
     pub default_route: bool,
+    /// The Wi-Fi network the adapter is on; `None` when not Wi-Fi, not connected or unknown.
+    pub ssid: Option<String>,
 }
 
 pub fn parse_interfaces(data: &Value) -> Vec<EngineNic> {
@@ -107,6 +109,11 @@ pub struct EngineBinding {
     /// running the bound executable, and their children). Older engines do not send it.
     #[serde(deserialize_with = "null_default")]
     pub live_pids: Vec<u32>,
+    /// Per-route flags; older engines do not send them (`None`).
+    pub restore: Option<bool>,
+    pub network: Option<String>,
+    /// The route's network is gone and its traffic is blocked until it returns.
+    pub waiting: bool,
 }
 
 impl EngineBinding {
@@ -134,6 +141,9 @@ pub struct EngineStatus {
     pub bindings: Vec<EngineBinding>,
     #[serde(deserialize_with = "null_default")]
     pub adoptions: Vec<EngineBinding>,
+    /// Persistent executable rules (route_on_start), same shape without `pids`.
+    #[serde(deserialize_with = "null_default")]
+    pub pins: Vec<EngineBinding>,
     #[serde(deserialize_with = "null_default")]
     pub dns: HashMap<String, Vec<String>>,
     #[serde(deserialize_with = "null_default")]
@@ -167,6 +177,30 @@ pub fn parse_counters(data: &Value) -> Counters {
     serde_json::from_value(data.clone()).unwrap_or_default()
 }
 
+/// A route event from the engine's `events` reply (network lost, back, moved, removed).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct EngineEvent {
+    pub id: u64,
+    pub time: i64,
+    pub kind: String,
+    pub route_id: String,
+    pub route_kind: String,
+    pub app: String,
+    pub app_name: String,
+    pub iface: String,
+    pub from_iface: String,
+    pub network: Option<String>,
+    pub owner_sid: String,
+}
+
+/// `(boot, events)` from an `events` reply.
+pub fn parse_events(data: &Value) -> (String, Vec<EngineEvent>) {
+    let boot = data["boot"].as_str().unwrap_or_default().to_string();
+    let events = serde_json::from_value(data["events"].clone()).unwrap_or_default();
+    (boot, events)
+}
+
 /// The engine's version from a `ping` reply.
 pub fn ping_version(data: &Value) -> Option<String> {
     data["version"].as_str().map(str::to_string)
@@ -178,6 +212,13 @@ pub fn bind_register_params(iface: &str, app: &str, pid: u32, dns: &Value, limit
     if !limit.is_null() {
         params["limit"] = limit.clone();
     }
+    params
+}
+
+/// Adds the per-route flags to `bind_register` / `adopt_pids` params.
+pub fn with_route_flags(mut params: Value, restore: bool, network: Option<&str>) -> Value {
+    params["restore"] = json!(restore);
+    params["network"] = json!(network);
     params
 }
 
@@ -250,6 +291,29 @@ mod tests {
         assert!(params.get("limit").is_none());
         let params = bind_register_params("Wi-Fi", r"C:\a.exe", 42, &json!(["1.1.1.1"]), &json!({"down": 5.0, "up": null}));
         assert_eq!(params["limit"], json!({"down": 5.0, "up": null}));
+    }
+
+    #[test]
+    fn flags_pins_ssid_and_events_are_read() {
+        let nics = parse_interfaces(&json!({"interfaces": [{"name": "Wi-Fi", "ssid": "mist"}, {"name": "Ethernet", "ssid": null}]}));
+        assert_eq!(nics[0].ssid.as_deref(), Some("mist"));
+        assert_eq!(nics[1].ssid, None);
+        let status = parse_status(&json!({
+            "bindings": [{"id": "bind-1", "iface": "Wi-Fi", "app": "C:\\a.exe", "restore": false, "network": "mist", "waiting": true}],
+            "pins": [{"id": "pin-1", "iface": "Wi-Fi", "app": "C:\\a.exe", "live_pids": [7], "restore": true, "network": null}],
+        }));
+        let b = &status.bindings[0];
+        assert_eq!((b.restore, b.network.as_deref(), b.waiting), (Some(false), Some("mist"), true));
+        assert_eq!(status.pins[0].live_pids, [7]);
+        // an old engine sends no flags
+        assert_eq!(parse_status(&json!({"bindings": [{"id": "b"}]})).bindings[0].restore, None);
+        let (boot, events) = parse_events(&json!({"boot": "ab", "last_id": 2, "events": [
+            {"id": 2, "time": 5, "kind": "moved", "app": "C:\\a.exe", "iface": "Wi-Fi 2", "from_iface": "Wi-Fi", "network": "mist"}]}));
+        assert_eq!(boot, "ab");
+        assert_eq!((events[0].id, events[0].from_iface.as_str()), (2, "Wi-Fi"));
+        assert!(parse_events(&Value::Null).1.is_empty());
+        let params = with_route_flags(json!({"iface": "Wi-Fi"}), true, Some("mist"));
+        assert_eq!((params["restore"].clone(), params["network"].clone()), (json!(true), json!("mist")));
     }
 
     #[test]
