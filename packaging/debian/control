@@ -15,7 +15,10 @@ Build-Depends: debhelper-compat (= 13),
                pyinstaller,
                python3-tk,
                cargo,
-               rustc
+               rustc,
+               pkg-config,
+               libwayland-dev,
+               libxkbcommon-dev
 Standards-Version: 4.6.2
 Homepage: https://github.com/Rishi-Bhati/intermux
 Rules-Requires-Root: no
@@ -31,6 +34,10 @@ Depends: ${misc:Depends},
          xdg-utils,
          python3-tk,
          libc6
+Recommends: libvulkan1,
+            mesa-vulkan-drivers,
+            libxkbcommon0,
+            libwayland-client0
 Description: bind individual applications to specific network interfaces
  InterMux runs a chosen application inside its own network namespace and
  routes that namespace through a selected network interface.

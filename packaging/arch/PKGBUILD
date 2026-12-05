@@ -15,9 +15,15 @@ license=('MIT')
 depends=('iproute2' 'iptables' 'polkit' 'util-linux' 'procps-ng' 'xdg-utils' 'glibc' 'tk' 'mpdecimal'
          'hicolor-icon-theme')
 # pyinstaller is in the AUR, not the official repositories
-makedepends=('pyinstaller' 'cargo')
+# pkgconf, wayland and libxkbcommon build the Rune desktop interface (Rust 1.100 or newer).
+makedepends=('pyinstaller' 'cargo' 'pkgconf' 'wayland' 'libxkbcommon')
+# Without the Vulkan and XKB libraries, InterMux opens the Tk interface instead of Rune.
 optdepends=('nftables: route already-running apps'
-            'curl: public IP check')
+            'curl: public IP check'
+            'vulkan-icd-loader: Rune desktop interface (the default UI)'
+            'vulkan-driver: Rune desktop interface (the default UI)'
+            'libxkbcommon: Rune desktop keyboard input'
+            'wayland: Rune desktop interface on Wayland')
 install=intermux.install
 # !strip: stripping breaks the PyInstaller bundle
 options=('!strip' '!debug')
@@ -39,6 +45,11 @@ build() {
             install -m 0755 "$CARGO_TARGET_DIR/release/$bin" "$srcdir/dist/intermux/$bin"
         fi
     done
+    # Rune is the default interface; INTERMUX_BUILD_RUNE=0 skips it and =1 makes a failed build fatal.
+    # A source tarball without rust/intermux-ui (the 3.0.0-beta.1 tag) keeps the Tk interface.
+    if [ -f packaging/linux/build-ui.sh ]; then
+        sh packaging/linux/build-ui.sh "$srcdir/dist/intermux" "$srcdir/cargo-ui-target"
+    fi
 }
 
 package() {

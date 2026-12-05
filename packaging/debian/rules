@@ -23,6 +23,8 @@ override_dh_auto_build:
 			install -m 0755 "$(CURDIR)/cargo-target/release/$$bin" "$(BUNDLE_DIST)/intermux/$$bin"; \
 		fi; \
 	done
+	# Rune is the default interface; INTERMUX_BUILD_RUNE=0 skips it and =1 makes a failed build fatal.
+	sh packaging/linux/build-ui.sh "$(BUNDLE_DIST)/intermux" "$(CURDIR)/cargo-ui-target"
 
 override_dh_auto_install:
 	install -d debian/intermux/usr/lib/intermux
@@ -65,5 +67,5 @@ override_dh_makeshlibs:
 override_dh_dwz:
 
 override_dh_auto_clean:
-	rm -rf $(BUNDLE_DIST) $(BUNDLE_WORK) $(CURDIR)/cargo-target
+	rm -rf $(BUNDLE_DIST) $(BUNDLE_WORK) $(CURDIR)/cargo-target $(CURDIR)/cargo-ui-target
 	dh_auto_clean
