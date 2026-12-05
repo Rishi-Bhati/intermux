@@ -28,6 +28,7 @@ export default async function Hero() {
         <nav className={styles.links} aria-label="Primary">
           <a href="#features" className={styles.section}>Features</a>
           <a href="#install" className={styles.section}>Install</a>
+          <Link href="/guides" className={styles.section}>Guides</Link>
           <Link href="/docs" className={styles.section}>Docs</Link>
           <a href="#faq" className={styles.section}>FAQ</a>
           <a href={GITHUB_URL} className={styles.github}>
@@ -47,7 +48,7 @@ export default async function Hero() {
         <div className={styles.copy}>
           <RotatingTitle align="start" />
           <p className={styles.lede}>
-            Downloads on Ethernet, browser on Wi‑Fi, calls on your phone. All at once, on Linux.
+            Per-app network routing and split tunneling for Linux. Downloads on Ethernet, browser on Wi‑Fi, calls on your phone, or one app on a VPN — all at once.
           </p>
           <div className={styles.ctas}>
             <a href="#install" className="btn btn-primary">

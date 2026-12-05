@@ -2,7 +2,9 @@
 
 # InterMux
 
-**Bind individual desktop applications to specific network interfaces on Linux.**
+**Per-app network routing and split tunneling for Linux — bind individual applications to specific network interfaces.**
+
+[Website](https://intermux.me) · [Documentation](https://intermux.me/docs) · [Use Cases & Guides](https://intermux.me/guides) · [Releases](https://github.com/Rishi-Bhati/intermux/releases)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](license)
 [![Platform: Linux](https://img.shields.io/badge/platform-Linux-orange.svg)](#requirements)
@@ -11,15 +13,24 @@
 
 <br>
 
-<a href="website/public/app-preview/dashboard.webp"><img src="website/public/app-preview/dashboard.webp" width="900" alt="InterMux routes dashboard with apps grouped by interface, a download graph, and connection details"></a>
+<a href="website/public/app-preview/dashboard.webp"><img src="website/public/app-preview/dashboard.webp" width="900" alt="InterMux routes dashboard with apps grouped by connection and shows live traffic and actions for the selected route"></a>
 
 <sub>InterMux 3.0 captured from the Rune desktop app with sample data.</sub>
 
 </div>
 
-InterMux lets you choose which network connection each application uses. For example, you can keep a torrent client on Ethernet while your browser uses Wi-Fi or a phone hotspot. It runs each bound application inside its own network namespace and routes that namespace through the interface you pick. A small root helper, gated by polkit, sets up the networking. Your applications always run as your own user, so your profiles and settings are kept.
+InterMux is an open-source **per-app network routing** and **split tunneling** tool for Linux (with a [Windows edition](windows/README.md)). It lets you choose which network connection each application uses — so you can use **Wi-Fi and Ethernet at the same time**, keep a torrent client on Ethernet or a VPN while your browser uses Wi-Fi, or move video calls onto USB tethering.
 
-InterMux has a graphical interface and a command line. Version 2.2.1 is the stable Linux release. A separate Windows edition lives in [`windows/`](windows/README.md).
+Unlike socket-hooking tools such as ForceBindIP or `LD_PRELOAD` shims, InterMux routes applications at the kernel level: each bound app runs inside an isolated Linux network namespace (or is shifted live via cgroup v2 and `nftables` packet marks), while a small polkit-gated helper sets up the networking. Your applications always run as your own user, keeping your profiles and settings intact.
+
+InterMux includes both a desktop GUI and a full CLI. Version 2.2.1 is the stable Linux release. See [intermux.me](https://intermux.me) for quick installation and [intermux.me/guides](https://intermux.me/guides) for common setups.
+
+## Common use cases
+
+- **Use Wi-Fi, Ethernet, and phone tethering at the same time (Dual-WAN / Multi-link).** Split heavy downloads, web browsing, and low-latency calls across separate physical connections instead of crowding one default gateway.
+- **Per-app VPN split tunneling.** Bind a single application (like a torrent client or work browser) to a WireGuard (`wg`), OpenVPN (`tun`), or `ppp` interface while the rest of your system stays on your direct connection.
+- **ForceBindIP alternative for Linux & Windows.** Route multi-process desktop apps (Firefox, Chromium, Electron apps) and already-running sessions without breaking DNS or leaking traffic.
+- **Per-interface DNS & bandwidth limiting.** Assign custom DNS presets per namespace and cap upload/download speeds with `tc`.
 
 ## Supported platforms
 
