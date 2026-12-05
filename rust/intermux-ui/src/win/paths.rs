@@ -50,6 +50,11 @@ pub fn installed_engine() -> PathBuf {
     install_dir().join("intermux-net.exe")
 }
 
+/// The Wintun driver DLL setup writes beside the engine.
+pub fn installed_wintun() -> PathBuf {
+    install_dir().join("wintun.dll")
+}
+
 /// `%ProgramData%\InterMux`, shared machine state (setup log, engine journal and log).
 pub fn machine_dir() -> PathBuf {
     program_data().join("InterMux")
@@ -74,6 +79,11 @@ pub fn bridge_log() -> PathBuf {
 
 pub fn history_file() -> PathBuf {
     user_dir().join("history.json")
+}
+
+/// The user's saved routes, settings, Recently removed and notices.
+pub fn routes_file() -> PathBuf {
+    user_dir().join("routes.json")
 }
 
 pub fn reports_dir() -> PathBuf {

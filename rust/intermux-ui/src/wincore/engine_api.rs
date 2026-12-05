@@ -148,6 +148,9 @@ pub struct EngineStatus {
     pub dns: HashMap<String, Vec<String>>,
     #[serde(deserialize_with = "null_default")]
     pub limits: HashMap<String, EngineLimit>,
+    /// The engine's run id and newest event id, so the bridge asks for events only when there are new ones.
+    pub events_boot: String,
+    pub events_last: u64,
 }
 
 pub fn parse_status(data: &Value) -> EngineStatus {
@@ -307,6 +310,8 @@ mod tests {
         assert_eq!(status.pins[0].live_pids, [7]);
         // an old engine sends no flags
         assert_eq!(parse_status(&json!({"bindings": [{"id": "b"}]})).bindings[0].restore, None);
+        let status = parse_status(&json!({"events_boot": "ab", "events_last": 4}));
+        assert_eq!((status.events_boot.as_str(), status.events_last), ("ab", 4));
         let (boot, events) = parse_events(&json!({"boot": "ab", "last_id": 2, "events": [
             {"id": 2, "time": 5, "kind": "moved", "app": "C:\\a.exe", "iface": "Wi-Fi 2", "from_iface": "Wi-Fi", "network": "mist"}]}));
         assert_eq!(boot, "ab");
