@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -131,6 +132,27 @@ func (rt *RuleTable) RegisterExe(appPath string, rule RouteRule) {
 	rt.mu.Lock()
 	rt.exeRules[norm] = rule
 	rt.mu.Unlock()
+}
+
+// MembersByBinding lists, per binding ID, the PIDs currently routed by it: the registered PIDs,
+// processes running the bound executable, and their descendants, as of the last snapshot.
+// A PID absent from a non-empty snapshot has exited and is left out.
+func (rt *RuleTable) MembersByBinding() map[string][]uint32 {
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	out := make(map[string][]uint32)
+	for pid, rule := range rt.inherited {
+		if len(rt.procs) > 0 {
+			if _, alive := rt.procs[pid]; !alive {
+				continue
+			}
+		}
+		out[rule.BindingID] = append(out[rule.BindingID], pid)
+	}
+	for id := range out {
+		slices.Sort(out[id])
+	}
+	return out
 }
 
 // UnregisterBinding removes all PID, exe, and inherited rules for bindingID.

@@ -244,7 +244,7 @@ pub fn binding_rows(status: &EngineStatus, user_sid: &str, procs: &[Proc], names
     let mut rows = Vec::new();
     for (list, kind) in [(&status.bindings, "bound"), (&status.adoptions, "shifted")] {
         for binding in list.iter().filter(|b| owned_by(b, user_sid)) {
-            let pids = with_descendants(&binding.pids, procs);
+            let pids = with_descendants(&binding.all_pids(), procs);
             let name = names
                 .get(&binding.app.to_lowercase())
                 .cloned()
@@ -413,6 +413,17 @@ mod tests {
         assert_eq!((rows[1]["name"].as_str(), rows[1]["running"].as_bool(), rows[1]["pids"].clone()), (Some("gone.exe"), Some(false), json!([])));
         assert_eq!((rows[2]["kind"].as_str(), rows[2]["id"].as_str()), (Some("shifted"), Some("deadbeef")));
         assert_eq!(rows[2]["pids"], json!([400, 500]));
+    }
+
+    #[test]
+    fn an_app_whose_launcher_exited_is_still_running() {
+        let me = "S-1-5-21-1000";
+        let mut firefox = binding("b1", "Wi-Fi 2", r"C:\Firefox\firefox.exe", &[100], me);
+        firefox.live_pids = vec![200];
+        let status = EngineStatus { bindings: vec![firefox], ..EngineStatus::default() };
+        let rows = binding_rows(&status, me, &[proc(200, 100), proc(201, 200)], &HashMap::new());
+        assert_eq!(rows[0]["running"], true);
+        assert_eq!(rows[0]["pids"], json!([200, 201]));
     }
 
     #[test]

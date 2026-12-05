@@ -308,7 +308,7 @@ func TestLazyWintunLifecycleVPNRoutesAndRollback(t *testing.T) {
 	if eng.TunUp() {
 		t.Fatal("expected tun_up false after failed BindRegister")
 	}
-	if st := eng.Status(); len(st["bindings"].([]*BindingRecord)) != 0 || st["tun_error"] == "" {
+	if st := eng.Status(); len(st["bindings"].([]BindingRecord)) != 0 || st["tun_error"] == "" {
 		t.Fatalf("expected rolled-back bindings and reported tun_error, got %+v", st)
 	}
 	if len(vpn.added) != len(vpn.removed) {
@@ -532,5 +532,15 @@ func TestResolveDNSRoutingForBoundUnboundAndSvchost(t *testing.T) {
 	decUnbound, err := eng.Resolve(17, netip.MustParseAddrPort("198.19.0.1:40300"), dnsDst)
 	if err != nil || !decUnbound.IsDNS || decUnbound.IfIndex != 10 || decUnbound.DNSServers[0] != "192.168.1.1" {
 		t.Fatalf("unexpected unbound DNS decision: %+v err=%v", decUnbound, err)
+	}
+}
+
+func TestLiveMembersMergesSortedWithoutDuplicates(t *testing.T) {
+	got := liveMembers([]uint32{30, 10}, []uint32{10, 20})
+	if len(got) != 3 || got[0] != 10 || got[1] != 20 || got[2] != 30 {
+		t.Fatalf("liveMembers = %v", got)
+	}
+	if got := liveMembers(nil, nil); got == nil || len(got) != 0 {
+		t.Fatalf("liveMembers(nil, nil) = %#v, want empty non-nil", got)
 	}
 }

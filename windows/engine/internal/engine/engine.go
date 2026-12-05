@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +53,8 @@ type BindingRecord struct {
 	PIDs      []uint32 `json:"pids"`
 	OwnerSID  string   `json:"owner_sid,omitempty"`
 	CreatedAt string   `json:"created_at"`
+	// LivePIDs is filled in by Status: every process this record routes right now.
+	LivePIDs []uint32 `json:"live_pids"`
 }
 
 type AdoptionRecord struct {
@@ -62,6 +65,8 @@ type AdoptionRecord struct {
 	PIDs      []uint32 `json:"pids"`
 	OwnerSID  string   `json:"owner_sid,omitempty"`
 	CreatedAt string   `json:"created_at"`
+	// LivePIDs is filled in by Status: every process this record routes right now.
+	LivePIDs []uint32 `json:"live_pids"`
 }
 
 type VerifyResult struct {
@@ -506,13 +511,18 @@ func (e *Engine) Status() map[string]any {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
-	bindings := make([]*BindingRecord, 0, len(e.bindings))
+	members := e.rules.MembersByBinding()
+	bindings := make([]BindingRecord, 0, len(e.bindings))
 	for _, b := range e.bindings {
-		bindings = append(bindings, b)
+		view := *b
+		view.LivePIDs = e.pidLookup.LivePIDs(liveMembers(members[b.ID], b.PIDs))
+		bindings = append(bindings, view)
 	}
-	adoptions := make([]*AdoptionRecord, 0, len(e.adoptions))
+	adoptions := make([]AdoptionRecord, 0, len(e.adoptions))
 	for _, a := range e.adoptions {
-		adoptions = append(adoptions, a)
+		view := *a
+		view.LivePIDs = e.pidLookup.LivePIDs(liveMembers(members[a.ID], a.PIDs))
+		adoptions = append(adoptions, view)
 	}
 	socksPorts := make(map[string]int, len(e.socksSrvs))
 	for k, s := range e.socksSrvs {
@@ -528,6 +538,15 @@ func (e *Engine) Status() map[string]any {
 		"limits":        e.shaping.Snapshot(),
 		"socks_proxies": socksPorts,
 	}
+}
+
+// liveMembers merges two PID lists into one sorted list without duplicates, never nil.
+func liveMembers(a, b []uint32) []uint32 {
+	out := make([]uint32, 0, len(a)+len(b))
+	out = append(out, a...)
+	out = append(out, b...)
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 func genHexID(nbytes int) string {
@@ -1028,14 +1047,18 @@ func (e *Engine) Reconnect() (map[string]any, error) {
 	}, nil
 }
 
-// TeardownIdle removes bindings and adoptions whose registered PIDs have all exited.
+// TeardownIdle removes bindings and adoptions with no live process left.
 func (e *Engine) TeardownIdle() map[string]any {
+	// A binding is idle only when nothing routes through it any more: its launched PIDs have
+	// exited and no process runs the bound executable (or descends from one). Apps such as
+	// Firefox start through a launcher that exits at once, so the launched PID alone is not enough.
+	members := e.rules.MembersByBinding()
 	e.mu.Lock()
 	var removed []string
 	activeIfaces := make(map[string]bool)
 
 	for id, b := range e.bindings {
-		if len(b.PIDs) > 0 && len(e.pidLookup.LivePIDs(b.PIDs)) == 0 {
+		if len(b.PIDs) > 0 && len(e.pidLookup.LivePIDs(liveMembers(members[id], b.PIDs))) == 0 {
 			delete(e.bindings, id)
 			e.rules.UnregisterBinding(id)
 			e.counters.RemoveBinding(id)
@@ -1045,7 +1068,7 @@ func (e *Engine) TeardownIdle() map[string]any {
 		}
 	}
 	for id, a := range e.adoptions {
-		if len(a.PIDs) > 0 && len(e.pidLookup.LivePIDs(a.PIDs)) == 0 {
+		if len(a.PIDs) > 0 && len(e.pidLookup.LivePIDs(liveMembers(members[id], a.PIDs))) == 0 {
 			delete(e.adoptions, id)
 			e.rules.UnregisterBinding(id)
 			e.counters.RemoveBinding(id)

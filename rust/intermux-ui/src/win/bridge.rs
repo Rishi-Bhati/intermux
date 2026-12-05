@@ -363,7 +363,7 @@ impl Ctx {
         if found.is_empty() {
             return Err(BridgeError::new("not_found", "No routed app matches this request."));
         }
-        let mut pids: Vec<u32> = found.iter().flat_map(|b| b.pids.clone()).collect();
+        let mut pids: Vec<u32> = found.iter().flat_map(|b| b.all_pids()).collect();
         pids = snapshot::with_descendants(&pids, &proc::list());
         let left = self.close_all(&pids);
         if left.is_empty() {
@@ -378,7 +378,7 @@ impl Ctx {
         let app = str_arg(args, "app");
         let status = self.status()?;
         let found = self.bindings_of(&status, app, None);
-        let mut pids: Vec<u32> = found.iter().flat_map(|b| b.pids.clone()).collect();
+        let mut pids: Vec<u32> = found.iter().flat_map(|b| b.all_pids()).collect();
         pids.extend(self.app_processes(app));
         pids.sort_unstable();
         pids.dedup();
@@ -397,7 +397,7 @@ impl Ctx {
         if found.is_empty() {
             return Err(BridgeError::new("not_found", "No routed app matches this request."));
         }
-        let mut pids: Vec<u32> = found.iter().flat_map(|b| b.pids.clone()).collect();
+        let mut pids: Vec<u32> = found.iter().flat_map(|b| b.all_pids()).collect();
         pids = snapshot::with_descendants(&pids, &proc::list());
         let mut left = self.close_all(&pids);
         if !left.is_empty() {
@@ -417,7 +417,7 @@ impl Ctx {
         let status = self.status()?;
         let mine: Vec<EngineBinding> = self.mine(&status).into_iter().filter(|b| b.iface == iface).cloned().collect();
         let table = proc::list();
-        if mine.iter().any(|b| !snapshot::with_descendants(&b.pids, &table).is_empty()) {
+        if mine.iter().any(|b| !snapshot::with_descendants(&b.all_pids(), &table).is_empty()) {
             return Ok(json!({"removed": false}));
         }
         mine.iter().for_each(|b| self.unregister(b));
@@ -428,7 +428,7 @@ impl Ctx {
         let mut left = Vec::new();
         if args["kill_apps"].as_bool() == Some(true) {
             let status = self.status()?;
-            let pids: Vec<u32> = self.mine(&status).iter().flat_map(|b| b.pids.clone()).collect();
+            let pids: Vec<u32> = self.mine(&status).iter().flat_map(|b| b.all_pids()).collect();
             left = proc::terminate_tree(&snapshot::with_descendants(&pids, &proc::list()));
         }
         let mut data = self.engine("reset", json!({"kill_apps": false}))?;

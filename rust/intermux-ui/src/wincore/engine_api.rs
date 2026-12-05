@@ -103,6 +103,21 @@ pub struct EngineBinding {
     pub pids: Vec<u32>,
     pub owner_sid: String,
     pub created_at: String,
+    /// Every process the engine routes for this record right now (launched PIDs, processes
+    /// running the bound executable, and their children). Older engines do not send it.
+    #[serde(deserialize_with = "null_default")]
+    pub live_pids: Vec<u32>,
+}
+
+impl EngineBinding {
+    /// The launched PIDs and the live ones, sorted and without duplicates. A launcher that exits
+    /// at once (Firefox) leaves only the live list pointing at the real app.
+    pub fn all_pids(&self) -> Vec<u32> {
+        let mut pids: Vec<u32> = self.pids.iter().chain(&self.live_pids).copied().collect();
+        pids.sort_unstable();
+        pids.dedup();
+        pids
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]

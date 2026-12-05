@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"syscall"
 
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/engine"
@@ -75,8 +77,9 @@ func serveEngine(ctx context.Context, mtu uint32) (err error) {
 	}
 	// Undo whatever a previous run left behind before touching anything.
 	if rerr := journal.Recover(journal.DefaultPath()); rerr != nil {
-		fmt.Fprintf(os.Stderr, "recover from journal: %v\n", rerr)
+		log.Printf("recover from journal: %v", rerr)
 	}
+	log.Printf("engine %s starting (%s/%s, pid %d)", engine.Version, runtime.GOOS, runtime.GOARCH, os.Getpid())
 
 	eng := engine.New(engine.Config{Mode: "wintun", EnforceSID: true})
 	defer func() {
@@ -89,7 +92,10 @@ func serveEngine(ctx context.Context, mtu uint32) (err error) {
 	if err := eng.StartWintun(mtu); err != nil {
 		return fmt.Errorf("Wintun initialization failed: %w", err)
 	}
-	return ipc.ServeEnginePipe(ctx, ipc.NewServiceHandler(eng, exe))
+	log.Printf("engine ready; serving the pipe for signed-in users")
+	err = ipc.ServeEnginePipe(ctx, ipc.NewServiceHandler(eng, exe))
+	log.Printf("engine stopping: %v", err)
+	return err
 }
 
 func runService() int {
@@ -99,9 +105,10 @@ func runService() int {
 		return serveEngine(ctx, tun.DefaultMTU)
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "service: %v\n", err)
+		log.Printf("service: %v", err)
 		return 1
 	}
+	log.Printf("service stopped")
 	return 0
 }
 
@@ -131,7 +138,7 @@ func runRecover() int {
 	return 0
 }
 
-// redirectToLog sends stderr and stdout to %ProgramData%\InterMux\logs\engine.log,
+// redirectToLog sends stderr, stdout, the log package and crash output to %ProgramData%\InterMux\logs\engine.log,
 // keeping one previous file once it passes 5 MiB.
 func redirectToLog() func() {
 	base := os.Getenv("ProgramData")
@@ -152,6 +159,12 @@ func redirectToLog() func() {
 	}
 	os.Stderr = f
 	os.Stdout = f
+	// The log package captured the original stderr at start-up, which goes nowhere under the
+	// service manager, so point it at the file too.
+	log.SetOutput(f)
+	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+	// Panics and fatal runtime errors also land in the file instead of vanishing.
+	_ = debug.SetCrashOutput(f, debug.CrashOptions{})
 	return func() { _ = f.Close() }
 }
 
