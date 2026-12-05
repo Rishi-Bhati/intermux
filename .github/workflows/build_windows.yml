@@ -84,6 +84,8 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "uninstall exited with $($p.ExitCode)" }
           sc.exe query InterMuxEngine | Out-Null
           if ($LASTEXITCODE -eq 0) { throw "the InterMuxEngine service still exists" }
+          # sc.exe exits 1060 when the service is gone; that is the expected result here.
+          exit 0
 
       - name: Upload InterMux.exe
         uses: actions/upload-artifact@v4
