@@ -4,6 +4,7 @@ mod bridge;
 mod cli;
 mod model;
 mod ui;
+mod wincore;
 #[cfg(windows)]
 mod win;
 
