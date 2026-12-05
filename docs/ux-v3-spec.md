@@ -154,3 +154,51 @@ Errors use the existing `{"code","message"}` form. Codes added: `not_saved`, `ne
   restart of the helper/watcher, route_on_start.
 - Windows: builds, unit tests for all pure logic in `wincore/` and the Go engine, manual test by the owner.
 - `cargo test`, Python `pytest`, and Go tests all pass.
+
+## Decisions by UX-W (Windows backend)
+
+Engine pipe (`\\.\pipe\InterMux\engine`), additions only; every action is checked against the caller's SID:
+- `bind_register` and `adopt_pids` take `restore` (bool, **default true** when not sent, which is the
+  old behaviour: keep the route and block its traffic while the adapter is down) and `network`
+  (SSID or null). Records in `status` carry `restore`, `network` and `waiting`.
+- `set_route_options {id, restore?, network?}`, `remove_route {id}` (binding, adoption or pin; no
+  process is ended), `pin_exe {app, iface, network, restore}`, `unpin_exe {app}`,
+  `events {since}` → `{boot, last_id, events: [...]}` (only the caller's events; `boot` changes when
+  the engine restarts and IDs start again at 1). `status` also lists `pins` and `events_boot`/`events_last`.
+- `interfaces` carries `ssid` (null when not Wi-Fi, not connected, or the WLAN service is missing).
+- `reconnect` also runs the network watcher at once; the bridge's `restore_now` uses it.
+
+Network loss and return (engine, every 2 s and on `reconnect`):
+- A route tied to an SSID counts as "on its network" only when its adapter is up, bindable and on
+  that SSID. An adapter whose SSID is unknown (no WLAN service) is trusted.
+- When the route's adapter is unusable (down **or** gone) and another usable adapter is on the same
+  SSID, the route moves there; its saved DNS and limit are re-applied to the new adapter by the bridge.
+- `restore=false` routes are removed at the first poll that sees the loss (no grace period).
+- A route tied to an SSID is blocked as soon as its adapter is on another SSID (checked per flow),
+  even before the watcher marks it waiting.
+- Pins rank after bindings and adoptions for the same app and user. While any pin exists the capture
+  adapter stays up, so `route_on_start` ON keeps Wintun up. A pin whose network is gone is created
+  waiting (its app is blocked, never sent another way).
+- The engine keeps its records in `%ProgramData%\InterMux\routes-state.json` (protected DACL, atomic
+  write, like the journal). On start, pins always come back; a binding or adoption comes back with the
+  processes that still run with the same start time, and is dropped when none do.
+
+Bridge:
+- `routes.json` also keeps `next_notice_id`, the engine event cursor, and an adapter memo (kind and
+  SSID per adapter) so a missing lane keeps its kind, Wi-Fi name and place.
+- First run with no `routes.json`: the user's routes live in the engine are saved (names and DNS from
+  `history.json`). `history.json` stays the recent-apps list.
+- An app may be saved on several lanes; `route_on_start` pins the newest one.
+- Lane `waiting` is true when a live route on it is waiting, or the lane is down or missing and has
+  saved routes whose effective restore (route restore AND `auto_restore`) is on.
+- Binding `status`: `starting` while the bridge starts it, `waiting` when its live route waits,
+  `routed` when it has live processes, `failed` when the saved route has an error, else `not_running`.
+- Notice texts: "mist is gone. Firefox paused until it returns." / "mist is back. Firefox is routed
+  through it again." / "mist is back on Wi-Fi 2. Firefox is routed through it again." (moved) /
+  "mist is gone. Firefox now uses the default network." (restore off). The network word is the SSID,
+  else the adapter name.
+- `restore_route` while the app runs but the network is missing saves the route and returns
+  `network_missing`. `restore_now` returns `network_missing` when the lane's routes still wait.
+- `reset` moves the saved routes to Recently removed. `remove_namespace` removes every route on the
+  lane (the apps keep running).
+- `has_namespace` is now always true on Windows, so older windows enable DNS… and Limit… too.
