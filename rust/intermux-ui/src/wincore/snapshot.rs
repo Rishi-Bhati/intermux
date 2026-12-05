@@ -39,9 +39,9 @@ pub struct EngineState {
 }
 
 impl EngineState {
-    /// `needs_setup` when the service is missing, or the running engine is not the embedded version.
+    /// `needs_setup` when the service is missing, or the installed engine is not the embedded version.
     pub fn assess(installed: bool, running: bool, version: Option<String>, embedded: &str) -> Self {
-        let needs_setup = !installed || (running && version.as_deref().is_some_and(|v| v != embedded));
+        let needs_setup = !installed || version.as_deref().is_some_and(|v| v != embedded);
         Self {
             installed,
             running,
@@ -431,6 +431,8 @@ mod tests {
         assert!(EngineState::assess(true, true, Some("3.0.0-beta.0".into()), "3.0.0-beta.1").needs_setup);
         // installed but not answering yet: not a reason to ask for setup
         assert!(!EngineState::assess(true, false, None, "3.0.0-beta.1").needs_setup);
+        // installed, stopped, and older than this exe: the next setup replaces it
+        assert!(EngineState::assess(true, false, Some("3.0.0-beta.0".into()), "3.0.0-beta.1").needs_setup);
         assert_eq!(current.to_json()["version"], "3.0.0-beta.1");
     }
 
