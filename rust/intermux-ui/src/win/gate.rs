@@ -64,6 +64,11 @@ pub fn installed_version() -> Option<String> {
 
 /// The state of the engine on this PC, read with the rights of a normal user.
 pub fn engine_state() -> EngineState {
+    // Development shortcut: pretend the engine is installed and current.
+    if std::env::var_os("INTERMUX_SKIP_SETUP_CHECK").is_some() {
+        let version = (!payload::ENGINE_VERSION.is_empty()).then(|| payload::ENGINE_VERSION.to_string());
+        return EngineState { installed: true, running: true, version, needs_setup: false };
+    }
     let status = service::status(SERVICE_NAME).unwrap_or(service::Status::Missing);
     let installed = status != service::Status::Missing && paths::installed_engine().is_file();
     let running = status == service::Status::Running;

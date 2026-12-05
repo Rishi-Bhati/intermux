@@ -1,6 +1,6 @@
 //! Well-known folders and InterMux's own file locations.
 
-use super::{from_wide, wide};
+use super::from_wide;
 use std::path::PathBuf;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
@@ -95,6 +95,3 @@ pub fn start_menu_dirs() -> Vec<PathBuf> {
     vec![programs(program_data()), programs(roaming_app_data())]
 }
 
-pub fn wide_path(path: &std::path::Path) -> Vec<u16> {
-    wide(path.as_os_str())
-}

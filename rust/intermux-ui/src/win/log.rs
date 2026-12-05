@@ -32,8 +32,4 @@ impl Log {
         let (y, mo, d, h, mi, s) = crate::wincore::report::civil_from_unix(secs);
         let _ = writeln!(file, "{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}Z {text}");
     }
-
-    pub fn path(&self) -> &std::path::Path {
-        &self.path
-    }
 }

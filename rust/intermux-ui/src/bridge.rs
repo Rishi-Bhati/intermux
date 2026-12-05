@@ -56,6 +56,18 @@ struct Connection {
     pending: BTreeMap<u64, Request>,
 }
 
+/// The bridge is this same exe in `--bridge` mode, with no console window.
+#[cfg(windows)]
+fn bridge_command() -> Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("InterMux.exe"));
+    let mut command = Command::new(exe);
+    command.arg("--bridge").creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
+#[cfg(not(windows))]
 fn bridge_command() -> Command {
     if let Some(binary) = std::env::var_os("INTERMUX_GUI_BRIDGE") {
         let mut command = Command::new(binary);
@@ -86,7 +98,7 @@ impl Connection {
         let mut child = bridge_command()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(if cfg!(windows) { Stdio::null() } else { Stdio::inherit() })
             .spawn()?;
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");

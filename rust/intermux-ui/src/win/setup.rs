@@ -100,7 +100,13 @@ pub fn run_uninstall() -> u8 {
     let log = Log::new(paths::setup_log());
     log.line("uninstall");
     match uninstall(&log) {
-        Ok(()) => 0,
+        Ok(()) => {
+            shell::message(
+                "InterMux",
+                "InterMux was removed. Your own data in %LOCALAPPDATA%\\InterMux (history, browser profiles, reports) was left in place; delete that folder if you do not need it.",
+            );
+            0
+        }
         Err(message) => {
             log.line(&format!("error: {message}"));
             1

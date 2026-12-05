@@ -257,6 +257,48 @@ mod tests {
         assert!(runtime.state.dialog.is_none());
     }
 
+    fn windows_runtime(needs_setup: bool) -> Runtime<State> {
+        let mut state = State::default();
+        dashboard(&mut state);
+        state.demo = false;
+        let snapshot = state.snapshot.as_mut().unwrap();
+        snapshot.platform = "windows".into();
+        snapshot.vpn_available = false;
+        snapshot.engine.needs_setup = needs_setup;
+        let mut runtime = Runtime::new(
+            state,
+            super::super::view,
+            (1240.0, 775.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        runtime.frame(0.0);
+        runtime
+    }
+
+    #[test]
+    fn windows_shows_one_setup_button_until_the_engine_is_installed() {
+        let mut runtime = windows_runtime(true);
+        let (send, requests) = mpsc::channel();
+        runtime.state.attach(send);
+        click(&mut runtime, "setup-engine");
+        let crate::bridge::Input::Request(request) = requests.try_recv().unwrap() else {
+            panic!("expected a request");
+        };
+        assert_eq!(request.op, "setup_engine");
+    }
+
+    #[test]
+    fn windows_hides_the_vpn_page_and_the_passwordless_switch() {
+        let mut runtime = windows_runtime(false);
+        assert!(runtime.find("nav-vpn").is_none());
+        click(&mut runtime, "nav-settings");
+        assert!(runtime.find("change-passwordless").is_none());
+        assert!(runtime.find("save-report").is_some());
+    }
+
     #[test]
     fn queue_keeps_order_and_failed_items_after_an_already_running_choice() {
         let mut state = State::default();
