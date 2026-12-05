@@ -139,7 +139,7 @@ It speaks the same protocol as `intermux/gui_bridge.py`: version 1, NDJSON, the 
 ## 7. Rune window changes (`rust/intermux-ui`)
 
 - Put `#[cfg(unix)]` on the `getuid` check and the `INTERMUX_UI_READY_FD` code. Windows has no Tk fallback, because the window is the only UI.
-- On Windows, `bridge_command()` uses the extracted engine with `gui-bridge` and sets `INTERMUX_LAUNCHER`.
+- On Windows, `bridge_command()` runs `InterMux.exe --bridge` (the same exe) with no console window.
 - Embed the engine with `include_bytes!` from a path set at build time (`INTERMUX_ENGINE_EXE`). Write it only during `--setup`, into Program Files. Show the setup screen before any bridge exists.
 - Show a setup banner or button while `engine.needs_setup` is true. Hide the VPN page and the passwordless switch when the snapshot says they're unavailable.
 - Add a Windows app manifest (`asInvoker`, per-monitor DPI aware), an icon and version info. Use the GUI subsystem, so no console window appears.
