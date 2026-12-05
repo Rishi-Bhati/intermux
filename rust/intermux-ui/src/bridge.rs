@@ -226,7 +226,12 @@ fn read_replies(mut reader: impl BufRead, mut send: impl FnMut(Message) -> bool)
 }
 
 fn deliver(handle: &AppHandle<State>, request: Request, result: Result<Value, String>) {
-    handle.update_if(move |state, _| state.receive(request, result));
+    handle.update_if(move |state, tx| {
+        let changed = state.receive(request, result);
+        // An Undo offer or a queued add from this reply needs a wake-up to expire or go out.
+        crate::ui::schedule(state, tx);
+        changed
+    });
 }
 
 fn refresh(handle: &AppHandle<State>) {

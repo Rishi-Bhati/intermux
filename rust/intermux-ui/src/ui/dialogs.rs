@@ -1,6 +1,5 @@
-use super::dashboard::kind;
 use super::*;
-use crate::model::{Dialog, Selection};
+use crate::model::{ConfirmAction, Dialog};
 use rune::FileDialogOptions;
 
 fn dismiss(state: &mut State) {
@@ -12,15 +11,15 @@ fn dismiss(state: &mut State) {
     state.form_error = None;
 }
 
-fn cancel() -> El {
-    button("dialog-cancel", "Cancel", Button::Quiet, true, dismiss).autofocus()
+fn cancel(label: &str) -> El {
+    button("dialog-cancel", label, Button::Quiet, true, dismiss).autofocus()
 }
 
 fn title(label: &str, detail: impl Into<String>) -> El {
     col()
         .gap(6.0)
-        .child(copy(label, 24.0, 700.0, TEXT).role("heading"))
-        .child(copy(detail, 14.0, 450.0, MUTED).wrap())
+        .child(copy(label, 20.0, 700.0, TEXT).role("heading"))
+        .child(copy(detail, 13.5, 450.0, MUTED).wrap())
 }
 
 fn form_error(state: &State) -> El {
@@ -60,10 +59,12 @@ pub(super) fn overlay(state: &State) -> El {
     let Some(dialog) = state.dialog.as_ref() else {
         return el();
     };
-    let mut card = panel()
-        .w(490.0)
-        .padding(22.0)
-        .gap(16.0)
+    let mut card = col()
+        .w(470.0)
+        .padding(20.0)
+        .gap(14.0)
+        .radius(6.0)
+        .fill(ink(PANEL))
         .border(1.0, ink(BORDER))
         .role("dialog")
         .modal(false, dismiss);
@@ -72,100 +73,141 @@ pub(super) fn overlay(state: &State) -> El {
             title: prompt,
             detail,
             label,
-            op,
-            args,
+            danger,
+            action,
         } => {
-            let reset = *op == "reset";
-            let danger = matches!(*op, "reset" | "kill_app" | "remove_namespace");
-            let action = *op;
-            let args = args.clone();
-            let mut confirm = card.label(*prompt).child(title(prompt, detail.clone()));
+            let reset = matches!(action, ConfirmAction::Reset);
+            let action = action.clone();
+            let mut confirm = card.label(prompt.clone()).child(title(prompt, detail.clone()));
             if reset {
-                confirm = confirm.child(
-                    button(
-                        "reset-kill",
-                        if state.reset_kill_apps {
-                            "Also close routed apps: on"
-                        } else {
-                            "Also close routed apps: off"
-                        },
-                        Button::Quiet,
-                        true,
-                        |s| s.reset_kill_apps = !s.reset_kill_apps,
-                    )
-                    .role("checkbox")
-                    .checked(state.reset_kill_apps),
-                );
+                confirm = confirm.child(checkbox(
+                    "reset-kill",
+                    "Also close routed apps",
+                    state.reset_kill_apps,
+                    true,
+                    |s, _| s.reset_kill_apps = !s.reset_kill_apps,
+                ));
             }
-            confirm.child(row().gap(8.0).justify_end().child(cancel()).child(button(
+            confirm.child(row().gap(8.0).justify_end().child(cancel("Cancel")).child(button(
                 "dialog-apply",
                 label,
-                if danger {
-                    Button::Danger
-                } else {
-                    Button::Primary
-                },
+                if *danger { Button::Danger } else { Button::Primary },
                 true,
                 move |s| {
-                    let args = if reset {
-                        json!({"kill_apps": s.reset_kill_apps})
-                    } else {
-                        args.clone()
-                    };
                     s.dialog = None;
-                    s.request(action, args);
+                    match &action {
+                        ConfirmAction::Reset => {
+                            s.request("reset", json!({"kill_apps": s.reset_kill_apps}));
+                        }
+                        ConfirmAction::Ops(ops) => s.run_ops(ops.clone()),
+                    }
                 },
             )))
         }
         Dialog::Running { id, count } => {
             let id = *id;
-            let name = state
-                .queue
-                .iter()
-                .find(|job| job.id == id)
-                .map_or("This application", |job| job.app.name.as_str());
-            let plural = if *count == 1 { "process" } else { "processes" };
-            card = card.label("Application already running")
-                .child(title("Application already running", format!("{name} has {count} running {plural}. Choose how it should use the new connection.")));
-            for (key, label, policy) in [
+            let job = state.jobs.iter().find(|job| job.id == id);
+            let name = job.map_or("This app", |job| job.app.name.as_str());
+            let lane = job.map(|job| state.lane_title(&job.iface)).unwrap_or_default();
+            let profiles = job.is_some_and(|job| job.app.supports_profiles());
+            let plural = if *count == 1 { "copy is" } else { "copies are" };
+            card = card.label(format!("{name} is already running")).child(title(
+                &format!("{name} is already running"),
+                format!("{count} {plural} running outside {lane}. How should {name} use {lane}?"),
+            ));
+            let mut choices = vec![
                 ("running-close", "Close and reopen", "close"),
-                ("running-separate", "Open separate profile", "separate"),
-                ("running-shift", "Shift current session", "shift"),
-            ] {
-                card = card.child(button(key, label, Button::Quiet, true, move |s| {
+                ("running-adopt", "Move without restarting", "adopt"),
+            ];
+            if profiles {
+                choices.push(("running-separate", "Separate profile", "separate"));
+            }
+            let mut column = col().gap(6.0);
+            for (key, label, policy) in choices {
+                column = column.child(button(key, label, Button::Quiet, true, move |s| {
                     s.running_choice(id, Some(policy))
                 }));
             }
-            card.child(row().justify_end().child(cancel()))
+            card.child(column)
+                .child(checkbox(
+                    "running-remember",
+                    &format!("Remember for {name}"),
+                    state.remember,
+                    true,
+                    |s, _| s.remember = !s.remember,
+                ))
+                .child(
+                    copy(
+                        "Unchecked, InterMux asks each time. You can change this later in the row's ⋯ menu.",
+                        12.0,
+                        450.0,
+                        FAINT,
+                    )
+                    .wrap(),
+                )
+                .child(row().justify_end().child(cancel("Don't route it")))
         }
         Dialog::Dns(iface) | Dialog::Limit(iface) => {
             let dns = matches!(dialog, Dialog::Dns(_));
             let iface = iface.clone();
+            let lane = state.lane_title(&iface);
             let label = if dns { "DNS servers" } else { "Speed limit" };
             let card = card.label(label).child(title(
                 label,
-                format!("These settings apply to routed apps that share the {iface} namespace."),
+                format!("Applies to the apps routed through {lane}."),
             ));
             let card = if dns {
-                card.child(field(
-                    "dns-servers",
-                    "IPv4 nameservers",
-                    "Automatic",
-                    &state.field,
-                    |s| &mut s.field,
-                ))
+                let mut presets = row().gap(6.0).flex_wrap();
+                let mut names: Vec<(String, String)> = [
+                    ("auto", "Automatic"),
+                    ("cloudflare", "Cloudflare"),
+                    ("google", "Google"),
+                    ("quad9", "Quad9"),
+                ]
+                .into_iter()
+                .map(|(v, l)| (v.to_string(), l.to_string()))
+                .collect();
+                if let Some(last) = &state.memory.last_dns {
+                    names.push((last.clone(), last.clone()));
+                }
+                for (index, (value, label)) in names.into_iter().enumerate() {
+                    presets = presets.child(small_tx(
+                        format!("dns-preset-{index}"),
+                        &label,
+                        "Use these DNS servers",
+                        true,
+                        move |s, _| s.field.text = value.clone(),
+                    ));
+                }
+                let mut card = card
+                    .child(field(
+                        "dns-servers",
+                        "IPv4 name servers",
+                        "Automatic",
+                        &state.field,
+                        |s| &mut s.field,
+                    ))
+                    .child(presets);
+                if state.windows() {
+                    card = card.child(
+                        copy(
+                            "Apps that use the Windows DNS service resolve names through your default network; apps with their own DNS use this network.",
+                            12.0,
+                            420.0,
+                            FAINT,
+                        )
+                        .wrap(),
+                    );
+                }
+                card
             } else {
                 card.child(
                     row()
                         .gap(10.0)
                         .child(
-                            field(
-                                "speed-down",
-                                "Download limit",
-                                "Mbit/s",
-                                &state.field,
-                                |s| &mut s.field,
-                            )
+                            field("speed-down", "Download limit", "Mbit/s", &state.field, |s| {
+                                &mut s.field
+                            })
                             .grow(1.0),
                         )
                         .child(
@@ -177,39 +219,13 @@ pub(super) fn overlay(state: &State) -> El {
                 )
             };
             card.child(form_error(state))
-                .child(row().gap(8.0).justify_end().child(cancel()).child(button(
+                .child(row().gap(8.0).justify_end().child(cancel("Cancel")).child(button(
                     "dialog-apply",
-                    "Save changes",
+                    "Save",
                     Button::Primary,
                     true,
                     move |s| s.apply_interface(iface.clone(), dns),
                 )))
-        }
-        Dialog::Move(app) => {
-            let mut move_card = card.label("Move application").child(title(
-                "Move application",
-                format!("Choose a different interface for {}.", app.name),
-            ));
-            for iface in state
-                .interfaces()
-                .iter()
-                .filter(|i| i.bindable && i.name != app.iface)
-            {
-                let to = iface.name.clone();
-                let args = json!({"iface": app.iface, "app": app.app, "to": to});
-                move_card = move_card.child(button(
-                    format!("move-to-{to}"),
-                    &format!("{}  /  {to}", kind(iface)),
-                    Button::Quiet,
-                    true,
-                    move |s| {
-                        s.dialog = None;
-                        s.selection = Some(Selection::Interface(to.clone()));
-                        s.request("move_app", args.clone());
-                    },
-                ));
-            }
-            move_card.child(row().justify_end().child(cancel()))
         }
         Dialog::Import => card
             .label("Import VPN")
@@ -226,7 +242,7 @@ pub(super) fn overlay(state: &State) -> El {
             ))
             .child(row().child(import_browse()))
             .child(form_error(state))
-            .child(row().gap(8.0).justify_end().child(cancel()).child(button(
+            .child(row().gap(8.0).justify_end().child(cancel("Cancel")).child(button(
                 "dialog-apply",
                 "Import",
                 Button::Primary,
@@ -245,7 +261,7 @@ pub(super) fn overlay(state: &State) -> El {
     };
     el().key("modal-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(Color::BLACK.alpha(0.74))
+        .fill(Color::BLACK.alpha(0.6))
         .center()
         .child(card.key("modal"))
 }
