@@ -10,7 +10,6 @@ import (
 
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/counters"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/dns"
-	"github.com/Rishi-Bhati/intermux/windows/engine/internal/nics"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/shaping"
 )
 
@@ -48,7 +47,8 @@ func TestSocks5RejectsNoAuthAndRequiresRandomCreds(t *testing.T) {
 	}
 	cnt := counters.NewRegistry()
 	shp := shaping.NewManager()
-	dialer := nics.NewSystemDialer()
+	// A plain dialer: the system dialer pins sockets to adapter index 1, which a CI runner lacks.
+	dialer := loopbackDialer{}
 	srv, err := StartServer(context.Background(), "127.0.0.1:0", "Wi-Fi", 1, "b1", cred, dialer, cnt, shp, dns.NewManager(dialer))
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestSocks5ConnectAndUDPAssociate(t *testing.T) {
 	cred, _ := GenerateCredential()
 	cnt := counters.NewRegistry()
 	shp := shaping.NewManager()
-	dialer := nics.NewSystemDialer()
+	dialer := loopbackDialer{}
 	srv, err := StartServer(context.Background(), "127.0.0.1:0", "Wi-Fi", 1, "b1", cred, dialer, cnt, shp, dns.NewManager(dialer))
 	if err != nil {
 		t.Fatal(err)
@@ -172,4 +172,15 @@ func TestSocks5ConnectAndUDPAssociate(t *testing.T) {
 	if snap.Interfaces["Wi-Fi"].RXBytes == 0 || snap.Interfaces["Wi-Fi"].TXBytes == 0 {
 		t.Fatalf("expected non-zero SOCKS5 byte counters, got %+v", snap.Interfaces["Wi-Fi"])
 	}
+}
+
+// loopbackDialer dials without pinning to an adapter, so the test only needs loopback.
+type loopbackDialer struct{}
+
+func (loopbackDialer) DialTCP(ctx context.Context, _ uint32, network, addr string) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, network, addr)
+}
+
+func (loopbackDialer) ListenUDP(ctx context.Context, _ uint32, network string) (net.PacketConn, error) {
+	return (&net.ListenConfig{}).ListenPacket(ctx, network, "127.0.0.1:0")
 }

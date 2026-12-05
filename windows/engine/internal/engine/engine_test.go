@@ -380,6 +380,7 @@ func TestTeardownIdleResetAndRecreateNoDeadlock(t *testing.T) {
 		PIDLookup:   pr,
 		Dialer:      &recordingDialer{},
 		JournalPath: filepath.Join(t.TempDir(), "journal.json"),
+		VPNRouter:   &fakeVPNRouter{},
 		TUNOpener: func(cfg tun.Config) (tun.Device, error) {
 			return newFakeTUNDev(), nil
 		},
