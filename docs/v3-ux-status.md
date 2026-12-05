@@ -31,6 +31,8 @@ Living document. Update it at every milestone. Anything not known yet is marked 
 | UX spec and UX review | 4003ed7 | `docs/ux-v3-spec.md`, `docs/ux-review.md`. |
 | Earlier push | origin, 2026-12-05 | `feat/windows-v3` pushed before b94b2a8. |
 | First test exe | Windows partition | 3.0.0-beta.1, sha256 `373a9c25…`, at `/run/media/rishi/1452477D5247629A/Users/Open/tests/InterMux-3.0.0-beta.1/`. |
+| CI test fix | 827b444 | Two engine tests (SOCKS, idle teardown) no longer touch the host network, so they pass on the GitHub windows-latest runner. That runner failed on the earlier push. |
+| Merge of ux-win | a8d080b | Windows backend for the v3 UX contract: Wi-Fi SSID per adapter via the Windows WLAN API; per-route `restore`/`network`/`waiting`; new engine pipe actions `set_route_options`, `remove_route`, `pin_exe`/`unpin_exe`, `events`; network watcher every 2 s (wait and block / resume / move to another adapter on the same SSID / remove when restore is off); engine route state persisted in `%ProgramData%\InterMux\routes-state.json`; per-user saved routes store at `%LOCALAPPDATA%\InterMux\routes.json` (logic in `rust/intermux-ui/src/wincore/routes.rs`); all new snapshot fields and ops from the spec; the setup check now also requires `wintun.dll`. Checks passed after the merge: Go Windows build+vet, Linux build+tests, Rust `cargo test` (86 tests). Decisions are recorded in `docs/ux-v3-spec.md` under "Decisions by UX-W". |
 
 ## Tester findings (2026-12-06)
 
@@ -42,7 +44,7 @@ Living document. Update it at every milestone. Anything not known yet is marked 
 | No one-click "remove route" back to the Windows default | `remove_route` op and row button (UX workers). TBD until merged and tested |
 | Route lost when Wi-Fi dropped and came back | Auto-restore (UX workers). TBD until merged and tested |
 | Must use "Reset everything" if something was forgotten | Recently removed list and Undo (UX workers). TBD until merged and tested |
-| After a System Restore, setup was not asked again | Likely cause: the Wintun driver install created the restore point after setup. The setup check now also requires `wintun.dll` (UX-W worker). TBD until verified |
+| After a System Restore, setup was not asked again | setup check now requires wintun.dll (merged with ux-win). |
 | Wish: drag apps onto interfaces | Drag and drop (UX-U worker). TBD until merged and tested |
 | DNS and Speed limit buttons always disabled on Windows (found by the UX review) | `can_set_dns` / `can_set_limit` (UX workers). TBD until merged and tested |
 
@@ -56,7 +58,19 @@ Shared rules for all three: `~/.cache/intermux-v3-specs/ux-common.md`.
 |---|---|---|---|---|---|
 | UX-U | `ux-ui` | Claude Opus 5.5 | `rust/intermux-ui/src/ui/**`, `model.rs`, `bridge.rs`, `main.rs` | `~/.cache/intermux-v3-specs/U-ui.md` | Running at 2026-12-06. Result TBD |
 | UX-L | `ux-linux` | Claude Sonnet 5.5 | `intermux/**` (Python), `tests/**`, `packaging/linux/**` | `~/.cache/intermux-v3-specs/L-linux.md` | Running at 2026-12-06. Result TBD |
-| UX-W | `ux-win` | Claude Opus 5.5 | `rust/intermux-ui/src/win/**`, `src/wincore/**`, `windows/engine/**` | `~/.cache/intermux-v3-specs/W-win.md` | Running at 2026-12-06. Result TBD |
+| UX-W | `ux-win` | Claude Opus 5.5 | `rust/intermux-ui/src/win/**`, `src/wincore/**`, `windows/engine/**` | `~/.cache/intermux-v3-specs/W-win.md` | **Done and merged** into `feat/windows-v3` (merge a8d080b) |
+
+## Needs real Windows testing (owner)
+
+- Reading the Wi-Fi name through the WLAN API.
+- Wi-Fi off/on, roaming, and an adapter replaced, with traffic blocked and then resuming within 5 s.
+- Pins catching apps started from the Start menu.
+- Routes surviving a service restart and a reboot.
+- `routes.json` writes.
+- Moving a running app without restarting it.
+- Remove route + Undo.
+- Restore now.
+- The setup screen appearing after `wintun.dll` is deleted.
 
 ## Next steps (in order)
 
@@ -106,3 +120,4 @@ Shared rules for all three: `~/.cache/intermux-v3-specs/ux-common.md`.
 ## Log
 
 - 2026-12-06: tester feedback received; bug fixes b94b2a8; UX spec 4003ed7; workers UX-U, UX-L, UX-W started.
+- 2026-12-06: CI test fix 827b444 pushed; ux-win merged (all checks pass).
