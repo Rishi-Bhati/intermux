@@ -192,6 +192,58 @@ def policy_route_present(table: int, subnet: IPv4Network, iface: str, gateway: O
                            host_veth)
 
 
+def pause_policy(subnet: IPv4Network, table: int, priority: int, host_veth: Optional[str] = None) -> None:
+    """Block a namespace without taking its plumbing down: `table` keeps only the subnet route and the
+    unreachable fallback, so connections fail at once and nothing leaves by another network. The from-subnet
+    rule is added if missing. A later ensure_policy puts the default route back."""
+    if host_veth:
+        run_checked([ip_bin(), "route", "replace", str(subnet), "dev", host_veth, "scope", "link",
+                     "src", str(subnet.network_address + 1), "table", str(table)])
+    run_checked([ip_bin(), "route", "replace", "unreachable", "default",
+                 "metric", str(_BLACKHOLE_METRIC), "table", str(table)])
+    for stray in stray_routes(json_cmd([ip_bin(), "-j", "route", "show", "table", str(table)]), subnet, None,
+                              None, host_veth):
+        run(route_del_args(stray, table), tolerate=("No such process",))
+    if not any(rule_matches(rule, subnet, table, priority) for rule in list_rules()):
+        run_checked([ip_bin(), "rule", "add", "from", str(subnet), "lookup", str(table), "priority", str(priority)])
+
+
+def paused_table_ok(routes: Iterable[Any], subnet: IPv4Network, host_veth: Optional[str]) -> bool:
+    """True when `ip -j route show table T` holds exactly what pause_policy leaves."""
+    routes = [r for r in routes if isinstance(r, dict)]
+    wanted = [lambda r: _is_route(r, "default", None, None, _BLACKHOLE_METRIC, "unreachable")]
+    if host_veth:
+        wanted.append(lambda r: _is_route(r, str(subnet), host_veth, None, None))
+    return (all(any(w(r) for r in routes) for w in wanted)
+            and all(any(w(r) for w in wanted) for r in routes))
+
+
+def default_choice(routes: Iterable[Any]) -> Optional[Dict[str, Any]]:
+    """The main-table default route a new connection takes: the one with the lowest metric that goes out of
+    a real interface. Pure; `routes` is `ip -j route show default table main`."""
+    best: Optional[Dict[str, Any]] = None
+    best_metric = 0
+    for route in routes:
+        if not isinstance(route, dict) or route.get("dst") != "default" or route.get("type") not in (None, "unicast"):
+            continue
+        dev = route.get("dev")
+        if not isinstance(dev, str) or not dev or dev == "lo" or dev.startswith("veth0_"):
+            continue
+        metric = _as_int(route.get("metric")) or 0
+        if best is None or metric < best_metric:
+            best, best_metric = route, metric
+    return best
+
+
+def main_default() -> Optional[Dict[str, Any]]:
+    """`{"dev": ..., "gateway": ...|None}` of the system's default route, or None when there is none."""
+    route = default_choice(json_cmd([ip_bin(), "-j", "route", "show", "default", "table", "main"],
+                                    tolerate=("FIB table does not exist",)))
+    if route is None:
+        return None
+    return {"dev": route["dev"], "gateway": route.get("gateway") or None}
+
+
 def remove_policy(subnet: IPv4Network, table: int, priority: int) -> None:
     """Delete the from-subnet rule and flush its table. Missing rules or tables are not errors."""
     run([ip_bin(), "rule", "del", "from", str(subnet), "lookup", str(table), "priority", str(priority)],

@@ -500,17 +500,41 @@ def refresh_policy(slot: int, iface: str, gateway: Optional[str]) -> bool:
     return True
 
 
+def pause_policy(slot: int) -> None:
+    """Block the slot's traffic without releasing the app: drop the interface default so only the unreachable
+    fallback is left. The fwmark rule and the marking stay. apply_policy puts the default back."""
+    ip = _ip_bin()
+    table = str(slot_table(slot))
+    commands.run_checked([ip, "route", "replace", "unreachable", "default", "metric", str(_BLACKHOLE_METRIC),
+                          "table", table])
+    routes = commands.json_cmd([ip, "-j", "route", "show", "table", table])
+    for r in routes if isinstance(routes, list) else []:
+        if isinstance(r, dict) and r.get("dst") == "default" and r.get("type") != "unreachable":
+            argv = [ip, "route", "del", "default"]
+            if r.get("gateway"):
+                argv += ["via", str(r["gateway"])]
+            if r.get("dev"):
+                argv += ["dev", str(r["dev"])]
+            if isinstance(r.get("metric"), int):
+                argv += ["metric", str(r["metric"])]
+            commands.run_checked(argv + ["table", table], tolerate=_IP_MISSING)
+
+
 def refresh_adoptions(adoptions: Iterable[Any], interfaces: Any) -> List[int]:
     """Refresh every adoption whose interface is present and bindable. `interfaces` maps name -> object with
     `.bindable` and `.gateways`. Down interfaces stay on the unreachable fallback. Returns refreshed slots."""
     done: List[int] = []
     for a in adoptions:
-        interface = interfaces.get(a.iface)
+        if getattr(a, "paused", False) is True:
+            continue        # its network is away: the watcher's restore pass decides when it goes on
+        egress = getattr(a, "egress", None)
+        dev = egress if isinstance(egress, str) and egress else a.iface
+        interface = interfaces.get(dev)
         if interface is None or not getattr(interface, "bindable", False):
             continue
         gateways = getattr(interface, "gateways", None) or []
         try:
-            if refresh_policy(a.slot, a.iface, gateways[0] if gateways else None):
+            if refresh_policy(a.slot, dev, gateways[0] if gateways else None):
                 done.append(a.slot)
                 log.info("re-added the adoption route for %s", a.iface)
         except Exception as exc:  # noqa: BLE001 - one bad adoption must not stop the rest

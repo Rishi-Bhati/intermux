@@ -6,15 +6,17 @@ import copy
 import re
 from typing import Any, Callable, Dict, Tuple
 
-from intermux import config, dnsconf
+from intermux import config, dnsconf, state
 from intermux.errors import ValidationError
 from intermux.system import shaping
 
 PROTOCOL_VERSION = 1
 ACTIONS = ("status", "bind", "stop_app", "kill_app", "teardown_idle", "reset", "verify",
            "adopt", "release_adoption", "batch", "set_dns", "set_limit", "restart_app", "remove_namespace",
-           "reconnect", "move_app")
-RUNNING_POLICIES = ("ask", "close", "separate")
+           "reconnect", "move_app", "remove_route", "restore_route", "set_route_options", "restore_now")
+RUNNING_POLICIES = ("ask", "close", "separate", "adopt")
+MOVE_POLICIES = ("close", "adopt")
+MAX_ROUTE_LIST = 400
 IFACE_RE = r"^[A-Za-z0-9_.:@-]{1,15}$"
 
 _IFACE_PATTERN = re.compile(IFACE_RE)
@@ -99,6 +101,39 @@ def _v_policy(name: str, value: Any) -> str:
     return value
 
 
+def _v_move_policy(name: str, value: Any) -> str:
+    if not isinstance(value, str) or value not in MOVE_POLICIES:
+        raise ValidationError(f"{name} must be one of {', '.join(MOVE_POLICIES)}")
+    return value
+
+
+def _v_network(name: str, value: Any) -> Any:
+    """None, or the name (SSID) of the Wi-Fi network a route belongs to."""
+    if value is None:
+        return None
+    if not state.valid_network_name(value):
+        raise ValidationError(f"{name} must be null or a name of 1 to 128 printable characters")
+    return value
+
+
+def _v_opt_bool(name: str, value: Any) -> Any:
+    return None if value is None else _v_bool(name, value)
+
+
+def _v_route_list(name: str, value: Any) -> Any:
+    """None (leave the saved list alone) or the user's full list of saved routes as {iface, app, restore, network}."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) > MAX_ROUTE_LIST:
+        raise ValidationError(f"{name} must be a list of up to {MAX_ROUTE_LIST} routes")
+    clean = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValidationError(f"each entry of {name} must be an object")
+        clean.append(_validate_spec(_ROUTE_ITEM_SPEC, f"{name} entry", item))
+    return clean
+
+
 def _v_env(_name: str, value: Any) -> Dict[str, str]:
     return validate_env(value)
 
@@ -146,6 +181,9 @@ _PARAM_SPECS: Dict[str, Dict[str, Tuple[Callable[[str, Any], Any], Any]]] = {
         "env": (_v_env, {}),
         "dns": (_v_dns, dnsconf.KEEP),
         "limit": (_v_limit, None),
+        "restore": (_v_bool, True),
+        "network": (_v_network, None),
+        "auto_restore": (_v_opt_bool, None),
     },
     "stop_app": {
         "iface": (_v_iface, _REQUIRED),
@@ -165,6 +203,9 @@ _PARAM_SPECS: Dict[str, Dict[str, Tuple[Callable[[str, Any], Any], Any]]] = {
     "adopt": {
         "iface": (_v_iface, _REQUIRED),
         "app": (_v_app, _REQUIRED),
+        "restore": (_v_bool, True),
+        "network": (_v_network, None),
+        "auto_restore": (_v_opt_bool, None),
     },
     "release_adoption": {
         "id": (_v_adopt_id, _REQUIRED),
@@ -192,7 +233,33 @@ _PARAM_SPECS: Dict[str, Dict[str, Tuple[Callable[[str, Any], Any], Any]]] = {
         "app": (_v_app, _REQUIRED),
         "to": (_v_iface, _REQUIRED),
         "env": (_v_env, {}),
+        "running_policy": (_v_move_policy, "close"),
+        "restore": (_v_bool, True),
+        "network": (_v_network, None),
     },
+    "remove_route": {
+        "iface": (_v_iface, _REQUIRED),
+        "app": (_v_app, _REQUIRED),
+    },
+    "restore_route": {
+        "iface": (_v_iface, _REQUIRED),
+        "app": (_v_app, _REQUIRED),
+    },
+    "set_route_options": {
+        "auto_restore": (_v_opt_bool, None),
+        "route_on_start": (_v_opt_bool, None),
+        "routes": (_v_route_list, None),
+    },
+    "restore_now": {
+        "iface": (_v_iface, _REQUIRED),
+    },
+}
+
+_ROUTE_ITEM_SPEC = {
+    "iface": (_v_iface, _REQUIRED),
+    "app": (_v_app, _REQUIRED),
+    "restore": (_v_bool, True),
+    "network": (_v_network, None),
 }
 
 

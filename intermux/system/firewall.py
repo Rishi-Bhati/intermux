@@ -6,7 +6,7 @@ import re
 import shlex
 from ipaddress import IPv4Network
 from pathlib import Path
-from typing import List, NamedTuple, Optional, Tuple
+from typing import List, NamedTuple, Optional, Sequence, Tuple
 
 from intermux.config import VETH_HOST_RE
 from intermux.errors import MissingToolError, ValidationError
@@ -139,6 +139,31 @@ def remove_nat(subnet: IPv4Network, iface: str) -> None:
         return
     for rule in nat_rules(subnet, iface):
         run([ipt, *rule_args(rule, "-D")], tolerate=_MISSING_RULE)
+
+
+def masquerade_devices(lines: Sequence[str], subnet: IPv4Network) -> List[str]:
+    """Interfaces that nat POSTROUTING masquerades `subnet` out of, from `iptables -S` lines. Pure."""
+    found: List[str] = []
+    for line in lines:
+        parts = line.split()
+        if (parts[:2] == ["-A", "POSTROUTING"] and "MASQUERADE" in parts and "-s" in parts and "-o" in parts
+                and parts[parts.index("-s") + 1] == str(subnet) and parts[parts.index("-o") + 1] not in found):
+            found.append(parts[parts.index("-o") + 1])
+    return found
+
+
+def remove_masquerades_except(subnet: IPv4Network, keep: Optional[str]) -> None:
+    """Delete the masquerade rule of `subnet` for every interface but `keep`: after a namespace changes the
+    way it leaves, the rule of the old way must go. The FORWARD rules do not name an interface and stay."""
+    ipt = _iptables_or_none()
+    if ipt is None:
+        return
+    result = run([ipt, "-t", "nat", "-S", "POSTROUTING"])
+    if not result.ok:
+        return
+    for dev in masquerade_devices(result.stdout.splitlines(), subnet):
+        if dev != keep and _IFACE_RE.match(dev):
+            run([ipt, *rule_args(nat_rules(subnet, dev)[0], "-D")], tolerate=_MISSING_RULE)
 
 
 def list_intermux_rules() -> List[str]:

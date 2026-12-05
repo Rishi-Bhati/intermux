@@ -67,7 +67,8 @@ def _resolve_user(environ: Mapping[str, str]) -> Optional["session.UserInfo"]:
     return session.user_for_uid(uid)
 
 
-_USER_ACTIONS = ("bind", "stop_app", "kill_app", "adopt", "batch", "restart_app", "remove_namespace", "move_app")
+_USER_ACTIONS = ("bind", "stop_app", "kill_app", "adopt", "batch", "restart_app", "remove_namespace", "move_app",
+                 "remove_route", "restore_route", "set_route_options", "restore_now")
 
 
 def _require_user(user: Optional["session.UserInfo"]) -> "session.UserInfo":
@@ -95,9 +96,13 @@ def _run_batch(ops: Sequence[Dict[str, Any]], user: "session.UserInfo") -> list:
                     running_policy=op["running_policy"],
                     dns=op.get("dns", "keep"),
                     limit=op.get("limit"),
+                    restore_flag=op.get("restore", True),
+                    network=op.get("network"),
+                    auto_restore=op.get("auto_restore"),
                 )
             else:
-                data = engine.adopt(op["iface"], op["app"], user=user)
+                data = engine.adopt(op["iface"], op["app"], user=user, restore_flag=op.get("restore", True),
+                                    network=op.get("network"), auto_restore=op.get("auto_restore"))
             results.append({"ok": True, "data": data})
         except InterMuxError as exc:
             log.warning("batch %s %s failed: %s", kind, target, exc.message)
@@ -127,6 +132,9 @@ def _dispatch(action: str, params: Dict[str, Any], user: Optional["session.UserI
                 running_policy=params["running_policy"],
                 dns=params["dns"],
                 limit=params.get("limit"),
+                restore_flag=params["restore"],
+                network=params["network"],
+                auto_restore=params["auto_restore"],
             )
         if action == "stop_app":
             return engine.stop_app(params["iface"], params["app"], uid=user.uid)
@@ -141,7 +149,8 @@ def _dispatch(action: str, params: Dict[str, Any], user: Optional["session.UserI
         if action == "verify":
             return engine.verify(params["iface"])
         if action == "adopt":
-            return engine.adopt(params["iface"], params["app"], user=user)
+            return engine.adopt(params["iface"], params["app"], user=user, restore_flag=params["restore"],
+                                network=params["network"], auto_restore=params["auto_restore"])
         if action == "release_adoption":
             return engine.release_adoption(params["id"], user=user)
         if action == "set_dns":
@@ -158,7 +167,18 @@ def _dispatch(action: str, params: Dict[str, Any], user: Optional["session.UserI
             return engine.refresh_routes()
         if action == "move_app":
             return engine.move_app(params["iface"], params["app"], params["to"], user=user,
-                                   env=_sanitize_bind_env(params["env"], user))
+                                   env=_sanitize_bind_env(params["env"], user),
+                                   running_policy=params["running_policy"], restore_flag=params["restore"],
+                                   network=params["network"])
+        if action == "remove_route":
+            return engine.remove_route(params["iface"], params["app"], user=user)
+        if action == "restore_route":
+            return engine.restore_route(params["iface"], params["app"], user=user)
+        if action == "set_route_options":
+            return engine.set_route_options(user=user, auto_restore=params["auto_restore"],
+                                            route_on_start=params["route_on_start"], routes=params["routes"])
+        if action == "restore_now":
+            return engine.restore_now(params["iface"], user=user)
     raise ValidationError("unknown action")
 
 

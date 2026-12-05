@@ -17,12 +17,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from intermux import apps, config, dnsconf, state, subnets
+from intermux import apps, config, dnsconf, restore, state, subnets
 from intermux.apps import firefox
 from intermux.errors import (ConflictError, InterMuxError, NotFoundError, PermissionDeniedError,
                              ValidationError)
 from intermux.system import adopt as adopt_sys
-from intermux.system import commands, firewall, netinfo, netns, procs, routing, shaping, traffic
+from intermux.system import commands, firewall, netinfo, netns, procs, routing, shaping, traffic, wifi
 from intermux.system.session import UserInfo
 
 log = logging.getLogger("intermux.engine")
@@ -85,7 +85,7 @@ def configure_namespace_dns(ns: str, ns_veth: str, ns_addr: str, servers: List[s
     return warnings
 
 
-_RUNNING_POLICIES = ("ask", "close", "separate")
+_RUNNING_POLICIES = ("ask", "close", "separate", "adopt")
 
 
 # Popen objects of launched apps, keyed by pid. They are polled (reaped) on the next bind or status call
@@ -120,11 +120,16 @@ def build_launch_argv(namespace: str, user: UserInfo, env: Dict[str, str], app_p
 def bind(app_path: str, iface: str, *, user: UserInfo, env: Dict[str, str],
          running_policy: str = "ask", dns: Any = dnsconf.KEEP,
          keep_profile: Optional[str] = None,
-         limit: Optional[Dict[str, Optional[float]]] = None) -> Dict[str, Any]:
+         limit: Optional[Dict[str, Optional[float]]] = None,
+         restore_flag: bool = True, network: Optional[str] = None,
+         auto_restore: Optional[bool] = None) -> Dict[str, Any]:
     """Set up the namespace plumbing for iface and launch app_path inside it; records the binding in state.
 
     dns is dnsconf.KEEP (keep the namespace's servers; automatic for a new one), dnsconf.AUTO (automatic)
-    or a list of servers. keep_profile="separate" keeps a separate Firefox profile on restart."""
+    or a list of servers. keep_profile="separate" keeps a separate Firefox profile on restart.
+    running_policy "adopt" moves the running copy onto iface without restarting it (see adopt()).
+    restore_flag, network and auto_restore are what the watcher needs to put the route back: they come
+    from the user's saved route."""
     if running_policy not in _RUNNING_POLICIES:
         raise ValidationError(f"unknown running policy: {running_policy}", code="invalid_request")
     if dns not in (dnsconf.KEEP, dnsconf.AUTO):
@@ -144,6 +149,7 @@ def bind(app_path: str, iface: str, *, user: UserInfo, env: Dict[str, str],
 
     handler = apps.get_handler(app_path)
     st = state.load_state(config.STATE_FILE)
+    _refuse_released_lane(st, iface)
     binding = st.find_binding(iface, app_path)
     if binding is not None:
         _check_binding_owner(binding, user.uid,
@@ -161,6 +167,16 @@ def bind(app_path: str, iface: str, *, user: UserInfo, env: Dict[str, str],
     if pids:
         if running_policy == "ask":
             raise ConflictError("application is already running", code="already_running", data={"pids": pids})
+        if running_policy == "adopt":
+            try:
+                return adopt(iface, app_path, user=user, restore_flag=restore_flag, network=network,
+                             auto_restore=auto_restore)
+            except NotFoundError as exc:
+                if exc.code != "not_running":
+                    raise
+                raise ConflictError(f"{os.path.basename(app_path)} was started inside its own network, so it "
+                                    "cannot move without restarting; close and reopen it",
+                                    code="needs_restart", data={"pids": pids}) from exc
         if running_policy == "close":
             survivors = procs.terminate(procs.descendants(pids, uid=user.uid), grace=GRACE)
             if survivors:
@@ -193,7 +209,8 @@ def bind(app_path: str, iface: str, *, user: UserInfo, env: Dict[str, str],
     ns = netns.namespace_name(iface)
     try:
         return _bind_plumbed(st, app_path, iface, interface, handler, subnet, ns, profile_mode,
-                             user=user, env=env)
+                             user=user, env=env, restore_flag=restore_flag, network=network,
+                             auto_restore=auto_restore)
     except BaseException:
         _rollback_bind(st, iface, subnet, ns)
         raise
@@ -215,7 +232,8 @@ def _rollback_bind(st: state.State, iface: str, subnet: ipaddress.IPv4Network, n
 
 def _bind_plumbed(st: state.State, app_path: str, iface: str, interface: netinfo.Interface, handler: Any,
                   subnet: ipaddress.IPv4Network, ns: str, profile_mode: str, *, user: UserInfo,
-                  env: Dict[str, str]) -> Dict[str, Any]:
+                  env: Dict[str, str], restore_flag: bool = True, network: Optional[str] = None,
+                  auto_restore: Optional[bool] = None) -> Dict[str, Any]:
     host_v, ns_v = netns.veth_names(iface)
     gateway = interface.gateways[0] if interface.gateways else None
     host_addr = subnets.host_ip(subnet)
@@ -228,6 +246,9 @@ def _bind_plumbed(st: state.State, app_path: str, iface: str, interface: netinfo
     if st.ip_forward_prev is None:
         st.ip_forward_prev = previous
     firewall.ensure_nat(subnet, iface)
+    # A new route on this interface leaves through the interface itself, whatever an older route did.
+    if st.egress.pop(iface, None) is not None:
+        firewall.remove_masquerades_except(subnet, iface)
     warnings: List[str] = []
     if not firewall.trust_veth(host_v):
         warnings.append("firewalld did not accept the InterMux link into its trusted zone; "
@@ -275,10 +296,11 @@ def _bind_plumbed(st: state.State, app_path: str, iface: str, interface: netinfo
         iface=iface, app=app_path, app_name=app_name, namespace=ns, subnet=str(subnet),
         table=table, priority=priority, profile_mode=profile_mode, log_path=log_path,
         created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"), pid=proc.pid,
-        uid=user.uid,
+        uid=user.uid, restore=restore_flag, network=network,
     )
     st.bindings = [b for b in st.bindings if not (b.iface == iface and b.app == app_path)]
     st.bindings.append(binding)
+    _remember_route(st, user.uid, iface, app_path, restore_flag, network, auto_restore)
     state.save_state(st, config.STATE_FILE)
     return {"binding": asdict(binding), "pid": proc.pid, "log_path": log_path, "warnings": warnings}
 
@@ -488,14 +510,16 @@ def restart_app(iface: str, app: str, *, user: UserInfo, env: Dict[str, str]) ->
     # "ask", never "close": a copy the user runs outside InterMux must not be closed by a restart. If one
     # is running, the caller gets already_running and can decide.
     policy = "separate" if keep else "ask"
-    return _bind_again(app, iface, user=user, env=env, policy=policy, keep=keep)
+    return _bind_again(app, iface, user=user, env=env, policy=policy, keep=keep,
+                       restore_flag=binding.restore, network=binding.network)
 
 
 def _bind_again(app: str, iface: str, *, user: UserInfo, env: Dict[str, str], policy: str,
-                keep: Optional[str]) -> Dict[str, Any]:
+                keep: Optional[str], restore_flag: bool = True, network: Optional[str] = None) -> Dict[str, Any]:
     """bind() for restart and move, with a clear message when another copy runs outside InterMux."""
     try:
-        return bind(app, iface, user=user, env=env, running_policy=policy, keep_profile=keep)
+        return bind(app, iface, user=user, env=env, running_policy=policy, keep_profile=keep,
+                    restore_flag=restore_flag, network=network)
     except ConflictError as exc:
         if exc.code != "already_running":
             raise
@@ -504,13 +528,46 @@ def _bind_again(app: str, iface: str, *, user: UserInfo, env: Dict[str, str], po
                             data=exc.data) from exc
 
 
-def move_app(iface: str, app: str, to: str, *, user: UserInfo, env: Dict[str, str]) -> Dict[str, Any]:
-    """Move a bound app to another interface: stop it in iface's namespace and start it in to's.
+def _move_adoption(iface: str, app: str, to: str, *, user: UserInfo, restore_flag: bool,
+                   network: Optional[str]) -> Dict[str, Any]:
+    """Move a running app without restarting it: an adoption just points at another interface."""
+    target = _find_interface(to)
+    if not target.bindable:
+        raise ConflictError(f"interface {to} cannot be bound (needs an up IPv4 address and a way out)",
+                            code="not_bindable")
+    st = state.load_state(config.STATE_FILE)
+    mine = [a for a in st.adoptions if a.iface == iface and a.app == app and a.uid == user.uid]
+    if not mine:
+        if st.find_binding(iface, app) is not None:
+            raise ConflictError(f"{os.path.basename(app)} was started inside its own network, so it cannot move "
+                                "without restarting; close and reopen it", code="needs_restart")
+        # Running outside InterMux: route it onto the new interface.
+        return dict(adopt(to, app, user=user, restore_flag=restore_flag, network=network), moved_from=iface)
+    if any(a.iface == to and a.app == app and a.uid == user.uid for a in st.adoptions):
+        raise ConflictError("the app already uses that interface", code="already_adopted")
+    gateway = target.gateways[0] if target.gateways else None
+    for a in mine:
+        adopt_sys.apply_policy(a.slot, to, gateway)
+        adopt_sys.apply_nft(a.slot, a.group, to)
+        a.iface, a.egress, a.paused, a.network, a.restore = to, None, False, network, restore_flag
+    _drop_saved(st, user.uid, iface, app)
+    st.upsert_saved_route(user.uid, to, app, restore_flag, network)
+    state.save_state(st, config.STATE_FILE)
+    return {"moved_from": iface, "adoption": asdict(mine[0]), "moved_pids": list(mine[0].pids)}
 
-    The app restarts (a namespace's routing belongs to its interface). The old binding is dropped, and the
-    old namespace is torn down when nothing else uses it."""
+
+def move_app(iface: str, app: str, to: str, *, user: UserInfo, env: Dict[str, str],
+             running_policy: str = "close", restore_flag: bool = True,
+             network: Optional[str] = None) -> Dict[str, Any]:
+    """Move an app to another interface. "close" (the default): stop it in iface's namespace and start it
+    in to's. "adopt": move it without restarting (only possible for an app that was routed while running).
+
+    With "close" the app restarts (a namespace's routing belongs to its interface). The old binding is
+    dropped, and the old namespace is torn down when nothing else uses it."""
     if to == iface:
         raise ValidationError("the app already uses that interface")
+    if running_policy == "adopt":
+        return _move_adoption(iface, app, to, user=user, restore_flag=restore_flag, network=network)
     st = state.load_state(config.STATE_FILE)
     binding = st.find_binding(iface, app)
     if binding is None:
@@ -529,8 +586,10 @@ def move_app(iface: str, app: str, to: str, *, user: UserInfo, env: Dict[str, st
         raise ConflictError("the application did not exit, so it was not moved", code="still_running",
                             data={"pids": stopped["still_running"]})
     keep = "separate" if binding.profile_mode == "separate" else None
-    result = _bind_again(app, to, user=user, env=env, policy="separate" if keep else "ask", keep=keep)
+    result = _bind_again(app, to, user=user, env=env, policy="separate" if keep else "ask", keep=keep,
+                         restore_flag=binding.restore if restore_flag else False, network=network)
     st = state.load_state(config.STATE_FILE)
+    _drop_saved(st, user.uid, iface, app)
     st.bindings = [b for b in st.bindings if not (b.iface == iface and b.app == app)]
     cidr = st.subnets.get(iface)
     if cidr is not None and not st.bindings_for_iface(iface) and not procs.pids_in_netns(binding.namespace):
@@ -603,9 +662,10 @@ def refresh_routes(full: bool = True) -> Dict[str, Any]:
     """Re-add the policy route of every bound interface whose route the kernel dropped (link flap, roam,
     tether re-plug) or whose gateway changed. Interfaces that are down are left on their unreachable fallback.
 
-    With `full`, also re-add the NAT and forwarding rules, IPv4 forwarding and the firewalld trusted-zone
-    entry, which a firewall reload or restart removes. Each check is idempotent; the watcher runs the full
-    pass less often because it costs more."""
+    A namespace whose way out was changed (st.egress: another interface, the default network, or blocked) is
+    kept on that way. With `full`, also re-add the NAT and forwarding rules, IPv4 forwarding and the firewalld
+    trusted-zone entry, which a firewall reload or restart removes. Each check is idempotent; the watcher runs
+    the full pass less often because it costs more."""
     st = state.load_state(config.STATE_FILE)
     try:
         current = {i.name: i for i in netinfo.list_interfaces()}
@@ -614,25 +674,41 @@ def refresh_routes(full: bool = True) -> Dict[str, Any]:
         return {"refreshed": []}
     refreshed: List[str] = []
     for iface, cidr in sorted(st.subnets.items()):
-        interface = current.get(iface)
-        if interface is None or not interface.bindable:
-            continue
         net = ipaddress.IPv4Network(cidr)
         index = subnets.index_of(net)
-        gateway = interface.gateways[0] if interface.gateways else None
         host_v = netns.veth_names(iface)[0]
+        table = config.TABLE_BASE + index
+        target = st.egress.get(iface)
+        if target == "":
+            # Blocked on purpose (the network is away): keep only the fallback, whatever came up since.
+            if not routing.paused_table_ok(
+                    commands.json_cmd([commands.ip_bin(), "-j", "route", "show", "table", str(table)]), net, host_v):
+                if _safe(routing.pause_policy, net, table, config.PRIORITY_BASE + index, host_v):
+                    refreshed.append(iface)
+            continue
+        if target == state.DEFAULT_EGRESS:
+            way = routing.main_default()
+            dev, gateway = (way["dev"], way["gateway"]) if way else (None, None)
+            interface = current.get(dev) if dev else None
+        else:
+            dev = target or iface
+            interface = current.get(dev)
+            gateway = (interface.gateways[0] if interface is not None and interface.gateways else None)
+        if interface is None or dev is None or (target != state.DEFAULT_EGRESS and not interface.bindable):
+            continue
+        if target == state.DEFAULT_EGRESS and interface.gateways:
+            gateway = interface.gateways[0]
         if full and os.path.exists(f"/sys/class/net/{host_v}"):
             _safe(firewall.enable_forwarding)
-            _safe(firewall.ensure_nat, net, iface)
+            _safe(firewall.ensure_nat, net, dev)
             try:
                 if not firewall.trust_veth(host_v):
                     log.warning("firewalld did not accept %s into its trusted zone", host_v)
             except (InterMuxError, OSError) as exc:
                 log.warning("cannot check firewalld for %s: %s", host_v, exc)
-        if routing.policy_route_present(config.TABLE_BASE + index, net, iface, gateway, host_v):
+        if routing.policy_route_present(table, net, dev, gateway, host_v):
             continue
-        if _safe(routing.ensure_policy, net, iface, config.TABLE_BASE + index, config.PRIORITY_BASE + index,
-                 gateway, host_v):
+        if _safe(routing.ensure_policy, net, dev, table, config.PRIORITY_BASE + index, gateway, host_v):
             refreshed.append(iface)
             log.info("re-added the policy route for %s via %s", iface, gateway)
     return {"refreshed": refreshed}
@@ -726,6 +802,11 @@ def reset(kill_apps: bool = False, uid: Optional[int] = None) -> Dict[str, Any]:
         ip_forward_prev=st.ip_forward_prev if kept_bindings else None,
         dns={k: v for k, v in st.dns.items() if k in kept_ifaces},
         limits={k: v for k, v in st.limits.items() if k in kept_ifaces},
+        egress={k: v for k, v in st.egress.items() if k in kept_ifaces},
+        user_settings=st.user_settings,
+        saved_routes=[r for r in st.saved_routes if uid is not None and r.uid != uid],
+        events=st.events,
+        last_event_id=st.last_event_id,
     )
     state.save_state(kept_state, config.STATE_FILE)
     return {"namespaces": [ns for ns in namespaces if ns not in busy], "veths": veths,
@@ -764,7 +845,8 @@ def filter_host_netns(table: Sequence[procs.Proc], pids: Sequence[int], host_net
     return kept
 
 
-def adopt(iface: str, app: str, *, user: UserInfo) -> Dict[str, Any]:
+def adopt(iface: str, app: str, *, user: UserInfo, restore_flag: bool = True, network: Optional[str] = None,
+          auto_restore: Optional[bool] = None) -> Dict[str, Any]:
     """Move the running app's processes into a cgroup whose traffic is routed out of iface."""
     interface = _find_interface(iface)
     if not interface.bindable:
@@ -844,8 +926,10 @@ def adopt(iface: str, app: str, *, user: UserInfo) -> Dict[str, Any]:
         priority=adopt_sys.slot_priority(slot), pids=list(moved), uid=user.uid,
         created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         origins={str(pid): origins[str(pid)] for pid in moved if str(pid) in origins},
+        restore=restore_flag, network=network,
     )
     st.adoptions.append(record)
+    _remember_route(st, user.uid, iface, app, restore_flag, network, auto_restore)
     try:
         state.save_state(st, config.STATE_FILE)
     except Exception as exc:
@@ -1012,6 +1096,7 @@ def _teardown_plumbing(iface: str, cidr: str, namespace: str) -> None:
     host_v, _ = netns.veth_names(iface)
     errors: List[BaseException] = []
     for step, args in ((firewall.remove_nat, (net, iface)),
+                       (firewall.remove_masquerades_except, (net, None)),
                        (routing.remove_policy, (net, config.TABLE_BASE + index, config.PRIORITY_BASE + index)),
                        (firewall.untrust_veth, (host_v,)),
                        (netns.delete_veth, (host_v,)),
@@ -1165,3 +1250,348 @@ def _open_dir_at(parent_fd: int, name: str, uid: int, gid: int, mode: int) -> in
     if created:
         os.fchown(fd, uid, gid)
     return fd
+
+
+# ---------------------------------------------------------------------------
+# Saved routes: take an app off its route, put it back, follow its network
+# ---------------------------------------------------------------------------
+
+REMOVED_WAIT = 2.0
+
+
+def _remember_route(st: state.State, uid: int, iface: str, app: str, restore_flag: bool,
+                    network: Optional[str], auto_restore: Optional[bool]) -> None:
+    """Keep what the watcher needs about the route a user just made: its restore flag and network, and
+    the user's auto_restore setting. Everything here came from the user: it was validated by the helper."""
+    st.upsert_saved_route(uid, iface, app, restore_flag, network)
+    if auto_restore is not None:
+        st.user_settings.setdefault(str(uid), {})["auto_restore"] = auto_restore
+
+
+def _refuse_released_lane(st: state.State, iface: str) -> None:
+    """A lane whose namespace still holds an app that was taken off its route cannot take a new route: the
+    namespace is that app's way to the default network. The caller closes the app or undoes the removal."""
+    for b in st.bindings_for_iface(iface):
+        if b.released and _binding_live(st, b):
+            raise ConflictError(f"{b.app_name} was taken off {iface} but is still running there; close it "
+                                "or undo the removal first", code="released_running", data={"app": b.app})
+
+
+def _lane_route(st: state.State, iface: str,
+                current: Optional[Dict[str, netinfo.Interface]] = None) -> Optional[Tuple[str, Optional[str]]]:
+    """(device, gateway) that the namespace of iface should leave through now; None to block it."""
+    target = st.egress.get(iface)
+    if target == "":
+        return None
+    if target == state.DEFAULT_EGRESS:
+        way = routing.main_default()
+        if way is None:
+            return None
+        found = (current or {}).get(way["dev"])
+        gateway = way["gateway"] or (found.gateways[0] if found is not None and found.gateways else None)
+        return way["dev"], gateway
+    dev = target or iface
+    if current is None:
+        current = {i.name: i for i in netinfo.list_interfaces()}
+    found = current.get(dev)
+    if found is None or not found.bindable:
+        return None
+    return dev, (found.gateways[0] if found.gateways else None)
+
+
+def _apply_lane(st: state.State, iface: str, current: Optional[Dict[str, netinfo.Interface]] = None) -> None:
+    """Make the namespace of iface leave the way st.egress says, new connections at once: the new default
+    route replaces the old one in place, so the table is never empty. A way with no usable route blocks."""
+    cidr = st.subnets.get(iface)
+    if cidr is None:
+        return
+    net = ipaddress.IPv4Network(cidr)
+    index = subnets.index_of(net)
+    table = config.TABLE_BASE + index
+    priority = config.PRIORITY_BASE + index
+    host_v = netns.veth_names(iface)[0]
+    way = _lane_route(st, iface, current)
+    if way is None:
+        routing.pause_policy(net, table, priority, host_v)
+        return
+    dev, gateway = way
+    firewall.ensure_nat(net, dev)
+    routing.ensure_policy(net, dev, table, priority, gateway, host_v)
+    firewall.remove_masquerades_except(net, dev)
+    # Name servers of the old network may not answer here: put the new way's own router first.
+    if iface not in st.dns:
+        _safe(_write_lane_dns, iface, net, [g for g in [gateway] if g] + list(PUBLIC_DNS))
+
+
+def _write_lane_dns(iface: str, net: ipaddress.IPv4Network, servers: List[str]) -> None:
+    ns = netns.namespace_name(iface)
+    netns.write_resolv_conf(ns, list(dict.fromkeys(servers)))
+    netns.ensure_dns_redirect(ns, list(dict.fromkeys(servers)), netns.veth_names(iface)[1],
+                              str(subnets.ns_ip(net)), firewall.iptables_cmd())
+
+
+def _drop_saved(st: state.State, uid: int, iface: str, app: str) -> None:
+    st.saved_routes = [r for r in st.saved_routes if not (r.uid == uid and r.iface == iface and r.app == app)]
+
+
+def _release_binding(st: state.State, binding: state.Binding) -> str:
+    """Take one namespace binding off its route without closing the app. Returns "released" when the app
+    keeps running through the default network, "dropped" when nothing was running."""
+    if not _binding_live(st, binding):
+        st.bindings = [b for b in st.bindings if b is not binding]
+        cidr = st.subnets.get(binding.iface)
+        if cidr is not None and not st.bindings_for_iface(binding.iface) \
+                and not procs.pids_in_netns(binding.namespace):
+            _safe(_teardown_iface, binding.iface, cidr)
+            st.forget_iface(binding.iface)
+        return "dropped"
+    sharing = [b for b in st.bindings_for_iface(binding.iface)
+               if b is not binding and not b.released and _binding_live(st, b)]
+    if sharing:
+        raise ConflictError(f"{binding.app_name} shares this network with {', '.join(b.app_name for b in sharing)}; "
+                            "an app inside InterMux's network cannot leave it alone. Remove those routes too, "
+                            "or close them first", code="shared_route",
+                            data={"apps": [b.app for b in sharing]})
+    binding.released = True
+    st.egress[binding.iface] = state.DEFAULT_EGRESS
+    _apply_lane(st, binding.iface)
+    return "released"
+
+
+def remove_route(iface: str, app: str, *, user: UserInfo) -> Dict[str, Any]:
+    """Take app off its route on iface without closing it: its new connections use the default network at once.
+
+    An app routed while running (an adoption) is returned to its own cgroup. An app started inside the
+    interface's namespace stays there, and the namespace is pointed at the system's default route. The
+    saved route in root's record goes too, so route_on_start does not catch the app again."""
+    st = state.load_state(config.STATE_FILE)
+    outcome: List[str] = []
+    for a in [a for a in st.adoptions if a.iface == iface and a.app == app]:
+        if a.uid != user.uid:
+            continue
+        owned = {p.pid for p in procs.list_procs() if p.uid == user.uid}
+        _release_plumbing(a, [p for p in adopt_sys.read_group_pids(a.group) if p in owned])
+        if adopt_sys.read_group_pids(a.group):
+            outcome.append("still_running")
+        else:
+            st.adoptions = [x for x in st.adoptions if x.id != a.id]
+            outcome.append("released")
+    binding = st.find_binding(iface, app)
+    if binding is not None:
+        _check_binding_owner(binding, user.uid)
+        if not binding.released:
+            outcome.append(_release_binding(st, binding))
+    _drop_saved(st, user.uid, iface, app)
+    state.save_state(st, config.STATE_FILE)
+    return {"iface": iface, "app": app, "outcome": outcome}
+
+
+def restore_route(iface: str, app: str, *, user: UserInfo, restore_flag: bool = True,
+                  network: Optional[str] = None) -> Dict[str, Any]:
+    """Put a removed route back. An app that was taken off its namespace route goes back onto it without a
+    restart; an app that runs outside InterMux is moved onto iface (adopt). NotFoundError(not_running) when
+    the app is not running: its saved route simply waits."""
+    st = state.load_state(config.STATE_FILE)
+    binding = st.find_binding(iface, app)
+    if binding is not None and binding.released:
+        _check_binding_owner(binding, user.uid)
+        if not _binding_live(st, binding):
+            raise NotFoundError(f"{binding.app_name} is not running", code="not_running")
+        if not _find_interface(iface).bindable:
+            raise ConflictError(f"interface {iface} cannot be bound (needs an up IPv4 address and a default route)",
+                                code="not_bindable")
+        binding.released = False
+        st.egress.pop(iface, None)
+        _apply_lane(st, iface)
+        _remember_route(st, user.uid, iface, app, binding.restore, binding.network, None)
+        state.save_state(st, config.STATE_FILE)
+        return {"restored": "namespace"}
+    return dict(adopt(iface, app, user=user, restore_flag=restore_flag, network=network), restored="adopted")
+
+
+def set_route_options(*, user: UserInfo, auto_restore: Optional[bool] = None, route_on_start: Optional[bool] = None,
+                      routes: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """Store the user's route settings, and, when `routes` is given, replace the user's list of saved routes
+    (what route_on_start matches) and update the flags of the routes that are live."""
+    st = state.load_state(config.STATE_FILE)
+    mine = st.user_settings.setdefault(str(user.uid), {})
+    for key, value in (("auto_restore", auto_restore), ("route_on_start", route_on_start)):
+        if value is not None:
+            mine[key] = value
+    if routes is not None:
+        st.saved_routes = [r for r in st.saved_routes if r.uid != user.uid]
+        for item in routes:
+            st.upsert_saved_route(user.uid, item["iface"], item["app"], item["restore"], item["network"])
+            for b in st.bindings:
+                if b.iface == item["iface"] and b.app == item["app"] and b.uid == user.uid:
+                    b.restore, b.network = item["restore"], item["network"]
+            for a in st.adoptions:
+                if a.iface == item["iface"] and a.app == item["app"] and a.uid == user.uid:
+                    a.restore, a.network = item["restore"], item["network"]
+    state.save_state(st, config.STATE_FILE)
+    return {"settings": {key: st.setting(user.uid, key) for key in state.USER_SETTING_KEYS},
+            "routes": sum(1 for r in st.saved_routes if r.uid == user.uid)}
+
+
+def _links_now() -> Tuple[Dict[str, restore.Link], Dict[str, netinfo.Interface]]:
+    interfaces = netinfo.list_interfaces()
+    return (restore.links_from(interfaces, wifi.ssids()),
+            {i.name: i for i in interfaces})
+
+
+def _adoption_apply(a: state.Adoption, dev: str, current: Dict[str, netinfo.Interface]) -> None:
+    interface = current.get(dev)
+    gateway = interface.gateways[0] if interface is not None and interface.gateways else None
+    adopt_sys.apply_policy(a.slot, dev, gateway)
+    adopt_sys.apply_nft(a.slot, a.group, dev)
+
+
+def restore_pass(*, gone: Optional[Dict[Any, float]] = None, now: Optional[float] = None,
+                 only_iface: Optional[str] = None, uid: Optional[int] = None, immediate: bool = False,
+                 links: Optional[Dict[str, restore.Link]] = None,
+                 current: Optional[Dict[str, netinfo.Interface]] = None) -> Dict[str, Any]:
+    """Look at every live route and do what its network now needs (see restore.plan_lane):
+
+    - back on its interface, or on another interface of the same network: put it there, note "restored";
+    - network away, restoring wanted: keep it blocked, note "paused";
+    - network away, restoring not wanted: take it off its route (it uses the default network), note "removed".
+
+    `gone` carries first-seen times between passes. With `immediate` nothing waits for the grace time, and
+    only putting routes back is done (that is "Restore now"). Callers hold the state lock."""
+    st = state.load_state(config.STATE_FILE)
+    if not st.bindings and not st.adoptions:
+        return {}
+    now = time.monotonic() if now is None else now
+    gone = {} if gone is None else gone
+    if links is None or current is None:
+        try:
+            links, current = _links_now()
+        except (InterMuxError, OSError) as exc:
+            log.warning("cannot list interfaces: %s", exc)
+            return {}
+    lanes: Dict[str, List[state.Binding]] = {}
+    for b in st.bindings:
+        if not b.released and only_iface in (None, b.iface) and (uid is None or b.uid == uid):
+            lanes.setdefault(b.iface, []).append(b)
+    report: Dict[str, List[str]] = {"restored": [], "paused": [], "removed": []}
+    changed = False
+
+    def note(kind: str, owner: Optional[int], lane: str, app: str, name: str, network: Optional[str]) -> None:
+        if owner is not None:
+            st.add_event(owner, kind, lane, app, name, network)
+        report[kind].append(name)
+
+    for iface, bs in sorted(lanes.items()):
+        network = next((b.network for b in bs if b.network), None)
+        wanted = any(b.restore and st.setting(b.uid if b.uid is not None else -1, "auto_restore") for b in bs)
+        plan = restore.plan_lane(iface=iface, network=network, links=links, restore=wanted, auto_restore=True)
+        first = restore.track(gone, ("ns", iface), plan, now)
+        if immediate:
+            if plan.kind not in (restore.ACTIVE, restore.RETARGET):
+                continue
+        elif not restore.settled(plan, first, now):
+            continue
+        cur = st.egress.get(iface)
+        if plan.kind == restore.ACTIVE and cur is not None and cur != state.DEFAULT_EGRESS:
+            st.egress.pop(iface)
+            _apply_lane(st, iface, current)
+            for b in bs:
+                note("restored", b.uid, iface, b.app, b.app_name, b.network)
+            changed = True
+        elif plan.kind == restore.RETARGET and cur != plan.dev:
+            st.egress[iface] = plan.dev or ""
+            _apply_lane(st, iface, current)
+            for b in bs:
+                note("restored", b.uid, iface, b.app, b.app_name, b.network)
+            changed = True
+        elif plan.kind == restore.PAUSED and cur != "":
+            st.egress[iface] = ""
+            _apply_lane(st, iface, current)
+            for b in bs:
+                note("paused", b.uid, iface, b.app, b.app_name, b.network)
+            changed = True
+        elif plan.kind == restore.REMOVE:
+            st.egress[iface] = state.DEFAULT_EGRESS
+            for b in bs:
+                b.released = True
+                _drop_saved(st, b.uid if b.uid is not None else -1, iface, b.app)
+                note("removed", b.uid, iface, b.app, b.app_name, b.network)
+            _apply_lane(st, iface, current)
+            changed = True
+
+    for a in list(st.adoptions):
+        if only_iface not in (None, a.iface) or (uid is not None and a.uid != uid):
+            continue
+        plan = restore.plan_lane(iface=a.iface, network=a.network, links=links, restore=a.restore,
+                                 auto_restore=st.setting(a.uid, "auto_restore"))
+        first = restore.track(gone, ("ad", a.id), plan, now)
+        if immediate:
+            if plan.kind not in (restore.ACTIVE, restore.RETARGET):
+                continue
+        elif not restore.settled(plan, first, now):
+            continue
+        try:
+            if plan.kind in (restore.ACTIVE, restore.RETARGET):
+                dev = plan.dev or a.iface
+                new_egress = None if dev == a.iface else dev
+                if a.paused or a.egress != new_egress:
+                    a.paused, a.egress = False, new_egress
+                    _adoption_apply(a, dev, current)
+                    note("restored", a.uid, a.iface, a.app, a.app_name, a.network)
+                    changed = True
+            elif plan.kind == restore.PAUSED and not a.paused:
+                adopt_sys.pause_policy(a.slot)
+                a.paused = True
+                note("paused", a.uid, a.iface, a.app, a.app_name, a.network)
+                changed = True
+            elif plan.kind == restore.REMOVE:
+                _release_plumbing(a, adopt_sys.read_group_pids(a.group))
+                if not adopt_sys.read_group_pids(a.group):
+                    st.adoptions = [x for x in st.adoptions if x.id != a.id]
+                _drop_saved(st, a.uid, a.iface, a.app)
+                note("removed", a.uid, a.iface, a.app, a.app_name, a.network)
+                changed = True
+        except (InterMuxError, OSError) as exc:
+            log.warning("restore pass for adoption %s failed: %s", a.id, exc)
+    if changed:
+        state.save_state(st, config.STATE_FILE)
+    return {key: value for key, value in report.items() if value}
+
+
+def restore_now(iface: str, *, user: UserInfo) -> Dict[str, Any]:
+    """Re-apply the waiting routes of this user on one lane now. Returns {"restored": [names]}."""
+    report = restore_pass(only_iface=iface, uid=user.uid, immediate=True)
+    return {"restored": report.get("restored", [])}
+
+
+def route_new_processes(new: Sequence[restore.NewProc], *, links: Optional[Dict[str, restore.Link]] = None
+                        ) -> Dict[str, Any]:
+    """Route processes that just started and match a saved route of a user who turned route_on_start on. They
+    are moved with adopt(), as if the user had used Move without restarting. Callers hold the state lock."""
+    st = state.load_state(config.STATE_FILE)
+    settings = {int(uid): bool(item.get("route_on_start")) for uid, item in st.user_settings.items() if uid.isdigit()}
+    if not new or not st.saved_routes or not any(settings.values()):
+        return {}
+    if links is None:
+        try:
+            links, _current = _links_now()
+        except (InterMuxError, OSError) as exc:
+            log.warning("cannot list interfaces: %s", exc)
+            return {}
+    targets = restore.start_targets(new, st.saved_routes, settings, links,
+                                    lambda app: apps.get_handler(app).comm_names(app), os.path.realpath)
+    routed: List[str] = []
+    for uid_, iface, app in targets:
+        route = next(r for r in st.saved_routes if r.uid == uid_ and r.iface == iface and r.app == app)
+        try:
+            adopt(iface, app, user=session_user(uid_), restore_flag=route.restore, network=route.network)
+            routed.append(os.path.basename(app))
+        except InterMuxError as exc:
+            if exc.code not in ("already_adopted", "not_running"):
+                log.warning("could not route %s on start: %s", app, exc.message)
+    return {"routed_on_start": routed} if routed else {}
+
+
+def session_user(uid: int) -> UserInfo:
+    from intermux.system import session
+    return session.user_for_uid(uid)
