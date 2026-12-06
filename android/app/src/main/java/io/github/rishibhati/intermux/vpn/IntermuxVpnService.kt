@@ -10,6 +10,7 @@ import android.os.SystemClock
 import io.github.rishibhati.intermux.AppLog
 import io.github.rishibhati.intermux.Core
 import io.github.rishibhati.intermux.VpnState
+import org.json.JSONObject
 
 /**
  * The VPN. Its allowed-app list is exactly the routed apps, so every other app never enters it.
@@ -30,8 +31,8 @@ class IntermuxVpnService : VpnService() {
         when (intent?.action) {
             ACTION_STOP -> Core.get(this).vpn.stopFromUser()
             // The system starts the service itself for Always-on VPN and after a crash (null or the
-            // VpnService action): bring the saved routes back.
-            null, SERVICE_INTERFACE -> if (!VpnState.active) Core.get(this).vpn.restoreAsync()
+            // VpnService action): starting the engine is enough, it brings the saved routes back.
+            null, SERVICE_INTERFACE -> Core.get(this)
         }
         return START_STICKY
     }
@@ -49,22 +50,24 @@ class IntermuxVpnService : VpnService() {
     /**
      * (Re)builds the tun with exactly these allowed apps and hands it to the engine. The new interface
      * is established first, then given to the engine, which closes the old one: no gap in coverage.
-     * Blocks the caller until the engine has the new fd.
+     * The descriptor belongs to the engine from then on (never closed here). Blocks the caller until
+     * the engine has the new fd. The addresses, DNS servers and underlying networks come from the
+     * engine's `vpn_config`.
      */
     @Synchronized
     fun applyBlocking(packages: List<String>) {
         val core = Core.get(this)
-        if (!core.monitor.awaitAny(NETWORK_WAIT_MS)) AppLog.w("no network known yet; building the VPN anyway")
+        val config = awaitConfig(core)
         val builder = Builder()
             .setSession("InterMux")
-            .addAddress(TUN_V4, 32)
-            .addAddress(TUN_V6, 128)
+            .addAddress(config.optString("tun_v4", TUN_V4), 32)
+            .addAddress(config.optString("tun_v6", TUN_V6), 128)
             .addRoute("0.0.0.0", 0)
             .addRoute("::", 0)
-            .addDnsServer(DNS_V4)
-            .addDnsServer(DNS_V6)
-            .setMtu(MTU)
-            .setMetered(false)
+            .addDnsServer(config.optString("dns_v4", DNS_V4))
+            .addDnsServer(config.optString("dns_v6", DNS_V6))
+            .setMtu(config.optInt("mtu", MTU))
+            .setMetered(config.optBoolean("metered", false))
             .setBlocking(false)
         var allowed = 0
         for (pkg in packages) {
@@ -81,7 +84,8 @@ class IntermuxVpnService : VpnService() {
             stopRouting(detach = true)
             return
         }
-        val networks = core.monitor.underlying()
+        val handles = config.optJSONArray("underlying")
+        val networks = core.monitor.byHandles(List(handles?.length() ?: 0) { handles!!.optLong(it) })
         if (networks.isNotEmpty()) builder.setUnderlyingNetworks(networks)
         Notifications.openAppIntent(this)?.let { builder.setConfigureIntent(it) }
 
@@ -95,10 +99,10 @@ class IntermuxVpnService : VpnService() {
         val established = SystemClock.elapsedRealtime()
         val fd = pfd.detachFd()
         try {
-            core.engine.attachTun(fd, MTU)
+            core.engine.attachTun(fd, config.optInt("mtu", MTU))
         } catch (e: Exception) {
+            // The engine closes a descriptor it refuses.
             AppLog.e("engine refused the tun: ${e.message}")
-            android.os.ParcelFileDescriptor.adoptFd(fd).close()
             VpnState.set(false, emptyList())
             return
         }
@@ -108,6 +112,24 @@ class IntermuxVpnService : VpnService() {
         lastCount = allowed
         VpnState.set(true, packages, otherVpn = false)
         getSystemService(NotificationManager::class.java).notify(Notifications.ID_ROUTING, Notifications.routing(this, allowed))
+    }
+
+    /** `vpn_config` from the engine, waiting until it says `ready` (a route network is known). */
+    private fun awaitConfig(core: Core): JSONObject {
+        val end = SystemClock.elapsedRealtime() + NETWORK_WAIT_MS
+        while (true) {
+            val reply = try {
+                JSONObject(core.engine.call("""{"op":"vpn_config","args":{}}"""))
+            } catch (e: Exception) {
+                JSONObject()
+            }
+            val config = reply.optJSONObject("result") ?: JSONObject()
+            if (config.optBoolean("ready") || SystemClock.elapsedRealtime() >= end) {
+                if (!config.optBoolean("ready")) AppLog.w("no route network known yet; building the VPN anyway")
+                return config
+            }
+            Thread.sleep(250)
+        }
     }
 
     /** Takes the VPN down and ends the service. `detach` also tells the engine its tun is gone. */

@@ -38,7 +38,10 @@ class AndroidHost(
 
     override fun needsSetup(): Boolean = VpnConsent.missing(context)
 
-    override fun requestSetup(done: (Boolean) -> Unit): Boolean = VpnConsent.request(context, done)
+    override fun requestSetup(done: (Boolean) -> Unit): Boolean = VpnConsent.request(context) { granted ->
+        core.pushPlatformState()
+        done(granted)
+    }
 
     override fun saveReport(snapshotJson: String): String =
         reports.save(snapshotJson, core.monitor.latest(), core.engine).absolutePath

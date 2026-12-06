@@ -147,7 +147,7 @@ class Bridge(
     private fun forwardChecked(op: String, args: JSONObject): String =
         setupNeeded() ?: forward(op, withUid(args))
 
-    /** `batch`: register the routes, then launch each app that was routed. */
+    /** `batch`: register the routes, then launch each app whose result says `"launch": true`. */
     private fun batch(args: JSONObject): String {
         setupNeeded()?.let { return it }
         val ops = args.optJSONArray("ops") ?: JSONArray()
@@ -156,23 +156,24 @@ class Bridge(
         val results = parse(reply)?.takeIf { it.optBoolean("ok") }?.optJSONArray("result") ?: return reply
         for (i in 0 until ops.length()) {
             val item = ops.optJSONObject(i) ?: continue
-            val ok = results.optJSONObject(i)?.optBoolean("ok") == true
-            if (ok && !isLiveMove(item)) host.launch(item.optString("app"))
+            val row = results.optJSONObject(i) ?: continue
+            if (row.optBoolean("ok") && row.optJSONObject("data")?.optBoolean("launch") == true) {
+                host.launch(item.optString("app"))
+            }
         }
         return reply
     }
 
-    /** `start_app` and `restore_route`: register the route, then start the app. */
+    /** `start_app` and `restore_route`: register the route, then start the app when the reply says to. */
     private fun startLike(op: String, args: JSONObject): String {
         setupNeeded()?.let { return it }
         val reply = forward(op, withUid(args))
-        if (parse(reply)?.optBoolean("ok") == true) host.launch(args.optString("app"))
+        val parsed = parse(reply)
+        if (parsed?.optBoolean("ok") == true && parsed.optJSONObject("result")?.optBoolean("launch") == true) {
+            host.launch(args.optString("app"))
+        }
         return reply
     }
-
-    /** A move of a running app: the app is already open, so it is not launched again. */
-    private fun isLiveMove(item: JSONObject): Boolean =
-        item.optString("running_policy") == "adopt" || item.optString("op") == "adopt"
 
     /** Route ops carry the app's UID next to its package name. */
     private fun withUid(args: JSONObject): JSONObject {

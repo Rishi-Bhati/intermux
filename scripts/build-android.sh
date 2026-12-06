@@ -31,7 +31,7 @@ if [ "$engine" = yes ] && [ -x "$root/scripts/build-android-engine.sh" ]; then
   nice -n 10 "$root/scripts/build-android-engine.sh"
 fi
 
-gradle_args=(--max-workers=4 "assemble$variant")
+gradle_args=(--max-workers=2 "assemble$variant")
 if [ "$engine" = no ]; then gradle_args+=(-Pintermux.noEngine=true); fi
 (cd "$root/android" && nice -n 10 ./gradlew "${gradle_args[@]}")
 

@@ -109,9 +109,9 @@ class BridgeTest {
         engine.reply = { _, _ ->
             Reply.ok(
                 JSONArray()
-                    .put(JSONObject().put("ok", true).put("data", JSONObject()))
+                    .put(JSONObject().put("ok", true).put("data", JSONObject().put("launch", true)))
                     .put(JSONObject().put("ok", false).put("error", JSONObject().put("code", "network_missing")))
-                    .put(JSONObject().put("ok", true).put("data", JSONObject())),
+                    .put(JSONObject().put("ok", true).put("data", JSONObject().put("launch", false))),
             )
         }
         val ops = JSONArray()
@@ -124,11 +124,15 @@ class BridgeTest {
         assertEquals(10123, sent.getJSONObject(0).getInt("uid"))
     }
 
-    @Test fun startAppAndRestoreRouteLaunchAfterSuccessOnly() {
+    @Test fun startAppAndRestoreRouteLaunchOnlyWhenTheReplySaysSo() {
+        engine.reply = { _, _ -> Reply.ok(JSONObject().put("launch", true)) }
         call("start_app", JSONObject().put("iface", "wlan0").put("app", "com.a"))
         call("restore_route", JSONObject().put("iface", "wlan0").put("app", "com.b"))
         assertEquals(listOf("com.a", "com.b"), host.launched)
         host.launched.clear()
+        engine.reply = { _, _ -> Reply.ok(JSONObject().put("launch", false)) }
+        call("restore_route", JSONObject().put("iface", "wlan0").put("app", "com.b"))
+        assertTrue(host.launched.isEmpty())
         engine.reply = { _, _ -> Reply.error("network_missing", "gone") }
         call("start_app", JSONObject().put("iface", "wlan0").put("app", "com.a"))
         assertTrue(host.launched.isEmpty())

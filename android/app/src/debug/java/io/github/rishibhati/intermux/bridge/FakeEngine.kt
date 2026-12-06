@@ -169,6 +169,9 @@ class FakeEngine : Engine {
 
     private fun dispatch(op: String, args: JSONObject): String = when (op) {
         "snapshot" -> Reply.ok(snapshot())
+        "version" -> Reply.ok(JSONObject().put("version", version()))
+        "platform_state" -> Reply.ok(JSONObject())
+        "vpn_config" -> vpnConfig()
         "batch" -> batch(args)
         "move_app" -> move(args)
         "remove_route" -> removeRoute(args)
@@ -181,7 +184,7 @@ class FakeEngine : Engine {
         }
         "start_app" -> {
             if (find(args.optString("iface"), args.optString("app")) == null) throw ApiError("not_saved", "This route is not saved.")
-            Reply.ok(JSONObject())
+            Reply.ok(JSONObject().put("launch", true))
         }
         "set_settings" -> {
             if (args.has("auto_restore")) autoRestore = args.optBoolean("auto_restore")
@@ -261,7 +264,8 @@ class FakeEngine : Engine {
             val item = ops.optJSONObject(i) ?: JSONObject()
             try {
                 addRoute(item)
-                out.put(JSONObject().put("ok", true).put("data", JSONObject()))
+                val adopt = item.optString("op") == "adopt" || item.optString("running_policy") == "adopt"
+                out.put(JSONObject().put("ok", true).put("data", JSONObject().put("id", item.optString("app")).put("launch", !adopt)))
             } catch (e: ApiError) {
                 out.put(JSONObject().put("ok", false).put("error", JSONObject().put("code", e.code).put("message", e.message)))
             }
@@ -297,7 +301,13 @@ class FakeEngine : Engine {
         val app = args.optString("app")
         val old = removed.firstOrNull { it.optString("iface") == iface && it.optString("app") == app }
         addRoute(JSONObject().put("iface", iface).put("app", app).put("uid", args.optInt("uid", -1)).put("name", old?.optString("name") ?: app))
-        return Reply.ok(JSONObject())
+        return Reply.ok(JSONObject().put("launch", false))
+    }
+
+    private fun vpnConfig(): String {
+        val handles = JSONArray()
+        for (i in 0 until networks.length()) networks.optJSONObject(i)?.let { handles.put(it.optLong("handle")) }
+        return Reply.ok(JSONObject().put("underlying", handles).put("ready", handles.length() > 0))
     }
 
     /** Re-applies saved routes of a lane; also brings the VPN back when it was stopped. */

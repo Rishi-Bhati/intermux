@@ -234,6 +234,11 @@ class NetworkMonitor(private val context: Context) {
         states.filter { (_, s) -> s.lp?.interfaceName != null && s.caps != null }.keys.toTypedArray()
     }
 
+    /** The known networks with these handles (`Network.getNetworkHandle()`), for `setUnderlyingNetworks`. */
+    fun byHandles(handles: List<Long>): Array<Network> = synchronized(lock) {
+        states.keys.filter { it.networkHandle in handles }.toTypedArray()
+    }
+
     /** Blocks until at least one network is known (or the time runs out). True when one is known. */
     fun awaitAny(timeoutMs: Long): Boolean {
         val end = System.currentTimeMillis() + timeoutMs

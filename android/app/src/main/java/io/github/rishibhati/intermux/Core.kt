@@ -27,6 +27,9 @@ class Core private constructor(app: Context) {
     val vpn: VpnController
     val host: AndroidHost
     val bridge: Bridge
+    private val stateWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "intermux-state").apply { isDaemon = true }
+    }
 
     init {
         AppLog.init(File(context.filesDir, "logs"))
@@ -44,8 +47,20 @@ class Core private constructor(app: Context) {
         } catch (e: Exception) {
             AppLog.e("engine init failed: ${e.message}")
         }
+        VpnState.listen { pushPlatformState() }
+        pushPlatformState()
         monitor.addListener { json -> runCatching { engine.updateNetworks(json) } }
         monitor.start()
+    }
+
+    /** Tells the engine what only Android knows: missing VPN consent and another VPN taking over. */
+    fun pushPlatformState() {
+        stateWorker.execute {
+            val args = org.json.JSONObject()
+                .put("needs_setup", io.github.rishibhati.intermux.vpn.VpnConsent.missing(context))
+                .put("other_vpn", VpnState.otherVpn)
+            runCatching { engine.call(org.json.JSONObject().put("op", "platform_state").put("args", args).toString()) }
+        }
     }
 
     private inner class EnginePlatform : Platform {
