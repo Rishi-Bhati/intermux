@@ -47,7 +47,7 @@ def links_from(interfaces: Iterable[Any], ssids: Mapping[str, str]) -> Dict[str,
 
 
 def plan_lane(*, iface: str, network: Optional[str], links: Mapping[str, Link],
-              restore: bool, auto_restore: bool) -> Plan:
+              restore: bool, auto_restore: bool, egress: Optional[str] = None) -> Plan:
     """Where should a route that was made on `iface` (on `network`) leave now?
 
     - the interface is there, usable, and on the same network: ACTIVE on it;
@@ -55,12 +55,17 @@ def plan_lane(*, iface: str, network: Optional[str], links: Mapping[str, Link],
       restoring is wanted);
     - nothing fits and restoring is wanted: PAUSED (blocked, never sent through another network);
     - nothing fits and restoring is not wanted: REMOVE (the app goes back to the default network).
+
+    `egress` is the interface the route leaves through now when that is not `iface` (a retargeted route). If
+    that interface is up but has moved to another network, blocking cannot wait for the grace time.
     """
     want = restore and auto_restore
     home = links.get(iface)
     if home is not None and home.bindable and same_network(network, home.ssid):
         return Plan(ACTIVE, iface)
-    risk = home is not None and home.bindable          # up, but on a different network
+    away = links.get(egress) if egress else None
+    risk = bool(home is not None and home.bindable) or bool(
+        away is not None and away.bindable and not same_network(network, away.ssid))  # up, but another network
     if want and network is not None:
         for name in sorted(links):
             other = links[name]

@@ -1488,7 +1488,9 @@ def restore_pass(*, gone: Optional[Dict[Any, float]] = None, now: Optional[float
     for iface, bs in sorted(lanes.items()):
         network = next((b.network for b in bs if b.network), None)
         wanted = any(b.restore and st.setting(b.uid if b.uid is not None else -1, "auto_restore") for b in bs)
-        plan = restore.plan_lane(iface=iface, network=network, links=links, restore=wanted, auto_restore=True)
+        cur_egress = st.egress.get(iface)
+        plan = restore.plan_lane(iface=iface, network=network, links=links, restore=wanted, auto_restore=True,
+                                 egress=cur_egress if cur_egress not in (None, "", state.DEFAULT_EGRESS) else None)
         first = restore.track(gone, ("ns", iface), plan, now)
         if immediate:
             if plan.kind not in (restore.ACTIVE, restore.RETARGET):
@@ -1525,7 +1527,7 @@ def restore_pass(*, gone: Optional[Dict[Any, float]] = None, now: Optional[float
 
     for a in watched:
         plan = restore.plan_lane(iface=a.iface, network=a.network, links=links, restore=a.restore,
-                                 auto_restore=st.setting(a.uid, "auto_restore"))
+                                 auto_restore=st.setting(a.uid, "auto_restore"), egress=a.egress)
         first = restore.track(gone, ("ad", a.id), plan, now)
         if immediate:
             if plan.kind not in (restore.ACTIVE, restore.RETARGET):

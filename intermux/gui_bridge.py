@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import json
 import logging
 import os
@@ -107,6 +108,8 @@ def _validate_args(op: str, args: dict) -> dict:
             checked = dict(_helper_args(kind, fields), op=kind)
             if kind == "bind" and "running_policy" not in fields:
                 checked["implicit_policy"] = True       # the route's remembered choice may apply
+            if "restore" not in fields:
+                checked["implicit_restore"] = True      # the saved route's own flag may apply
             clean.append(checked)
         return {"ops": clean}
     elif op == "bind":
@@ -387,17 +390,29 @@ def notice_for(event: Any, title: str, name: str) -> Tuple[str, Optional[dict]]:
             {"op": "restore_route", "args": {"iface": event.iface, "app": event.app}})
 
 
+def _event_time(event: Any) -> Optional[float]:
+    """When the watcher noted an event (UTC seconds), or None when the time cannot be read."""
+    try:
+        return float(calendar.timegm(time.strptime(str(event.at)[:19], "%Y-%m-%dT%H:%M:%S")))
+    except ValueError:
+        return None
+
+
 def apply_root_events(data: routes.Data, events: Iterable[Any], uid: int) -> bool:
     """Turn new watcher events of this user into notices, and move routes that the watcher removed to Recently
-    removed. Returns True when `data` changed."""
+    removed. Events older than the saved route they name belong to an earlier route and are skipped, and a
+    fresh file does not announce history. Returns True when `data` changed."""
     mine = sorted((e for e in events if e.uid == uid and e.id > data.last_root_event), key=lambda e: e.id)
     if not mine:
         return False
-    if data.last_root_event == 0 and not data.routes:
-        data.last_root_event = mine[-1].id          # a fresh file: nothing to reconcile, no stale notices
-        return True
+    fresh = data.last_root_event == 0
     for event in mine[-routes.MAX_NOTICES:]:
         route = routes.find(data, event.iface, event.app)
+        when = _event_time(event)
+        if route is not None and when is not None and when + 2 < route.saved_at:
+            continue
+        if fresh and route is None:
+            continue
         lane = data.lanes.get(event.iface)
         title = event.network or (lane.ssid or lane.title if lane else None) or event.iface
         if event.kind == "removed":
