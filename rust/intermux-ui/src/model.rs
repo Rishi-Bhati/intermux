@@ -15,8 +15,6 @@ pub const BATCH_WINDOW: Duration = Duration::from_secs(1);
 pub const UNDO_TIME: Duration = Duration::from_secs(8);
 /// How long UI memory waits for more changes before it writes `ui.json`.
 pub const MEMORY_DELAY: Duration = Duration::from_millis(600);
-/// The Add app popup lists at most this many recent apps first.
-pub const RECENT_APPS: usize = 5;
 
 #[derive(Debug)]
 pub struct Request {
@@ -364,6 +362,8 @@ pub struct Vpn {
 pub enum Page {
     #[default]
     Routes,
+    Compose,
+    Queue,
     Vpn,
     Settings,
 }
@@ -371,7 +371,8 @@ pub enum Page {
 impl Page {
     pub fn name(self) -> &'static str {
         match self {
-            Page::Routes => "routes",
+            // Route an app and the Launch queue are reached from Routes; they open there again.
+            Page::Routes | Page::Compose | Page::Queue => "routes",
             Page::Vpn => "vpn",
             Page::Settings => "settings",
         }
@@ -411,45 +412,32 @@ impl Selection {
     }
 }
 
-/// The Add app popup, anchored to a lane.
+/// The Route an app page.
 #[derive(Clone, Default)]
-pub struct Picker {
-    pub iface: String,
-    /// The element the popup opens under.
-    pub anchor: String,
+pub struct Composer {
     pub search: TextEdit,
-    pub chosen: Option<String>,
-    pub options: bool,
+    pub path: TextEdit,
+    pub app: Option<App>,
+    pub iface: String,
+    pub interface_chosen: bool,
+    pub manual: bool,
+    pub advanced: bool,
     pub dns: TextEdit,
     pub down: TextEdit,
     pub up: TextEdit,
-    pub error: Option<String>,
-}
-
-/// Where an in-app popover opens: under an element, or at a window point.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Anchor {
-    Key(String),
-    Point(f32, f32),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Popover {
-    /// Lanes to move an app to (where there is no native menu).
-    Move { key: String, anchor: Anchor },
-    /// Close and reopen or move without restarting, for a running app moved to `to`.
-    MoveChoice { key: String, to: String, anchor: Anchor },
-    /// Everything the row's context menu holds, as buttons.
-    AppMenu { key: String, anchor: Anchor },
-    LaneMenu { iface: String, anchor: Anchor },
+    pub policy: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobPhase {
+    /// On the Launch queue, waiting for Start.
+    Held,
     Queued,
     Checking,
     Sending,
     Failed,
+    /// A Launch queue item that was routed; it stays listed until dismissed.
+    Done,
 }
 
 /// An app on its way onto a route: queued for the next batch, being checked, or failed.
@@ -466,6 +454,10 @@ pub struct Job {
     pub error: Option<String>,
     /// The bridge's error code for a failed add; `needs_restart` makes Retry a "Close and reopen".
     pub code: String,
+    /// Added with "Add to queue": listed on the Launch queue page, not on the network cards.
+    pub queued: bool,
+    /// What happened to a routed Launch queue item.
+    pub outcome: Option<String>,
 }
 
 impl Job {
@@ -525,6 +517,15 @@ pub enum Dialog {
     },
     Dns(String),
     Limit(String),
+    /// The networks an app row can move to (route key).
+    Move(String),
+    /// Close and reopen, or move without restarting, for a running app moved to `to`.
+    MoveChoice {
+        key: String,
+        to: String,
+    },
+    /// A file dropped outside the network cards: the networks it can be routed through.
+    RouteThrough(App),
     Import,
 }
 
@@ -581,8 +582,6 @@ pub enum DropTarget {
 pub enum DragSource {
     /// An app row: (route key).
     Route(String),
-    /// An app in the Add app popup.
-    App(App),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -599,7 +598,6 @@ pub struct DragState {
 pub enum DropOutcome {
     Move { key: String, to: String },
     Remove { key: String },
-    Route { app: App, iface: String },
     Reject(String),
     Nothing,
 }
@@ -611,13 +609,26 @@ pub struct FileHover {
     pub accepted: bool,
 }
 
+/// Where a resolved file (`resolve_app`) goes.
+#[derive(Clone, Debug)]
+pub enum RouteTo {
+    /// Through this lane, now or onto the Launch queue (`held`).
+    Lane {
+        iface: String,
+        held: bool,
+        options: RouteOptions,
+    },
+    /// The "Route <app> through…" chooser.
+    Choose,
+}
+
 struct Pending {
     op: String,
     label: String,
     row: Option<String>,
     then: Vec<Op>,
-    /// For resolve_app: the lane the resolved app is routed through.
-    route_to: Option<String>,
+    /// For resolve_app: where the resolved app goes.
+    route_to: Option<RouteTo>,
     /// The window had keyboard focus when this was sent.
     focused: bool,
 }
@@ -644,8 +655,7 @@ pub struct State {
     pub apps_only: bool,
     pub selection: Option<Selection>,
     pub details_open: bool,
-    pub picker: Option<Picker>,
-    pub popover: Option<Popover>,
+    pub composer: Composer,
     pub dialog: Option<Dialog>,
     pub remember: bool,
     pub field: TextEdit,
@@ -797,7 +807,7 @@ impl State {
         args: Value,
         row: Option<String>,
         then: Vec<Op>,
-        route_to: Option<String>,
+        route_to: Option<RouteTo>,
     ) -> Option<u64> {
         if is_refresh(op) && self.pending.values().any(|p| p.op == op) {
             if op == "snapshot" && args["force"] == true {
@@ -971,7 +981,7 @@ impl State {
     pub fn busy(&self) -> Option<&str> {
         self.pending
             .values()
-            .find(|p| !is_refresh(&p.op) && p.op != "set_route_options")
+            .find(|p| !is_refresh(&p.op) && !matches!(p.op.as_str(), "set_route_options" | "set_settings"))
             .map(|p| p.label.as_str())
     }
 
@@ -984,8 +994,7 @@ impl State {
 
     pub fn change_page(&mut self, page: Page) {
         self.page = page;
-        self.picker = None;
-        self.popover = None;
+        self.drag = None;
         if page == Page::Vpn {
             self.request("vpn_list", json!({}));
         }
@@ -1070,6 +1079,18 @@ impl State {
         options: RouteOptions,
         now: Instant,
     ) -> Result<Duration, String> {
+        self.add_job(app, iface, options, false, None, now)
+    }
+
+    fn add_job(
+        &mut self,
+        app: App,
+        iface: &str,
+        options: RouteOptions,
+        held: bool,
+        policy: Option<&str>,
+        now: Instant,
+    ) -> Result<Duration, String> {
         let Some(lane) = self.interface(iface) else {
             return Err("Not connected".into());
         };
@@ -1102,20 +1123,22 @@ impl State {
             self.select(Selection::App(key));
             return Ok(Duration::ZERO);
         }
-        if self
-            .jobs
-            .iter()
-            .any(|j| j.iface == iface && j.app.path == app.path && j.phase != JobPhase::Failed)
-        {
+        if self.jobs.iter().any(|j| {
+            j.iface == iface
+                && j.app.path == app.path
+                && !matches!(j.phase, JobPhase::Failed | JobPhase::Done)
+        }) {
             return Ok(self.batch_wait(now));
         }
         self.jobs
             .retain(|j| !(j.iface == iface && j.app.path == app.path));
-        if self.jobs.len() >= 50 {
-            return Err("Wait for the apps being routed before adding more.".into());
+        if self.jobs.iter().filter(|j| j.phase != JobPhase::Done).count() >= 50 {
+            return Err("Start or remove queued apps before adding more. A batch can contain up to 50 apps.".into());
         }
-        let policy = self
-            .remembered_choice(&app.path)
+        let policy = policy
+            .filter(|policy| *policy != "ask")
+            .map(str::to_string)
+            .or_else(|| self.remembered_choice(&app.path))
             .unwrap_or_else(|| "ask".into());
         let id = self.id();
         self.jobs.push(Job {
@@ -1126,10 +1149,15 @@ impl State {
             dns: options.dns,
             limit: options.limit,
             remember: false,
-            phase: JobPhase::Queued,
+            phase: if held { JobPhase::Held } else { JobPhase::Queued },
             error: None,
             code: String::new(),
+            queued: held,
+            outcome: None,
         });
+        if held {
+            return Ok(Duration::ZERO);
+        }
         self.select(Selection::App(format!("job:{id}")));
         if self.windows() {
             self.batch_due = Some(now);
@@ -1187,6 +1215,30 @@ impl State {
         self.batch_wait(now)
     }
 
+    /// Start on the Launch queue: the held items go out together (one batch on Linux).
+    pub fn start_queue(&mut self, ids: &[u64], now: Instant) -> Duration {
+        for job in self.jobs.iter_mut().filter(|job| ids.contains(&job.id)) {
+            if matches!(job.phase, JobPhase::Held | JobPhase::Failed) {
+                job.phase = JobPhase::Queued;
+                job.error = None;
+                job.code.clear();
+            }
+        }
+        if self.batch_due.is_none() {
+            self.batch_due = Some(now);
+        }
+        self.batch_wait(now)
+    }
+
+    /// The Launch queue's items that still wait for Start (or failed and can be started again).
+    pub fn queue_pending(&self) -> Vec<u64> {
+        self.jobs
+            .iter()
+            .filter(|job| job.queued && matches!(job.phase, JobPhase::Held | JobPhase::Failed))
+            .map(|job| job.id)
+            .collect()
+    }
+
     pub fn dismiss_job(&mut self, id: u64) {
         self.jobs.retain(|job| job.id != id);
     }
@@ -1222,10 +1274,17 @@ impl State {
                 job.remember = remember;
             }
         } else {
-            if let Some(job) = self.jobs.iter().find(|job| job.id == id) {
-                self.status = Some((format!("{} was not routed.", job.app.name), false));
+            if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id && job.queued) {
+                // A Launch queue item stays listed, to start again later.
+                job.phase = JobPhase::Failed;
+                job.error =
+                    Some("Skipped. Start again to choose how to handle the running app.".into());
+            } else {
+                if let Some(job) = self.jobs.iter().find(|job| job.id == id) {
+                    self.status = Some((format!("{} was not routed.", job.app.name), false));
+                }
+                self.jobs.retain(|job| job.id != id);
             }
-            self.jobs.retain(|job| job.id != id);
             self.batch_check.retain(|candidate| *candidate != id);
         }
         self.next_running();
@@ -1474,16 +1533,6 @@ impl State {
                     _ => DropOutcome::Reject("Not connected".into()),
                 }
             }
-            (DragSource::App(_), DropTarget::Default) => DropOutcome::Nothing,
-            (DragSource::App(app), DropTarget::Lane(iface)) => match self.interface(iface) {
-                Some(lane) if !lane.routable() => DropOutcome::Reject("Not connected".into()),
-                None => DropOutcome::Reject("Not connected".into()),
-                Some(_) if !app.bindable => DropOutcome::Reject("Not an application".into()),
-                Some(_) => DropOutcome::Route {
-                    app: app.clone(),
-                    iface: iface.clone(),
-                },
-            },
         }
     }
 
@@ -1497,7 +1546,6 @@ impl State {
         Some(match self.drop_outcome(&drag.source, target) {
             DropOutcome::Move { .. } => (format!("Drop to move {name} here"), true),
             DropOutcome::Remove { .. } => (format!("Drop to remove the route for {name}"), true),
-            DropOutcome::Route { .. } => (format!("Drop to route {name} here"), true),
             DropOutcome::Reject(reason) => (reason, false),
             DropOutcome::Nothing => return None,
         })
@@ -1582,15 +1630,8 @@ impl State {
             },
             "resolve_app" => match serde_json::from_value::<App>(result) {
                 Ok(app) => {
-                    if let Some(iface) = route_to {
-                        let name = app.name.clone();
-                        if let Err(reason) =
-                            self.route_app(app, &iface, self.picker_options(), Instant::now())
-                        {
-                            self.status = Some((format!("{name}: {reason}"), true));
-                        } else {
-                            self.picker = None;
-                        }
+                    if let Some(to) = route_to {
+                        self.route_resolved(app, to);
                     }
                 }
                 Err(_) => self.status = Some(("Not an application".into(), true)),
@@ -1666,6 +1707,7 @@ impl State {
         let error = failure.message;
         match request.op.as_str() {
             "snapshot" => self.snapshot_error = Some(error),
+            "resolve_app" if self.page == Page::Compose => self.form_error = Some(error),
             "resolve_app" => self.status = Some((format!("Not an application. {error}"), true)),
             "running_apps" => {
                 let ids = std::mem::take(&mut self.batch_check);
@@ -1744,6 +1786,20 @@ impl State {
                         note.push_str(warning);
                     }
                 }
+                if job.queued {
+                    let mut outcome = if job.policy == "adopt" {
+                        String::from("Moved without restarting")
+                    } else {
+                        String::from("Started")
+                    };
+                    if let Some(warnings) = entry["data"]["warnings"].as_array() {
+                        for warning in warnings.iter().filter_map(Value::as_str) {
+                            outcome.push_str(". ");
+                            outcome.push_str(warning);
+                        }
+                    }
+                    job.outcome = Some(outcome);
+                }
                 routed.push((job.id, job.iface.clone(), job.app.path.clone(), note));
                 if saved {
                     undo.push((
@@ -1777,7 +1833,11 @@ impl State {
         }
         let mut notes = Vec::new();
         for (id, iface, path, note) in routed {
-            self.jobs.retain(|job| job.id != id);
+            if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id && job.queued) {
+                job.phase = JobPhase::Done;
+            } else {
+                self.jobs.retain(|job| job.id != id);
+            }
             if self.selection == Some(Selection::App(format!("job:{id}"))) {
                 self.selection = Some(Selection::App(route_key(&iface, &path)));
             }
@@ -2060,7 +2120,6 @@ impl State {
         self.field = TextEdit::default();
         self.field2 = TextEdit::default();
         self.form_error = None;
-        self.popover = None;
         if dns {
             self.field.text = iface.dns.join(", ");
             self.dialog = Some(Dialog::Dns(iface.name));
@@ -2100,85 +2159,199 @@ impl State {
         }
     }
 
-    // ---- the Add app popup ----------------------------------------------------------------
+    // ---- the Route an app page ---------------------------------------------------------
 
-    /// A text field of the Add app popup; edits that arrive after it closed go nowhere useful.
-    pub fn picker_field(&mut self, which: fn(&mut Picker) -> &mut TextEdit) -> &mut TextEdit {
-        if self.picker.is_none() {
-            return &mut self.field2;
-        }
-        which(self.picker.as_mut().expect("checked above"))
-    }
-
-    pub fn open_picker(&mut self, iface: &str, anchor: String) {
-        self.popover = None;
-        self.picker = Some(Picker {
-            iface: iface.into(),
-            anchor,
-            ..Picker::default()
-        });
+    /// Opens Route an app, with `iface` chosen (or the first network that can take a route).
+    pub fn compose(&mut self, iface: Option<String>) {
+        let interface_chosen = iface.is_some();
+        self.composer = Composer {
+            iface: iface.unwrap_or_else(|| {
+                self.lanes()
+                    .into_iter()
+                    .find(|iface| iface.routable())
+                    .map(|iface| iface.name.clone())
+                    .unwrap_or_default()
+            }),
+            policy: "ask",
+            interface_chosen,
+            ..Composer::default()
+        };
+        self.form_error = None;
+        self.dialog = None;
+        self.page = Page::Compose;
         if !self.apps_loaded {
             self.request("apps", json!({}));
         }
     }
 
-    /// DNS and limit from the popup's Options; invalid entries fall back to keeping the lane's.
-    pub fn picker_options(&self) -> RouteOptions {
-        let Some(picker) = &self.picker else {
-            return RouteOptions::default();
+    pub fn choose_app(&mut self, app: App) {
+        if let Some(iface) = &app.recent_iface
+            && !self.composer.interface_chosen
+            && self.interface(iface).is_some_and(Interface::routable)
+        {
+            self.composer.iface.clone_from(iface);
+        }
+        if self.composer.dns.text.is_empty()
+            && let Some(dns) = &app.recent_dns
+        {
+            self.composer.dns.text.clone_from(dns);
+        }
+        // The app's remembered "already running" choice starts selected.
+        if let Some(choice) = self.remembered_choice(&app.path) {
+            self.composer.policy = match choice.as_str() {
+                "close" => "close",
+                "adopt" => "adopt",
+                "separate" => "separate",
+                _ => "ask",
+            };
+        }
+        self.composer.app = Some(app);
+        self.composer.manual = false;
+        self.form_error = None;
+    }
+
+    /// Route now (`now`) or Add to queue on the Route an app page. Route now goes back to
+    /// Routes with the new app selected; Add to queue opens the Launch queue.
+    pub fn submit(&mut self, now: bool) -> Duration {
+        self.form_error = None;
+        let iface = self.composer.iface.clone();
+        if !self.interface(&iface).is_some_and(Interface::routable) {
+            self.form_error = Some("Choose an available interface.".into());
+            return Duration::ZERO;
+        }
+        let dns = match parse_dns(&self.composer.dns.text, "keep") {
+            Ok(dns) => dns,
+            Err(error) => {
+                self.form_error = Some(error);
+                return Duration::ZERO;
+            }
         };
-        RouteOptions {
-            dns: parse_dns(&picker.dns.text, "keep").unwrap_or_else(|_| json!("keep")),
-            limit: parse_limit(&picker.down.text, &picker.up.text).unwrap_or(Value::Null),
+        let limit = match parse_limit(&self.composer.down.text, &self.composer.up.text) {
+            Ok(limit) => limit,
+            Err(error) => {
+                self.form_error = Some(error);
+                return Duration::ZERO;
+            }
+        };
+        let options = RouteOptions { dns, limit };
+        if self.composer.manual {
+            let path = self.composer.path.text.trim().to_string();
+            if path.is_empty() {
+                self.form_error = Some("Enter an executable path or command name.".into());
+                return Duration::ZERO;
+            }
+            if self.demo {
+                let app = demo_app(path);
+                return self.add_from_composer(app, &iface, options, now);
+            }
+            self.send(
+                "resolve_app",
+                json!({"path": path}),
+                None,
+                Vec::new(),
+                Some(RouteTo::Lane {
+                    iface,
+                    held: !now,
+                    options,
+                }),
+            );
+            return Duration::ZERO;
+        }
+        match self.composer.app.clone().filter(|a| a.bindable) {
+            Some(app) => self.add_from_composer(app, &iface, options, now),
+            None => {
+                self.form_error = Some("Choose an app.".into());
+                Duration::ZERO
+            }
         }
     }
 
-    /// Checks the popup's Options before routing; the error shows in the popup.
-    pub fn picker_check(&mut self) -> bool {
-        let Some(picker) = self.picker.as_mut() else {
-            return true;
-        };
-        let check = parse_dns(&picker.dns.text, "keep")
-            .and_then(|_| parse_limit(&picker.down.text, &picker.up.text));
-        match check {
-            Ok(_) => {
-                picker.error = None;
-                true
+    fn add_from_composer(
+        &mut self,
+        app: App,
+        iface: &str,
+        options: RouteOptions,
+        now: bool,
+    ) -> Duration {
+        // The page's "If the app is running" choice applies to this add.
+        let policy = self.composer.policy;
+        match self.add_job(app, iface, options, !now, Some(policy), Instant::now()) {
+            Ok(wait) => {
+                self.change_page(if now { Page::Routes } else { Page::Queue });
+                wait
             }
             Err(error) => {
-                picker.error = Some(error);
-                picker.options = true;
-                false
+                self.form_error = Some(error);
+                Duration::ZERO
             }
         }
     }
 
-    /// Resolves a file (Browse…, a typed path or a file drop) and routes it through `iface`.
-    pub fn route_file(&mut self, path: String, iface: &str) {
-        if self.demo {
-            let name = path
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap_or(&path)
-                .to_string();
-            let app = App {
-                name,
-                path,
-                bindable: true,
-                ..App::default()
-            };
-            if let Err(reason) = self.route_app(app, iface, self.picker_options(), Instant::now()) {
-                self.status = Some((reason, true));
+    /// Where a resolved file goes: through its lane, or to the "Route <app> through…" chooser.
+    fn route_resolved(&mut self, app: App, to: RouteTo) {
+        let name = app.name.clone();
+        match to {
+            RouteTo::Choose => {
+                if !app.bindable {
+                    let reason = app.reason.clone().filter(|r| !r.is_empty());
+                    self.status = Some((
+                        format!("{name}: {}.", reason.unwrap_or_else(|| "Not an application".into())),
+                        true,
+                    ));
+                } else {
+                    self.dialog = Some(Dialog::RouteThrough(app));
+                }
             }
+            RouteTo::Lane {
+                iface,
+                held,
+                options,
+            } => {
+                let from_composer = self.page == Page::Compose;
+                if from_composer {
+                    let now = !held;
+                    self.add_from_composer(app, &iface, options, now);
+                } else if let Err(reason) =
+                    self.add_job(app, &iface, options, held, None, Instant::now())
+                {
+                    self.status = Some((format!("{name}: {reason}"), true));
+                }
+            }
+        }
+    }
+
+    /// Resolves a dropped file and routes it through `iface`, or, with no lane, asks which
+    /// network to use ("Route <app> through…").
+    pub fn route_file(&mut self, path: String, iface: Option<&str>) {
+        let to = match iface {
+            Some(iface) => RouteTo::Lane {
+                iface: iface.into(),
+                held: false,
+                options: RouteOptions::default(),
+            },
+            None => RouteTo::Choose,
+        };
+        if self.demo {
+            self.route_resolved(demo_app(path), to);
             return;
         }
-        self.send(
-            "resolve_app",
-            json!({"path": path}),
-            None,
-            Vec::new(),
-            Some(iface.into()),
-        );
+        self.send("resolve_app", json!({"path": path}), None, Vec::new(), Some(to));
+    }
+}
+
+/// A sample-data stand-in for `resolve_app`.
+fn demo_app(path: String) -> App {
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(&path)
+        .trim_end_matches(".desktop")
+        .to_string();
+    App {
+        name,
+        path,
+        bindable: true,
+        ..App::default()
     }
 }
 
@@ -2532,21 +2705,17 @@ mod tests {
             state.drop_outcome(&row, &DropTarget::Lane("usb0".into())),
             DropOutcome::Reject("Not connected".into())
         );
-        let vlc = DragSource::App(app("/usr/bin/vlc"));
-        assert!(matches!(
-            state.drop_outcome(&vlc, &DropTarget::Lane("eth0".into())),
-            DropOutcome::Route { iface, .. } if iface == "eth0"
-        ));
-        assert_eq!(state.drop_outcome(&vlc, &DropTarget::Default), DropOutcome::Nothing);
-        assert_eq!(
-            state.drop_outcome(&vlc, &DropTarget::Lane("usb0".into())),
-            DropOutcome::Reject("Not connected".into())
-        );
+        // Files and apps that are not applications never become routes.
         let mut text = app("/home/me/notes.txt");
         text.bindable = false;
+        let (mut state, _requests) = (state, ());
         assert_eq!(
-            state.drop_outcome(&DragSource::App(text), &DropTarget::Lane("eth0".into())),
-            DropOutcome::Reject("Not an application".into())
+            state.route_app(text, "eth0", RouteOptions::default(), Instant::now()),
+            Err("Not an application".into())
+        );
+        assert_eq!(
+            state.route_app(app("/usr/bin/vlc"), "usb0", RouteOptions::default(), Instant::now()),
+            Err("Not connected".into())
         );
         // An old peer can't remove a bound route.
         let (old, _requests) = state_with("", false);

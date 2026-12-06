@@ -1,10 +1,9 @@
 mod actions;
+mod dashboard;
 mod dialogs;
 mod fixtures;
 pub(crate) mod memory;
-mod overlays;
 mod pages;
-mod routes;
 
 use crate::model::{Page, State};
 use rune::{
@@ -58,7 +57,7 @@ fn spacer() -> El {
     el().grow(1.0).min_w(0.0)
 }
 fn panel() -> El {
-    col().fill(ink(PANEL)).border(1.0, ink(LINE)).radius(6.0)
+    col().fill(ink(PANEL)).border(1.0, ink(LINE)).radius(8.0)
 }
 fn scroll(contents: El) -> El {
     contents
@@ -67,27 +66,6 @@ fn scroll(contents: El) -> El {
         })
         .min_h(0.0)
         .shrink()
-}
-
-/// A titled group box: a plain bordered frame with its title on top.
-fn group_box(key: &str, title: &str, header: Option<El>, body: El) -> El {
-    let mut top = row()
-        .gap(8.0)
-        .center_y()
-        .child(copy(title, 14.0, 680.0, TEXT).role("heading"));
-    if let Some(header) = header {
-        top = top.child(spacer()).child(header);
-    }
-    col()
-        .key(key.to_string())
-        .w_full()
-        .gap(10.0)
-        .padding(12.0)
-        .radius(4.0)
-        .border(1.0, ink(BORDER))
-        .fill(ink(PANEL))
-        .child(top)
-        .child(body)
 }
 
 #[derive(Clone, Copy)]
@@ -111,15 +89,6 @@ fn pressable(surface: El, label: &str, enabled: bool) -> El {
         })
 }
 
-fn colors(appearance: Button, enabled: bool) -> (&'static str, &'static str, &'static str, &'static str) {
-    match (appearance, enabled) {
-        (_, false) => (PANEL, LINE, FAINT, PANEL),
-        (Button::Primary, true) => (ACCENT, "#6278ff", "#ffffff", "#4966ff"),
-        (Button::Quiet, true) => (PANEL, BORDER, TEXT, HOVER),
-        (Button::Danger, true) => ("#261719", "#6c393c", RED, "#402322"),
-    }
-}
-
 fn button_tx(
     key: impl Into<String>,
     label: &str,
@@ -127,14 +96,19 @@ fn button_tx(
     enabled: bool,
     action: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let (fill, edge, color, hover) = colors(appearance, enabled);
+    let (fill, edge, color, hover) = match (appearance, enabled) {
+        (_, false) => (PANEL, LINE, FAINT, PANEL),
+        (Button::Primary, true) => (ACCENT, "#6278ff", "#ffffff", "#4966ff"),
+        (Button::Quiet, true) => (PANEL, BORDER, TEXT, HOVER),
+        (Button::Danger, true) => ("#261719", "#6c393c", RED, "#402322"),
+    };
     let button = pressable(
         row()
             .key(key.into())
-            .h(34.0)
+            .h(36.0)
             .px(12.0)
             .center()
-            .radius(4.0)
+            .radius(5.0)
             .border(1.0, ink(edge))
             .fill(ink(fill))
             .hover(ink(hover))
@@ -164,69 +138,6 @@ fn button(
     })
 }
 
-/// A 26 pt plain row button with a tooltip naming what it does.
-fn small_tx(
-    key: impl Into<String>,
-    label: &str,
-    help: &str,
-    enabled: bool,
-    action: impl Fn(&mut State, &mut Tx) + 'static,
-) -> El {
-    let (fill, edge, color, hover) = colors(Button::Quiet, enabled);
-    let button = pressable(
-        row()
-            .key(key.into())
-            .h(26.0)
-            .px(8.0)
-            .center()
-            .radius(4.0)
-            .border(1.0, ink(edge))
-            .fill(ink(fill))
-            .hover(ink(hover))
-            .child(copy(label, 12.0, 600.0, color)),
-        label,
-        enabled,
-    )
-    .help(help);
-    if enabled {
-        button.on_press_tx(move |state, tx| {
-            tx.instant();
-            action(state, tx);
-        })
-    } else {
-        button
-    }
-}
-
-fn checkbox(
-    key: impl Into<String>,
-    label: &str,
-    checked: bool,
-    enabled: bool,
-    action: impl Fn(&mut State, &mut Tx) + 'static,
-) -> El {
-    let mut item = row().key(key.into()).gap(8.0).center_y().child(
-        el().size(16.0, 16.0)
-            .radius(3.0)
-            .center()
-            .border(1.0, ink(if enabled { BORDER } else { LINE }))
-            .fill(ink(if checked && enabled { ACCENT } else { BG }))
-            .child(copy(if checked { "✓" } else { "" }, 11.0, 700.0, TEXT)),
-    );
-    if !label.is_empty() {
-        item = item.child(copy(label, 13.0, 550.0, if enabled { TEXT } else { FAINT }).wrap().min_w(0.0).shrink());
-    }
-    let item = pressable(item, label, enabled).role("checkbox").checked(checked);
-    if enabled {
-        item.on_press_tx(move |state, tx| {
-            tx.instant();
-            action(state, tx);
-        })
-    } else {
-        item
-    }
-}
-
 fn field(
     key: &str,
     label: &str,
@@ -234,61 +145,139 @@ fn field(
     edit: &TextEdit,
     access: fn(&mut State) -> &mut TextEdit,
 ) -> El {
-    let mut column = col().gap(6.0).min_w(0.0);
-    if !label.is_empty() {
-        column = column.child(copy(label, 13.0, 600.0, TEXT));
-    }
-    column.child(
-        text_input(edit, TextStyle::new(14.0, 400.0))
-            .key(key.to_string())
-            .label(if label.is_empty() { placeholder } else { label })
-            .single_line()
-            .h(34.0)
-            .w_full()
-            .padding(8.0)
-            .radius(4.0)
-            .border(1.0, ink(BORDER))
-            .fill(ink(BG))
-            .color(ink(TEXT))
-            .placeholder(placeholder, ink(FAINT))
-            .caret(ink(TEXT), ink(ACCENT))
-            .focus_ring(2.0, 2.0, ink(FOCUS))
-            .on_edit(access),
+    col()
+        .gap(6.0)
+        .min_w(0.0)
+        .child(copy(label, 13.0, 600.0, TEXT))
+        .child(
+            text_input(edit, TextStyle::new(14.0, 400.0))
+                .key(key.to_string())
+                .label(label)
+                .single_line()
+                .h(38.0)
+                .w_full()
+                .padding(10.0)
+                .radius(5.0)
+                .border(1.0, ink(BORDER))
+                .fill(ink(BG))
+                .color(ink(TEXT))
+                .placeholder(placeholder, ink(FAINT))
+                .caret(ink(TEXT), ink(ACCENT))
+                .focus_ring(2.0, 2.0, ink(FOCUS))
+                .on_edit(access),
+        )
+}
+
+fn badge(label: &str, color: &str) -> El {
+    row()
+        .h(22.0)
+        .px(7.0)
+        .gap(6.0)
+        .center_y()
+        .radius(4.0)
+        .fill(ink(color).alpha(0.09))
+        .child(el().size(5.0, 5.0).radius(3.0).fill(ink(color)))
+        .child(copy(label, 11.0, 700.0, color))
+}
+
+/// The VPN page's checkbox: a 18 pt box and a 14 pt label, the whole row pressable.
+pub(super) fn checkbox(
+    key: impl Into<String>,
+    label: &str,
+    checked: bool,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let item = pressable(
+        row()
+            .key(key.into())
+            .center_y()
+            .gap(8.0)
+            .child(
+                el().size(18.0, 18.0)
+                    .radius(4.0)
+                    .center()
+                    .border(1.0, ink(BORDER))
+                    .fill(ink(if checked { ACCENT } else { BG }))
+                    .child(copy(if checked { "✓" } else { "" }, 12.0, 700.0, TEXT)),
+            )
+            .child(copy(label, 14.0, 650.0, if enabled { TEXT } else { FAINT })),
+        label,
+        enabled,
     )
+    .role("checkbox")
+    .checked(checked);
+    if enabled {
+        item.on_press_tx(move |state: &mut State, tx| {
+            tx.instant();
+            action(state);
+        })
+    } else {
+        item
+    }
 }
 
 fn heading(label: &str, detail: &str) -> El {
     col()
         .gap(5.0)
         .min_w(0.0)
-        .child(copy(label, 28.0, 700.0, TEXT).role("heading"))
+        .child(copy(label, 35.0, 700.0, TEXT).role("heading"))
         .child(copy(detail, 14.0, 400.0, MUTED).wrap())
+}
+
+fn open_composer(state: &mut State, tx: &mut Tx) {
+    // The selected network starts chosen, so "Route an app" from a card's Details routes there.
+    let iface = match &state.selection {
+        Some(crate::model::Selection::Interface(name)) => Some(name.clone()),
+        _ => None,
+    }
+    .filter(|name| state.interface(name).is_some_and(crate::model::Interface::routable));
+    state.compose(iface);
+    tx.focus("app-search", true);
 }
 
 fn page_title(page: Page) -> (&'static str, &'static str) {
     match page {
         Page::Routes => (
-            "Routes",
-            "Each app uses the network it is routed through. Drag an app onto another network to move it.",
+            "Network routes",
+            "See which connection each application is using.",
+        ),
+        Page::Compose => (
+            "Route an app",
+            "Choose an application and the connection it should use.",
         ),
         Page::Vpn => (
             "VPN connections",
             "Connect a tunnel and choose which apps use it.",
         ),
-        Page::Settings => ("Settings", "Saved routes, authorization and diagnostics."),
+        Page::Settings => (
+            "Settings",
+            "Manage authorization, recovery, and diagnostics.",
+        ),
+        Page::Queue => (
+            "Launch queue",
+            "Review routing changes and launch queued apps together.",
+        ),
     }
 }
 
-fn nav_item(key: &str, label: &str, glyph: &str, page: Page, current: Page) -> El {
+fn nav_item(
+    key: &str,
+    label: &str,
+    glyph: &str,
+    page: Page,
+    current: Page,
+    count: Option<usize>,
+) -> El {
     let selected = page == current;
-    let item = row()
+    let mut item = row()
         .key(key.to_string())
-        .h(38.0)
+        .h(40.0)
         .w_full()
         .px(10.0)
         .gap(9.0)
         .center_y()
-        .radius(4.0)
+        .radius(5.0)
         .fill(if selected {
             ink(ACTIVE)
         } else {
@@ -302,6 +291,11 @@ fn nav_item(key: &str, label: &str, glyph: &str, page: Page, current: Page) -> E
             650.0,
             if selected { TEXT } else { MUTED },
         ));
+    if let Some(count) = count {
+        item = item
+            .child(spacer())
+            .child(mono(count.to_string(), 11.0, FOCUS));
+    }
     pressable(item, label, true).on_press_tx(move |state: &mut State, tx| {
         tx.instant();
         state.change_page(page);
@@ -321,28 +315,14 @@ fn brand(state: &State) -> El {
 }
 
 fn sidebar(state: &State) -> El {
+    let queued = state.jobs.iter().filter(|job| job.queued).count();
+    let pending = state
+        .jobs
+        .iter()
+        .filter(|job| job.queued && job.outcome.is_none())
+        .count();
     let windows = state.windows();
-    let mut nav = col()
-        .gap(5.0)
-        .child(nav_item("nav-routes", "Routes", "⇄", Page::Routes, state.page));
-    if !windows {
-        nav = nav.child(nav_item("nav-vpn", "VPN", "◇", Page::Vpn, state.page));
-    }
-    nav = nav.child(nav_item(
-        "nav-settings",
-        "Settings",
-        "⚙",
-        Page::Settings,
-        state.page,
-    ));
-    let (label, color) = match state.snapshot.as_ref() {
-        _ if state.demo => ("Sample data", FAINT),
-        _ if state.snapshot_error.is_some() => ("Reconnecting", AMBER),
-        Some(s) if s.daemon_connected => ("Live updates", GREEN),
-        Some(_) => ("Local updates", FAINT),
-        None => ("Connecting", FAINT),
-    };
-    col()
+    let mut rail = col()
         .w(184.0)
         .h_full()
         .padding(16.0)
@@ -350,74 +330,108 @@ fn sidebar(state: &State) -> El {
         .fill(ink(RAIL))
         .border_sides([0.0, 1.0, 0.0, 0.0], ink(LINE))
         .child(brand(state))
-        .child(nav)
+        .child({
+            let mut nav = col()
+                .gap(5.0)
+                .child(nav_item(
+                    "nav-routes",
+                    "Routes",
+                    "⇄",
+                    Page::Routes,
+                    state.page,
+                    None,
+                ));
+            if !windows {
+                nav = nav.child(nav_item("nav-vpn", "VPN", "◇", Page::Vpn, state.page, None));
+            }
+            nav = nav.child(nav_item(
+                "nav-settings",
+                "Settings",
+                "⚙",
+                Page::Settings,
+                state.page,
+                None,
+            ));
+            if queued > 0 || state.page == Page::Queue {
+                nav = nav.child(nav_item(
+                    "nav-queue",
+                    "Launch queue",
+                    "≡",
+                    Page::Queue,
+                    state.page,
+                    Some(pending),
+                ));
+            }
+            nav
+        })
         .child(spacer())
-        .child(rule())
-        .child(
-            row()
-                .gap(7.0)
-                .center_y()
-                .child(el().size(6.0, 6.0).radius(3.0).fill(ink(color)))
-                .child(copy(label, 12.0, 600.0, color)),
-        )
-}
-
-fn status_line(message: &str, color: &str) -> El {
-    copy(message, 13.0, 500.0, color)
-        .grow(1.0)
-        .min_w(0.0)
-        .wrap()
-}
-
-fn status(state: &State) -> Option<El> {
-    let mut lines = Vec::new();
-    if let Some(error) = &state.snapshot_error {
-        lines.push(row().center_y().gap(10.0).child(status_line(error, AMBER)));
-    }
-    if let Some(offer) = &state.offer {
-        let mut line = row()
-            .key("offer")
+        .child(rule());
+    let (label, color) = match state.snapshot.as_ref() {
+        _ if state.demo => ("Sample data", FAINT),
+        _ if state.snapshot_error.is_some() => ("Reconnecting", AMBER),
+        Some(s) if s.daemon_connected => ("Live updates", GREEN),
+        Some(_) => ("Local updates", FAINT),
+        None => ("Connecting", FAINT),
+    };
+    rail = rail.child(
+        row()
+            .gap(7.0)
             .center_y()
-            .gap(10.0)
-            .child(status_line(&offer.text, FOCUS));
-        if !offer.undo.is_empty() {
-            line = line.child(small_tx("undo", "Undo", "Undo this change (Ctrl+Z)", true, |s, _| s.undo()));
-        }
-        lines.push(line.child(small_tx("dismiss-offer", "Dismiss", "Hide this message", true, |s, _| {
-            s.offer = None
-        })));
-    }
-    if let Some(busy) = state.busy() {
-        lines.push(row().center_y().gap(10.0).child(status_line(busy, FOCUS)));
-    } else if let Some((message, problem)) = &state.status {
-        lines.push(
-            row()
-                .center_y()
-                .gap(10.0)
-                .child(status_line(message, if *problem { AMBER } else { FOCUS }))
-                .child(small_tx("dismiss-status", "Dismiss", "Hide this message", true, |s, _| {
-                    s.status = None
-                })),
-        );
-    }
-    if lines.is_empty() {
-        return None;
-    }
-    let problem = state.snapshot_error.is_some()
-        || (state.offer.is_none()
-            && state.busy().is_none()
-            && state.status.as_ref().is_some_and(|(_, p)| *p));
+            .child(el().size(6.0, 6.0).radius(3.0).fill(ink(color)))
+            .child(copy(label, 12.0, 600.0, color)),
+    );
+    rail
+}
+
+/// The status line at the bottom: a connection problem, the operation running, a change that
+/// can be undone ("Firefox moved to Wi-Fi.  Undo  Dismiss"), or the last result.
+fn status(state: &State) -> Option<El> {
+    let error = state.snapshot_error.as_deref().map(|message| (message, true));
+    let busy = state.busy().map(|label| (label, false));
+    let offer = state.offer.as_ref().map(|offer| (offer.text.as_str(), false));
+    let action = state
+        .status
+        .as_ref()
+        .map(|(message, problem)| (message.as_str(), *problem));
+    let (message, problem) = error.or(busy).or(offer).or(action)?;
     let color = if problem { AMBER } else { FOCUS };
-    Some(
-        col()
-            .gap(6.0)
-            .padding(8.0)
-            .radius(4.0)
-            .border(1.0, ink(color).alpha(0.18))
-            .fill(ink(color).alpha(0.065))
-            .role("status")
-            .children(lines),
-    )
+    let mut bar = row()
+        .center_y()
+        .gap(12.0)
+        .padding(9.0)
+        .radius(5.0)
+        .border(1.0, ink(color).alpha(0.18))
+        .fill(ink(color).alpha(0.065))
+        .role("status")
+        .child(
+            copy(message, 13.0, 500.0, color)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        );
+    if error.is_none() && busy.is_none() {
+        if state.offer.as_ref().is_some_and(|offer| !offer.undo.is_empty()) {
+            bar = bar.child(
+                button("undo", "Undo", Button::Quiet, true, |s| s.undo())
+                    .help("Undo this change (Ctrl+Z)"),
+            );
+        }
+        let offered = offer.is_some();
+        bar = bar.child(button(
+            "dismiss-status",
+            "Dismiss",
+            Button::Quiet,
+            true,
+            move |s| {
+                if offered {
+                    s.offer = None;
+                } else {
+                    s.status = None;
+                }
+            },
+        ));
+    }
+    Some(bar)
 }
 
 pub fn view(state: &State, ctx: &mut Cx<State>) -> El {
@@ -431,10 +445,19 @@ pub fn view(state: &State, ctx: &mut Cx<State>) -> El {
     let header = if state.page != Page::Routes {
         title_block
     } else {
-        let actions = row().gap(8.0).child(button("refresh", "Refresh", Button::Quiet, true, |s| {
-            s.request("snapshot", json!({"force": true}));
-            s.request("apps", json!({}));
-        }));
+        let actions = row()
+            .gap(8.0)
+            .child(button("refresh", "Refresh", Button::Quiet, true, |s| {
+                s.request("snapshot", json!({"force": true}));
+                s.request("apps", json!({}));
+            }))
+            .child(button_tx(
+                "route-app",
+                "+  Route an app",
+                Button::Primary,
+                true,
+                open_composer,
+            ));
         if state.narrow {
             col().gap(13.0).child(title_block).child(actions)
         } else {
@@ -446,14 +469,16 @@ pub fn view(state: &State, ctx: &mut Cx<State>) -> El {
         }
     };
     let content = match state.page {
-        Page::Routes => routes::routes(state),
+        Page::Routes => dashboard::routes(state),
+        Page::Compose => pages::composer(state),
+        Page::Queue => pages::queue(state),
         Page::Vpn => pages::vpn(state),
         Page::Settings => pages::settings(state),
     };
     let mut body = col()
         .w_full()
         .padding(if state.narrow { 19.0 } else { 28.0 })
-        .gap(18.0)
+        .gap(21.0)
         .child(header);
     if let Some(snapshot) = &state.snapshot
         && !snapshot.dependencies.is_empty()
@@ -491,6 +516,7 @@ pub fn view(state: &State, ctx: &mut Cx<State>) -> El {
         .fill(ink(BG))
         .child(sidebar(state))
         .child(main);
+    let windows = state.windows();
     let mut root = col()
         .key("intermux")
         .w_full()
@@ -511,14 +537,23 @@ pub fn view(state: &State, ctx: &mut Cx<State>) -> El {
                 s.narrow = narrow;
             }
         })
+        // An app dropped from the desktop, a file manager or the app menu anywhere but a
+        // network card: "Route <app> through…".
+        .on_drop_files(|s: &mut State, files, _| actions::drop_files(s, None, files))
+        .accepts_files(move |path| actions::is_app_file(windows, path, actions::is_executable))
+        .on_drop_rejected(|s: &mut State, _, _| {
+            s.file_hover = None;
+            s.status = Some(("Not an application. Drop a program or its shortcut.".into(), true));
+        })
         .child(screen);
-    for layer in overlays::layers(state, ctx) {
+    for layer in dashboard::drag_layers(state) {
         root = root.child(layer);
     }
     if state.dialog.is_some() {
-        root = root.child(dialogs::overlay(state));
+        root.child(dialogs::overlay(state))
+    } else {
+        root
     }
-    root
 }
 
 /// Asks for wake-ups for the timed things: the next batch, the Undo offer and the ui.json write.
@@ -545,20 +580,16 @@ pub fn poll(state: &mut State, _clock: f64, tx: &mut Tx) -> bool {
 
 pub fn on_key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
-        if state.picker.is_some() || state.popover.is_some() {
-            tx.instant();
-            state.picker = None;
-            state.popover = None;
-            return true;
-        }
-        if state.drag.take().is_some() {
-            return true;
-        }
-        return false;
+        return actions::escape(state, tx);
     }
     if state.dialog.is_some() || state.page != Page::Routes {
         if matches!(event.key, Key::Function(5)) {
             state.request("snapshot", json!({"force": true}));
+            return true;
+        }
+        // Ctrl+Z undoes from every page.
+        if state.dialog.is_none() && event.key == Key::Command('z') {
+            state.undo();
             return true;
         }
         return false;
