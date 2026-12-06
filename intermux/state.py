@@ -49,6 +49,9 @@ class Binding:
     created_at: str = ""             # ISO 8601 UTC
     pid: Optional[int] = None        # pid of the launched process (session leader); None in old state
     uid: Optional[int] = None        # requesting user; old bindings fall back to their live pid
+    restore: bool = True             # put the route back when its network returns (per-route flag)
+    network: Optional[str] = None    # network name (SSID) the route belongs to, when the link is Wi-Fi
+    released: bool = False           # taken off its route but still running: leaves through the default network
 
 
 @dataclass
@@ -66,6 +69,40 @@ class Adoption:
     pids: List[int] = field(default_factory=list)   # snapshot at adoption time
     created_at: str = ""     # ISO 8601 UTC
     origins: Dict[str, str] = field(default_factory=dict)   # pid -> original cgroup v2 path
+    restore: bool = True     # put the route back when its network returns (per-route flag)
+    network: Optional[str] = None   # network name (SSID) the route belongs to, when the link is Wi-Fi
+    paused: bool = False     # its network is away: traffic is blocked until it returns
+    egress: Optional[str] = None    # interface it leaves through when that is not `iface` (same network, new name)
+
+
+@dataclass
+class SavedRoute:
+    """A route a user saved, as far as root needs it: to start-route an app and to know its restore flag."""
+    uid: int
+    iface: str
+    app: str
+    restore: bool = True
+    network: Optional[str] = None
+
+
+@dataclass
+class Event:
+    """Something the watcher did that the user's window turns into a notice. Kept in a short ring."""
+    id: int
+    uid: int
+    kind: str                # "paused" | "restored" | "removed"
+    iface: str
+    app: str
+    name: str
+    network: Optional[str] = None
+    at: str = ""
+
+
+MAX_EVENTS = 50
+MAX_SAVED_ROUTES = 400
+EVENT_KINDS = ("paused", "restored", "removed")
+DEFAULT_EGRESS = "*default"      # egress value of a lane whose apps were taken off their route
+USER_SETTING_KEYS = ("auto_restore", "route_on_start")
 
 
 @dataclass
@@ -77,12 +114,38 @@ class State:
     adoptions: List[Adoption] = field(default_factory=list)
     dns: Dict[str, List[str]] = field(default_factory=dict)   # iface -> DNS servers chosen by hand
     limits: Dict[str, Dict[str, Optional[float]]] = field(default_factory=dict)  # iface -> {"down", "up"} Mbit/s
+    # iface -> where that interface's namespace really leaves: another interface (the same network under a new
+    # name), DEFAULT_EGRESS (its apps were taken off the route), or "" (its network is away: blocked). Absent
+    # means the namespace leaves through the interface itself.
+    egress: Dict[str, str] = field(default_factory=dict)
+    user_settings: Dict[str, Dict[str, bool]] = field(default_factory=dict)   # uid -> {auto_restore, route_on_start}
+    saved_routes: List[SavedRoute] = field(default_factory=list)
+    events: List[Event] = field(default_factory=list)
+    last_event_id: int = 0
 
     def forget_iface(self, iface: str) -> None:
         """Drop everything kept per interface once its namespace is gone."""
         self.subnets.pop(iface, None)
         self.dns.pop(iface, None)
         self.limits.pop(iface, None)
+        self.egress.pop(iface, None)
+
+    def setting(self, uid: int, key: str) -> bool:
+        """A user's route setting; auto_restore defaults to on, route_on_start to off."""
+        value = self.user_settings.get(str(uid), {}).get(key)
+        return value if isinstance(value, bool) else key == "auto_restore"
+
+    def add_event(self, uid: int, kind: str, iface: str, app: str, name: str, network: Optional[str]) -> Event:
+        self.last_event_id += 1
+        event = Event(self.last_event_id, uid, kind, iface, app, name, network,
+                      time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()))
+        self.events = (self.events + [event])[-MAX_EVENTS:]
+        return event
+
+    def upsert_saved_route(self, uid: int, iface: str, app: str, restore: bool, network: Optional[str]) -> None:
+        self.saved_routes = [r for r in self.saved_routes if not (r.uid == uid and r.iface == iface and r.app == app)]
+        self.saved_routes.append(SavedRoute(uid, iface, app, restore, network))
+        self.saved_routes = self.saved_routes[-MAX_SAVED_ROUTES:]
 
     def bindings_for_iface(self, iface: str) -> List[Binding]:
         return [b for b in self.bindings if b.iface == iface]
@@ -140,6 +203,8 @@ def state_from_dict(data: Dict[str, Any]) -> State:
                 adoptions.append(adoption)
 
     ip_prev = data.get("ip_forward_prev")
+    last_event_id = _to_int(data.get("last_event_id"), 0)
+    events = _events_from_list(data.get("events"))
     return State(
         version=_to_int(data.get("version"), 1),
         subnets=subnets,
@@ -148,7 +213,84 @@ def state_from_dict(data: Dict[str, Any]) -> State:
         adoptions=adoptions,
         dns=_dns_from_dict(data.get("dns")),
         limits=_limits_from_dict(data.get("limits")),
+        egress=_egress_from_dict(data.get("egress")),
+        user_settings=_user_settings_from_dict(data.get("user_settings")),
+        saved_routes=_saved_routes_from_list(data.get("saved_routes")),
+        events=events,
+        last_event_id=max(last_event_id, max((e.id for e in events), default=0)),
     )
+
+
+def valid_network_name(value: Any) -> bool:
+    """A Wi-Fi network name as stored: 1 to 128 characters, no control characters."""
+    return (isinstance(value, str) and 1 <= len(value) <= 128 and value.isprintable()
+            and "\x00" not in value)
+
+
+def _egress_from_dict(raw: Any) -> Dict[str, str]:
+    found: Dict[str, str] = {}
+    if not isinstance(raw, dict):
+        return found
+    for iface, dev in raw.items():
+        if (isinstance(iface, str) and _IFACE_NAME_RE.fullmatch(iface) and iface not in (".", "..")
+                and isinstance(dev, str)
+                and (dev in ("", DEFAULT_EGRESS)
+                     or (_IFACE_NAME_RE.fullmatch(dev) is not None and dev not in (".", "..")))):
+            found[iface] = dev
+        else:
+            log.warning("ignoring malformed egress entry: %r -> %r", iface, dev)
+    return found
+
+
+def _user_settings_from_dict(raw: Any) -> Dict[str, Dict[str, bool]]:
+    found: Dict[str, Dict[str, bool]] = {}
+    if not isinstance(raw, dict):
+        return found
+    for uid, item in raw.items():
+        if not (isinstance(uid, str) and uid.isdigit() and isinstance(item, dict)):
+            log.warning("ignoring malformed user settings entry: %r", uid)
+            continue
+        found[uid] = {key: item[key] for key in USER_SETTING_KEYS if isinstance(item.get(key), bool)}
+    return found
+
+
+def _saved_routes_from_list(raw: Any) -> List[SavedRoute]:
+    found: List[SavedRoute] = []
+    if not isinstance(raw, list):
+        return found
+    for item in raw[:MAX_SAVED_ROUTES]:
+        if not isinstance(item, dict):
+            continue
+        uid, iface, app = item.get("uid"), item.get("iface"), item.get("app")
+        network = item.get("network")
+        if (type(uid) is int and uid >= 0 and isinstance(iface, str) and _IFACE_NAME_RE.fullmatch(iface)
+                and iface not in (".", "..") and isinstance(app, str) and app.startswith("/")
+                and (network is None or valid_network_name(network))):
+            restore = item.get("restore")
+            found.append(SavedRoute(uid, iface, app, restore if isinstance(restore, bool) else True, network))
+        else:
+            log.warning("ignoring malformed saved route: %r", item)
+    return found
+
+
+def _events_from_list(raw: Any) -> List[Event]:
+    found: List[Event] = []
+    if not isinstance(raw, list):
+        return found
+    for item in raw[-MAX_EVENTS:]:
+        if not isinstance(item, dict):
+            continue
+        ident, uid = item.get("id"), item.get("uid")
+        network = item.get("network")
+        if (type(ident) is int and ident > 0 and type(uid) is int and uid >= 0
+                and item.get("kind") in EVENT_KINDS and isinstance(item.get("iface"), str)
+                and isinstance(item.get("app"), str) and (network is None or valid_network_name(network))):
+            found.append(Event(ident, uid, item["kind"], item["iface"], item["app"],
+                               str(item.get("name") or os.path.basename(item["app"])), network,
+                               str(item.get("at") or "")))
+        else:
+            log.warning("ignoring malformed event: %r", item)
+    return found
 
 
 def _dns_from_dict(raw: Any) -> Dict[str, List[str]]:
@@ -229,6 +371,7 @@ def _binding_from_dict(item: Any) -> Optional[Binding]:
     app = str(item["app"])
     raw_uid = item.get("uid")
     uid = raw_uid if type(raw_uid) is int and raw_uid >= 0 else None
+    network = item.get("network")
     return Binding(
         iface=str(item["iface"]),
         app=app,
@@ -242,6 +385,9 @@ def _binding_from_dict(item: Any) -> Optional[Binding]:
         created_at=str(item.get("created_at") or ""),
         pid=pid,
         uid=uid,
+        restore=item["restore"] if isinstance(item.get("restore"), bool) else True,
+        network=network if valid_network_name(network) else None,
+        released=item["released"] if isinstance(item.get("released"), bool) else False,
     )
 
 
@@ -303,6 +449,11 @@ def _adoption_from_dict(item: Any) -> Optional[Adoption]:
         pids=pids,
         created_at=str(item.get("created_at") or ""),
         origins=origins,
+        restore=item["restore"] if isinstance(item.get("restore"), bool) else True,
+        network=item["network"] if valid_network_name(item.get("network")) else None,
+        paused=item["paused"] if isinstance(item.get("paused"), bool) else False,
+        egress=(item["egress"] if isinstance(item.get("egress"), str) and _IFACE_NAME_RE.fullmatch(item["egress"])
+                and item["egress"] not in (".", "..") else None),
     )
 
 

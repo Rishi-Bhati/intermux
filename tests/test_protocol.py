@@ -42,6 +42,9 @@ class ValidRequestTests(unittest.TestCase):
                 "env": {},
                 "dns": "keep",
                 "limit": None,
+                "restore": True,
+                "network": None,
+                "auto_restore": None,
             },
         )
 
@@ -142,6 +145,10 @@ class ValidRequestTests(unittest.TestCase):
             "remove_namespace": {"iface": "eth0"},
             "reconnect": {},
             "move_app": {"iface": "wlan0", "app": "/usr/bin/x", "to": "eth0"},
+            "remove_route": {"iface": "wlan0", "app": "/usr/bin/x"},
+            "restore_route": {"iface": "wlan0", "app": "/usr/bin/x"},
+            "set_route_options": {},
+            "restore_now": {"iface": "wlan0"},
         }
         self.assertEqual(set(examples), set(ACTIONS))
         for action, params in examples.items():
@@ -373,7 +380,8 @@ class AdoptActionTests(unittest.TestCase):
         self.assertEqual(action, "batch")
         self.assertEqual(params["ops"][0]["running_policy"], "separate")
         self.assertEqual(params["ops"][0]["env"], {})
-        self.assertEqual(params["ops"][1], {"op": "adopt", "iface": "wlan0", "app": "/usr/bin/y"})
+        self.assertEqual(params["ops"][1], {"op": "adopt", "iface": "wlan0", "app": "/usr/bin/y", "restore": True,
+                                            "network": None, "auto_restore": None})
 
     def test_batch_rejects_bad_input(self):
         good = {"op": "bind", "iface": "eth0", "app": "/usr/bin/x"}
@@ -399,7 +407,8 @@ class AdoptActionTests(unittest.TestCase):
     def test_adopt_accepted(self):
         action, params = validate_request(req("adopt", {"iface": "wlan0", "app": "/usr/bin/firefox"}))
         self.assertEqual(action, "adopt")
-        self.assertEqual(params, {"iface": "wlan0", "app": "/usr/bin/firefox"})
+        self.assertEqual(params, {"iface": "wlan0", "app": "/usr/bin/firefox", "restore": True, "network": None,
+                                  "auto_restore": None})
 
     def test_adopt_rejects_bad_params(self):
         for params in ({"iface": "wlan0"}, {"app": "/usr/bin/x"}, {"iface": "a b", "app": "/usr/bin/x"},

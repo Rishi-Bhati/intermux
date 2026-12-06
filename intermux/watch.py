@@ -4,6 +4,10 @@ Runs as a systemd service (packaging/linux/intermux-watch.service) or as `interm
 Each pass is the same as "Teardown idle": a binding with no processes left in its namespace is removed,
 and its routing, NAT rules and namespace go with it once no other application uses that interface.
 
+Each pass also keeps saved routes in step with their networks (engine.restore_pass: put a route back when its
+network returns, keep it blocked while it is away, or take it off the route when the user does not want it
+restored) and, for users who turned it on, moves newly started processes of a saved app onto its route.
+
 A pass first runs a cheap, lock-free check (one stat per process, no state write). The full teardown,
 which takes the state lock, scans /proc several times and rewrites the state file, only runs when
 that check finds something idle. Without the check the watcher would fsync the state file every pass.
@@ -16,15 +20,15 @@ import os
 import signal
 import threading
 import time
-from typing import Any, Callable, Dict, Iterable, Optional, Set
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
-from intermux import config, engine, state
+from intermux import config, engine, restore, state
 from intermux.system import adopt as adopt_sys
 from intermux.system import netinfo, procs
 
 log = logging.getLogger("intermux.watch")
 
-DEFAULT_INTERVAL = 3.0
+DEFAULT_INTERVAL = 2.0       # also the polling interval of route_on_start
 
 
 def live_netns_inodes(proc_dir: str = "/proc") -> Set[int]:
@@ -93,6 +97,71 @@ def refresh_adoption_routes() -> Dict[str, Any]:
     return {"refreshed_adoptions": slots} if slots else {}
 
 
+def _has_live_routes() -> bool:
+    st = state.load_state(config.STATE_FILE)
+    return any(not b.released for b in st.bindings) or bool(st.adoptions)
+
+
+_gone: Dict[Any, float] = {}
+
+
+def _restore_pass() -> Dict[str, Any]:
+    return engine.restore_pass(gone=_gone)
+
+
+def start_users(st: state.State) -> Set[int]:
+    """Users who turned route_on_start on and have a saved route with restore on. Pure."""
+    return {r.uid for r in st.saved_routes if r.restore and st.setting(r.uid, "route_on_start")}
+
+
+class StartScanner:
+    """Finds processes that appeared since the last pass, cheaply: one directory listing, and a stat, a link read
+    and a read of `comm` only for each new process of a user in `uids`. The first pass only records what
+    runs, so apps that were already open are not touched."""
+
+    def __init__(self, proc_dir: str = "/proc") -> None:
+        self.proc_dir = proc_dir
+        self.seen: Optional[Set[int]] = None
+
+    def scan(self, uids: Set[int]) -> List[restore.NewProc]:
+        try:
+            pids = {int(entry) for entry in os.listdir(self.proc_dir) if entry.isdigit()}
+        except OSError:
+            return []
+        first, previous = self.seen is None, self.seen or set()
+        self.seen = pids
+        if first or not uids:
+            return []
+        found: List[restore.NewProc] = []
+        for pid in sorted(pids - previous):
+            try:
+                uid = os.stat(f"{self.proc_dir}/{pid}").st_uid
+            except OSError:
+                continue
+            if uid not in uids:
+                continue
+            try:
+                exe = os.path.realpath(os.readlink(f"{self.proc_dir}/{pid}/exe"))
+            except OSError:
+                exe = ""
+            try:
+                with open(f"{self.proc_dir}/{pid}/comm", "rb") as fh:
+                    comm = fh.read().decode("utf-8", errors="replace").rstrip("\n")
+            except OSError:
+                comm = ""
+            found.append(restore.NewProc(pid, uid, exe, comm))
+        return found
+
+
+_scanner = StartScanner()
+
+
+def _new_processes() -> List[restore.NewProc]:
+    """New processes that could match a saved route; the state is read only when someone wants route_on_start."""
+    st = state.load_state(config.STATE_FILE)
+    return _scanner.scan(start_users(st))
+
+
 FULL_REFRESH_EVERY = 60.0     # seconds between re-checks of NAT, forwarding and firewalld (costlier)
 _last_full = [float("-inf")]
 
@@ -110,7 +179,11 @@ def run_once(teardown: Optional[Callable[[], Dict[str, Any]]] = None,
              refresh: Optional[Callable[[], Dict[str, Any]]] = None, *,
              check: Optional[Callable[[], bool]] = None,
              routes: Optional[Callable[[], bool]] = None,
-             refresh_adoptions: Optional[Callable[[], Dict[str, Any]]] = None) -> Dict[str, Any]:
+             refresh_adoptions: Optional[Callable[[], Dict[str, Any]]] = None,
+             restore_routes: Optional[Callable[[], Dict[str, Any]]] = None,
+             live: Optional[Callable[[], bool]] = None,
+             new_processes: Optional[Callable[[], List[restore.NewProc]]] = None,
+             route_new: Optional[Callable[[List[restore.NewProc]], Dict[str, Any]]] = None) -> Dict[str, Any]:
     """One pass: tear down idle bindings, then re-add policy routes the kernel dropped.
 
     `check` (default: the cheap idle check) decides whether teardown runs; `routes` (default: state has
@@ -119,21 +192,33 @@ def run_once(teardown: Optional[Callable[[], Dict[str, Any]]] = None,
     """
     idle = (check or _default_check)()
     want_refresh = (routes or _has_routes)()
-    if not idle and not want_refresh:
+    want_restore = (live or _has_live_routes)()
+    started = (new_processes or _new_processes)()
+    if not idle and not want_refresh and not want_restore and not started:
         return {}
     teardown = teardown or engine.teardown_idle
     refresh = refresh or _refresh_routes
     refresh_adoptions = refresh_adoptions or refresh_adoption_routes
+    restore_routes = restore_routes or _restore_pass
+    route_new = route_new or engine.route_new_processes
     report: Dict[str, Any] = {}
     with state.state_lock():
         if idle:
             report.update(teardown())
+        if want_restore:
+            report.update(restore_routes())
         if want_refresh:
             report.update(refresh())
             report.update(refresh_adoptions())
+        if started:
+            report.update(route_new(started))
     removed = report.get("removed") or []
     if removed:
         log.info("released idle bindings: %s", ", ".join(str(r) for r in removed))
+    for key, label in (("restored", "put back"), ("paused", "paused"), ("removed", "taken off their route"),
+                       ("routed_on_start", "routed on start")):
+        if report.get(key):
+            log.info("%s: %s", label, ", ".join(str(r) for r in report[key]))
     torn = report.get("torn_down_ifaces") or []
     if torn:
         log.info("removed routing for: %s", ", ".join(str(t) for t in torn))

@@ -261,7 +261,8 @@ class ServerDispatchTests(unittest.TestCase):
             "remove_namespace": ({"iface": "wlan0"}, "remove_namespace"),
             "reconnect": ({}, "refresh_routes"),
             "restart_app": ({"iface": "wlan0", "app": "/usr/bin/x", "env": {}}, "restart_app"),
-            "move_app": ({"iface": "wlan0", "app": "/usr/bin/x", "to": "eth0", "env": {}}, "move_app"),
+            "move_app": ({"iface": "wlan0", "app": "/usr/bin/x", "to": "eth0", "env": {}, "running_policy": "close",
+                         "restore": True, "network": None}, "move_app"),
         }
         for action, (params, target) in calls.items():
             with self.subTest(action=action), \
