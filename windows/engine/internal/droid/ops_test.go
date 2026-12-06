@@ -183,3 +183,18 @@ func TestHTTPBodyAndDNSParsing(t *testing.T) {
 		t.Fatal("wrong id accepted")
 	}
 }
+
+func TestANewPlatformGetsTheFullState(t *testing.T) {
+	e := newEnv(t)
+	e.nets(cell("rmnet0", "Jio", 200))
+	e.route("rmnet0", "app", appUID)
+	e.plat.take()
+	e.core.syncPlatform()
+	if got := e.plat.take(); len(got) != 0 {
+		t.Fatalf("nothing changed, yet %q", got)
+	}
+	fresh := newFakePlatform()
+	e.core.SetPlatform(fresh)
+	e.core.syncPlatform()
+	eqList(t, "new platform", fresh.take(), []string{"hold cellular true", `apply ["app"]`})
+}

@@ -88,6 +88,7 @@ type Core struct {
 	syncDirty bool
 	applied   []string // nil until the first ApplyRoutedApps
 	held      map[string]bool
+	resync    atomic.Bool // a new platform: send everything again
 }
 
 type platformBox struct{ p Platform }
@@ -182,8 +183,12 @@ func (c *Core) platform() Platform {
 	return nil
 }
 
-// SetPlatform replaces the platform (a re-Init from a new service instance).
-func (c *Core) SetPlatform(p Platform) { c.plat.Store(&platformBox{p}) }
+// SetPlatform replaces the platform (a re-Init from a new service instance). The next sync
+// sends the allowed apps and the network holds again, since the new side has neither.
+func (c *Core) SetPlatform(p Platform) {
+	c.plat.Store(&platformBox{p})
+	c.resync.Store(true)
+}
 
 func (c *Core) logf(level int, format string, args ...any) {
 	if p := c.platform(); p != nil {
@@ -440,6 +445,10 @@ func (c *Core) syncOnce() {
 	p := c.platform()
 	if p == nil {
 		return
+	}
+	if c.resync.Swap(false) {
+		c.applied = nil
+		c.held = map[string]bool{}
 	}
 	c.mu.RLock()
 	apps, hold := c.desiredLocked()
