@@ -34,10 +34,16 @@ Living document. Update it at every milestone. Anything not known yet is marked 
 | CI test fix | 827b444 | Two engine tests (SOCKS, idle teardown) no longer touch the host network, so they pass on the GitHub windows-latest runner. That runner failed on the earlier push. |
 | **Merge 684fded (ux-ui)** | 684fded | One routes table with row buttons; Default network row; Launch queue and Compose pages removed; Add app popup on each lane; undo notices; remembered "already running" choice; drag and drop (in-app and OS file drops); context menu (native on Windows, in-app elsewhere); keyboard shortcuts; Settings "Saved routes" box and Recently removed table; ui.json for window state. After the merge: 119 Rust tests pass, and the Windows cargo check in Docker passes. Every op the UI sends is accepted by the Windows bridge. Decisions are in `docs/ux-v3-spec.md` under "Decisions by UX-U". |
 | **Commit d0e3c48** | d0e3c48 | CI fix. The uninstall smoke step now ends with exit 0. The previous CI run showed the build, all Go tests on windows-latest and the install smoke test passing; only that step's exit code was wrong. |
-| **Commit c91dc25** | c91dc25 | Version bumped to 3.0.0-beta.2 in the Rust crates and the Go engine. Needed because the Windows setup screen only reinstalls the engine when the version differs from the installed one. Still to bump after the ux-linux merge: `intermux/config.py` VERSION and `rust/intermux-common/src/protocol.rs` DAEMON_VERSION. |
-| **Windows test build 3.0.0-beta.2** | Windows partition | Built from 684fded + c91dc25. Size 63,116,552 bytes, sha256 `0a93e115e7d1c4ba591667a93672919e504e6a9e2aeb5ab8fc1ce72d15ce5dd5`. Staged at `/run/media/rishi/1452477D5247629A/Users/Open/tests/InterMux-3.0.0-beta.2/` (that is `C:\Users\Open\tests\InterMux-3.0.0-beta.2\` on Windows). The engine and wintun.dll are embedded. The new UI strings are present. |
+| **Commit c91dc25** | c91dc25 | Version bumped to 3.0.0-beta.2 in the Rust crates and the Go engine. Needed because the Windows setup screen only reinstalls the engine when the version differs from the installed one. The Linux and daemon versions were bumped later, in fd987ff. |
+| **Windows test build 3.0.0-beta.2** | Windows partition | Built from 684fded + c91dc25. Size 63,116,552 bytes, sha256 `0a93e115e7d1c4ba591667a93672919e504e6a9e2aeb5ab8fc1ce72d15ce5dd5`. Staged at `/run/media/rishi/1452477D5247629A/Users/Open/tests/InterMux-3.0.0-beta.2/` (that is `C:\Users\Open\tests\InterMux-3.0.0-beta.2\` on Windows). The engine and wintun.dll are embedded. The new UI strings are present. It predates the UI fixes from the Linux test. |
 | **feat/windows-v3 pushed** | origin at c91dc25 | Pushed to origin on 2026-12-06. |
 | Merge of ux-win | a8d080b | Windows backend for the v3 UX contract: Wi-Fi SSID per adapter via the Windows WLAN API; per-route `restore`/`network`/`waiting`; new engine pipe actions `set_route_options`, `remove_route`, `pin_exe`/`unpin_exe`, `events`; network watcher every 2 s (wait and block / resume / move to another adapter on the same SSID / remove when restore is off); engine route state persisted in `%ProgramData%\InterMux\routes-state.json`; per-user saved routes store at `%LOCALAPPDATA%\InterMux\routes.json` (logic in `rust/intermux-ui/src/wincore/routes.rs`); all new snapshot fields and ops from the spec; the setup check now also requires `wintun.dll`. Checks passed after the merge: Go Windows build+vet, Linux build+tests, Rust `cargo test` (86 tests). Decisions are recorded in `docs/ux-v3-spec.md` under "Decisions by UX-W". |
+| **Merge 5dd249c (ux-linux)** | 5dd249c | Linux backend for saved routes, auto-restore and the new route ops. Checks: 944 Python tests pass; Docker e2e `tests/e2e/restore-e2e.sh` ALL OK (69 checks, re-run by the orchestrator after the merge). |
+| **Commits fd987ff and 240e9d7** | fd987ff, 240e9d7 | Linux package version (`intermux/config.py` VERSION) and daemon protocol version (`rust/intermux-common/src/protocol.rs` DAEMON_VERSION) bumped to 3.0.0-beta.2. The daemon tests now compare against the version constant instead of a hard-coded string. |
+| **Commit a98e09b** | a98e09b | Windows CI found a real Windows-only test failure, `TestCorruptStateIsKeptAsBad`. The state folder is locked down at start, so a test file with inherited permissions could not be renamed. The test now writes the file with protected permissions. CI result for a98e09b: TBD. |
+| **Linux host test (2026-12-06, about 09:20–09:30)** | No commit (manual test) | Real bridge, a root helper (through a sudo-based pkexec stand-in), the dev watcher run as root, and a test uplink. 28 of 29 scripted checks passed through the bridge. The one "failure" was a bug in the test script; the log shows no leak. Verified: route; remove route without restart; undo. Auto-restore on: pause with no leak, resume in about 3–6 s. Auto-restore off: falls back to the default network. Stop keeps the saved route; start_app. Saved routes survive a bridge restart. route_on_start. Move with adopt for an adopted app. Forget. |
+| **Real window test on Linux (Xvfb :99, xdotool)** | No commit (manual test) | Verified: SSID lane title; row buttons; one-click Remove route plus the Undo notice; Settings → Recently removed → Restore; drag a row onto another lane (ghost row, highlight, "Drop to move" text, running-app chooser); drag onto Default network = remove route, and Ctrl+Z undo; "Waiting for …" lane plus notices when the link drops and returns; Add app popup; row ⋯ menu. |
+| **Found: Linux live-move gap** | Found in the Linux host test | On Linux, "Move without restarting" fails with `needs_restart` for apps InterMux started. This is a parity gap, since Windows can do it. Open: UX-L2 and UX-U2 started (see Workers). |
 
 ## Tester findings (2026-12-06)
 
@@ -55,15 +61,17 @@ Living document. Update it at every milestone. Anything not known yet is marked 
 
 ## Workers (started 2026-12-06)
 
-Each worker runs in its own git worktree under `~/.t3/worktrees/intermux/`, branched from 4003ed7. To find a worker's worktree: `git worktree list` and look for the branch name.
+UX-U, UX-L and UX-W each ran in its own git worktree under `~/.t3/worktrees/intermux/`, branched from 4003ed7. UX-L2 and UX-U2 are branched from 240e9d7. To find a worker's worktree: `git worktree list` and look for the branch name.
 
-Shared rules for all three: `~/.cache/intermux-v3-specs/ux-common.md`.
+Shared rules for all workers: `~/.cache/intermux-v3-specs/ux-common.md`.
 
 | Worker | Branch | Model | Owns | Task file | Last known state |
 |---|---|---|---|---|---|
 | UX-U | `ux-ui` | Claude Opus 5.5 | `rust/intermux-ui/src/ui/**`, `model.rs`, `bridge.rs`, `main.rs` | `~/.cache/intermux-v3-specs/U-ui.md` | **Done and merged** into `feat/windows-v3` (merge 684fded) |
-| UX-L | `ux-linux` | Claude Sonnet 5.5 | `intermux/**` (Python), `tests/**`, `packaging/linux/**` | `~/.cache/intermux-v3-specs/L-linux.md` | Hit the Claude 5-hour limit at about 04:30, with 2 commits. T3 auto-resumes it after the 9:10 reset. **Still running**, not merged |
+| UX-L | `ux-linux` | Claude Sonnet 5.5 | `intermux/**` (Python), `tests/**`, `packaging/linux/**` | `~/.cache/intermux-v3-specs/L-linux.md` | **Done and merged** into `feat/windows-v3` (merge 5dd249c). 944 Python tests pass; Docker e2e ALL OK (69 checks, re-run after the merge) |
 | UX-W | `ux-win` | Claude Opus 5.5 | `rust/intermux-ui/src/win/**`, `src/wincore/**`, `windows/engine/**` | `~/.cache/intermux-v3-specs/W-win.md` | **Done and merged** into `feat/windows-v3` (merge a8d080b) |
+| UX-L2 | `ux-linux-move` | Claude Sonnet 5.5 | TBD | `~/.cache/intermux-v3-specs/L2-live-move.md` | **Running**, branched from 240e9d7. Purpose: live move on Linux for apps InterMux started (re-point the namespace egress), plus a `live_move` snapshot field |
+| UX-U2 | `ux-ui-fixes` | Claude Opus 5.5 | TBD | `~/.cache/intermux-v3-specs/U2-ui-fixes.md` | **Running**, branched from 240e9d7. Purpose: carry error codes into the UI; handle `needs_restart` with a "Close and reopen" button; honour `live_move`; Ctrl+Z focus |
 
 ## Needs real Windows testing (owner)
 
@@ -77,14 +85,30 @@ Shared rules for all three: `~/.cache/intermux-v3-specs/ux-common.md`.
 - Restore now.
 - The setup screen appearing after `wintun.dll` is deleted.
 
+## Temporary test setup on this Linux machine (undo before handing back!)
+
+- The installed watcher service is **stopped**: `intermux-watch.service`. A dev watcher runs from the repo as root instead: `python3 -m intermux watch` (find it with `pgrep -af 'intermux watch'`).
+- A test network exists: veth `imtest0` (10.77.0.1/24, default route metric 9999) to netns `imworld` (10.77.0.2, test server 198.51.100.10:8080). A test probe app is `…/scratchpad/bin/improbe`.
+- Xvfb runs on display :99.
+- The original root state was backed up to the session scratchpad as `state.json.backup` (it was empty: no routes).
+- To undo everything, run in this order:
+  1. `sudo pkill -f 'python3 -m intermux watch'`
+  2. `pkill -f improbe`
+  3. `sudo ip netns pids imworld | xargs -r sudo kill`
+  4. `sudo ip link del imtest0`
+  5. `sudo ip netns del imworld`
+  6. reset InterMux routes with `intermux reset` (or the bridge `reset` op)
+  7. `sudo systemctl start intermux-watch.service`
+  8. `pkill -x Xvfb`
+
 ## Next steps (in order)
 
-1. Merge ux-linux when it finishes.
-2. Bump the Python and daemon versions to beta.2 (`intermux/config.py` VERSION and `rust/intermux-common/src/protocol.rs` DAEMON_VERSION).
-3. Run the full Python suite (`python -m pytest -q tests`) plus the Docker e2e `tests/e2e/restore-e2e.sh`.
-4. Test Linux by hand as root, with the new Rust UI against the Python bridge.
-5. If the UI changes during Linux testing, rebuild the exe.
-6. Push.
+1. Merge UX-L2 and UX-U2 when they finish.
+2. Re-run the Python suite, `cargo test`, the Docker e2e, and the Windows Docker check.
+3. Re-test the live move in the real window on Xvfb.
+4. Undo the temporary test setup.
+5. Rebuild the Windows exe as 3.0.0-beta.2 (the staged one predates the UI fixes), restage it, and update its sha256 in this doc.
+6. Push; check CI.
 
 ## How to build and test
 
@@ -111,15 +135,17 @@ Shared rules for all three: `~/.cache/intermux-v3-specs/ux-common.md`.
 
 ## Open items
 
-- Worker results: UX-U done (684fded), UX-W done (a8d080b), UX-L still running (waiting on the rate-limit resume).
-- Merge status: ux-win merged (a8d080b), ux-ui merged (684fded), ux-linux not merged.
-- Linux integration result: TBD.
-- Windows exe: 3.0.0-beta.2 built and staged on the test partition (see Done).
+- Worker results: UX-U done (684fded), UX-W done (a8d080b), UX-L done (5dd249c). UX-L2 and UX-U2 running.
+- Merge status: ux-win merged (a8d080b), ux-ui merged (684fded), ux-linux merged (5dd249c). ux-linux-move and ux-ui-fixes not merged.
+- Linux integration result: Host test and real-window test done on 2026-12-06 (see Done). Everything works except live move on Linux for apps InterMux started (UX-L2 and UX-U2).
+- CI result for a98e09b: TBD.
+- Windows exe: 3.0.0-beta.2 built and staged on the test partition (see Done). It predates the UI fixes, so it must be rebuilt.
 - Owner's Windows test of this round: TBD.
-- Push: `feat/windows-v3` pushed at c91dc25. Later commits (ux-linux merge, Python and daemon version bump) are not pushed yet.
+- Push: origin has c91dc25 and a98e09b (CI ran on a98e09b). The ux-linux merge and the commits after it (fd987ff, 240e9d7) are not pushed yet.
 
 ## Log
 
 - 2026-12-06: tester feedback received; bug fixes b94b2a8; UX spec 4003ed7; workers UX-U, UX-L, UX-W started.
 - 2026-12-06: CI test fix 827b444 pushed; ux-win merged (all checks pass).
 - 2026-12-06 09:15: ux-ui merged (119 tests); beta.2 Windows exe built and staged; pushed c91dc25. UX-L waiting on the rate-limit resume.
+- 2026-12-06 09:40: ux-linux merged; Linux host + real-window test done (all features work; live-move gap found); UX-L2 and UX-U2 started; CI fix a98e09b pushed.
