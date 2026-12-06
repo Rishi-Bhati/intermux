@@ -47,7 +47,8 @@ class RunOnceTests(unittest.TestCase):
 
         with mock.patch.object(watch.state, "state_lock", no_lock), \
              mock.patch.object(watch.engine, "teardown_idle") as idle:
-            self.assertEqual(watch.run_once(check=lambda: False, routes=lambda: False), {})
+            self.assertEqual(watch.run_once(check=lambda: False, routes=lambda: False, live=lambda: False,
+                                           new_processes=lambda: []), {})
         idle.assert_not_called()
 
     def test_busy_bindings_only_refresh_routes(self) -> None:

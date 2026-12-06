@@ -284,9 +284,24 @@ something simpler, but the visible behaviour should match.
   runs cannot take a new route (`released_running`) until the app exits or the removal is undone.
   `auto_restore` off, or `restore` off, removes the routes of the whole lane when its network goes away; with
   several apps the lane is kept paused if any of them wants restoring.
-- **Move without restarting** works for apps that were routed while running. An app started inside InterMux
-  cannot change namespace: `move_app` with `running_policy: "adopt"` fails with `needs_restart`, and so does a
-  `bind` with `running_policy: "adopt"` when all instances live in a namespace. The UI should offer Close and reopen.
+- **Move without restarting** works for every running app, however it was routed. An app routed while running
+  (an adoption) is pointed at the new interface. An app started inside InterMux cannot change namespace, so its
+  namespace's way out is re-pointed at the new interface (the same machinery that follows a network to another
+  adapter) and the binding is handled as a route on the new lane in every respect: `moved_to` in `state.json`
+  (see `docs/state-format.md`), the row under `to` with status `routed`, the saved route in root's list and in
+  the bridge store, `remove_route` / `restore_route` / Undo, Move back (which puts the namespace's normal way
+  out back), `stop_app` / `start_app` (a later `start_app` starts a fresh normal route on `to`), and the
+  watcher's pause, resume and fall-back on the lane it was moved to. Events and notices name that lane.
+  Connections the app already had open keep their old way out until they reconnect, as for an adoption.
+- **`live_move` per binding** (new snapshot field, Linux bridge only; a missing value means true): `true` when
+  `move_app` with `running_policy: "adopt"` would work right now, `false` otherwise. It is false for a saved
+  route whose app is not running, and for a namespace route while another app runs in the same namespace. In that
+  case `move_app` with `adopt` fails with `needs_restart` ("X shares its network with Y, so it cannot move
+  without restarting"), and the UI should hide "Move without restarting". It turns true again when the other
+  app exits. An app that is moved is alone in its namespace, so a new route on the lane of that namespace is
+  refused with `moved_running` while it runs there (move it back or close it); a new route on the lane it was
+  moved to is independent of it. `bind` with `running_policy: "adopt"` still gives `needs_restart` for an app
+  inside a lane's namespace: use `move_app` for that.
 - **Window-supplied fields.** `network`, `auto_restore` and (for `move_app`) `restore` are supplied by the
   bridge; a window that sends them gets `invalid_request`. The remembered running choice and the route's own
   restore flag are used only when the window leaves `running_policy` / `restore` out.

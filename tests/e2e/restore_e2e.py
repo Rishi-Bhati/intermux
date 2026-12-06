@@ -252,6 +252,117 @@ def scenario_namespace(bridge):
     check(ids == sorted(set(ids)) and len(ids) <= 10, f"notice ids only go up: {ids}")
 
 
+def scenario_live_move(bridge):
+    print("\n== live move of a namespace route (app started through InterMux)")
+    reset_world()
+    bridge.result("set_settings", {"auto_restore": True, "route_on_start": False})
+    t0 = time.time()
+    results = bridge.result("batch", {"ops": [{"op": "bind", "iface": "up0", "app": APP_ONE}]})
+    check(results[0].get("ok") is True, f"bind: {results[0].get('error') or 'ok'}")
+    check(wait_for(APP_ONE, UP0, 15, t0) is not None, "traffic through up0")
+    pid = pids(APP_ONE)[-1]
+    row = binding(bridge.snapshot(), APP_ONE)
+    check(bool(row) and row.get("live_move") is True, f"live_move is true for an app alone in its namespace: {row and row.get('live_move')}")
+
+    t = time.time()
+    bridge.result("move_app", {"iface": "up0", "app": APP_ONE, "to": "up1", "running_policy": "adopt"})
+    took = wait_for(APP_ONE, UP1, 3.0, t)
+    check(took is not None, f"moved live to up1: new connections use the second uplink ({took and round(took, 2)} s)")
+    check(pids(APP_ONE) == [pid], "same pid, the app was not restarted")
+    snap = bridge.snapshot()
+    row = binding(snap, APP_ONE, "up1")
+    check(bool(row) and row["status"] == "routed" and row["saved"], f"the snapshot lists it on up1 as routed: {row and row['status']}")
+    check(binding(snap, APP_ONE, "up0") is None, "and no longer on up0")
+    check(row and row.get("live_move") is True, "it can be moved again")
+
+    t = time.time()
+    bridge.result("move_app", {"iface": "up1", "app": APP_ONE, "to": "up0", "running_policy": "adopt"})
+    took = wait_for(APP_ONE, UP0, 3.0, t)
+    check(took is not None and pids(APP_ONE) == [pid], f"moved back: through the first uplink again, same pid ({took and round(took, 2)} s)")
+    check(binding(bridge.snapshot(), APP_ONE, "up0") is not None, "the route is on up0 again")
+
+    # Remove route and Undo on the moved lane.
+    t = time.time()
+    bridge.result("move_app", {"iface": "up0", "app": APP_ONE, "to": "up1", "running_policy": "adopt"})
+    check(wait_for(APP_ONE, UP1, 3.0, t) is not None, "moved to up1 again")
+    t = time.time()
+    reply = bridge.result("remove_route", {"iface": "up1", "app": APP_ONE})
+    check(wait_for(APP_ONE, DEFAULT, 2.5, t) is not None, "remove_route on the moved lane: default network within 2.5 s")
+    check(binding(bridge.snapshot(), APP_ONE, "up1") is None, "the removed route is not a row")
+    t = time.time()
+    bridge.result(reply["undo"]["op"], reply["undo"]["args"])
+    check(wait_for(APP_ONE, UP1, 4.0, t) is not None, "Undo puts it back on up1 (the moved lane), not on up0")
+    check(pids(APP_ONE) == [pid], "same pid after Undo")
+
+    # The target lane goes away with auto-restore on: the app pauses, then resumes.
+    print("-- target uplink down, auto_restore on")
+    t_down = time.time()
+    sh("ip link set up1 down")
+    snap = wait_snapshot(bridge, lambda s: (binding(s, APP_ONE, "up1") or {}).get("status") == "waiting", 9, "moved row waiting")
+    row = binding(snap, APP_ONE, "up1")
+    check(bool(row) and row["status"] == "waiting", f"the moved route pauses while up1 is down: {row and row['status']}")
+    time.sleep(1.5)
+    leaked = seen_since(APP_ONE, t_down + 0.3) - {"ERR"}
+    check(not leaked, f"no traffic leaked while it was paused (saw {sorted(seen_since(APP_ONE, t_down + 0.3))})")
+    t_up = time.time()
+    sh("ip link set up1 up; ip route replace default via 10.78.0.1 dev up1 metric 700")
+    took = wait_for(APP_ONE, UP1, 6.0, t_up)
+    check(took is not None, f"it resumes through up1 when up1 returns ({took and round(took, 2)} s)")
+    check(pids(APP_ONE) == [pid], "same pid, no restart")
+    snap = wait_snapshot(bridge, lambda s: (binding(s, APP_ONE, "up1") or {}).get("status") == "routed", 6, "moved row routed")
+
+    # With restore off the app falls back to the default network.
+    print("-- target uplink down, route's restore off")
+    bridge.result("set_route_options", {"iface": "up1", "app": APP_ONE, "restore": False})
+    t_down = time.time()
+    sh("ip link set up1 down")
+    took = wait_for(APP_ONE, DEFAULT, 9.0, t_down)
+    check(took is not None, f"with restore off it falls back to the default network ({took and round(took, 2)} s)")
+    sh("ip link set up1 up; ip route replace default via 10.78.0.1 dev up1 metric 700")
+    snap = wait_snapshot(bridge, lambda s: binding(s, APP_ONE, "up1") is None and s["recently_removed"], 6, "removed row")
+    check(any(r["app"] == APP_ONE and r["iface"] == "up1" for r in snap["recently_removed"]), "it sits under Recently removed on up1")
+    undo = [n["undo"] for n in snap["notices"] if n["undo"]]
+    t = time.time()
+    if undo:
+        bridge.result(undo[-1]["op"], undo[-1]["args"])
+    check(wait_for(APP_ONE, UP1, 5.0, t) is not None, "Undo from the notice puts it back on up1")
+    bridge.result("set_route_options", {"iface": "up1", "app": APP_ONE, "restore": True})
+
+    # stop_app, then start_app starts a fresh route on the lane it was moved to.
+    bridge.result("stop_app", {"iface": "up1", "app": APP_ONE})
+    time.sleep(1.5)
+    row = binding(bridge.snapshot(), APP_ONE, "up1")
+    check(bool(row) and not row["running"], f"stop_app on the moved lane stops it: {row and row['status']}")
+    sh(f": > /tmp/{os.path.basename(APP_ONE)}.log; chmod 666 /tmp/{os.path.basename(APP_ONE)}.log")
+    reply = bridge.result("start_app", {"iface": "up1", "app": APP_ONE})
+    check(isinstance(reply.get("pid"), int), f"start_app starts it again: {reply}")
+    check(wait_for(APP_ONE, UP1, 10.0) is not None, "the new process leaves through up1")
+    row = binding(bridge.snapshot(), APP_ONE, "up1")
+    check(bool(row) and row["status"] == "routed", f"one routed row on up1: {row and row['status']}")
+
+    # An app that shares the namespace cannot move live.
+    print("-- two apps in one namespace")
+    reset_world()
+    t0 = time.time()
+    results = bridge.result("batch", {"ops": [{"op": "bind", "iface": "up0", "app": APP_ONE},
+                                             {"op": "bind", "iface": "up0", "app": APP_TWO}]})
+    check(all(r.get("ok") for r in results), f"two apps on up0: {[r.get('error') for r in results]}")
+    check(wait_for(APP_ONE, UP0, 15, t0) is not None and wait_for(APP_TWO, UP0, 15, t0) is not None, "both through up0")
+    snap = bridge.snapshot()
+    rows = [binding(snap, APP_ONE), binding(snap, APP_TWO)]
+    check(all(r and r.get("live_move") is False for r in rows), f"live_move is false while another app shares the namespace: {[r and r.get('live_move') for r in rows]}")
+    try:
+        bridge.result("move_app", {"iface": "up0", "app": APP_ONE, "to": "up1", "running_policy": "adopt"})
+        fail("move_app adopt should refuse while the namespace is shared")
+    except RuntimeError as exc:
+        check("needs_restart" in str(exc), f"move_app adopt: needs_restart ({str(exc)[:120]})")
+    check(seen_since(APP_ONE, time.time() - 2) == {UP0}, "the refused move changed nothing")
+    sh("pkill -f probe-two; sleep 0.3; pkill -9 -f probe-two")
+    time.sleep(1.5)
+    row = wait_snapshot(bridge, lambda s: (binding(s, APP_ONE) or {}).get("live_move") is True, 8, "live_move true again")
+    check((binding(row, APP_ONE) or {}).get("live_move") is True, "live_move is true again once the other app has exited")
+
+
 def scenario_auto_restore_off(bridge):
     print("\n== auto_restore off (namespace route)")
     reset_world()
@@ -452,6 +563,7 @@ def main():
     bridge = Bridge()
     try:
         scenario_namespace(bridge)
+        scenario_live_move(bridge)
         scenario_auto_restore_off(bridge)
         scenario_adopted(bridge)
         scenario_same_network_new_adapter()
