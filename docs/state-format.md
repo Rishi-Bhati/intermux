@@ -53,6 +53,11 @@ write it, not even to repair it.
 | `ip_forward_prev` | string or null | 2.0.0 | The value of `net.ipv4.ip_forward` seen before InterMux first enabled forwarding. Recorded once and not overwritten. Restored to the kernel when the last binding is removed. |
 | `dns` | object: interface name to array of IPv4 strings | 2.1.0 | DNS servers chosen by hand for the interface's namespace. Absent or empty means Automatic. |
 | `limits` | object: interface name to `{"down": number or null, "up": number or null}` | 2.1.0 | Speed limit of the interface's namespace, in Mbit/s. An entry with both values null is not kept. |
+| `egress` | object: interface name to string | 3.0.0 | Where an interface's namespace really leaves, when that is not the interface itself: another interface name (the same network under a new adapter name), `"*default"` (its apps were taken off the route and use the system's default route), or `""` (its network is away: blocked). Absent key means the interface itself. Removed with the namespace. |
+| `user_settings` | object: uid string to `{"auto_restore": bool, "route_on_start": bool}` | 3.0.0 | The route settings of each user, as the user's bridge last sent them. A missing key means the default (`auto_restore` on, `route_on_start` off). |
+| `saved_routes` | array of SavedRoute | 3.0.0 | What root needs to know about each user's saved routes, for `route_on_start` and the restore flag. Replaced per user by the `set_route_options` helper action. At most 400. |
+| `events` | array of Event | 3.0.0 | The last 50 things the watcher did to a route (see Event). The user's window turns them into notices. |
+| `last_event_id` | integer | 3.0.0 | The highest event id ever used; ids only go up, also after the ring is trimmed. |
 
 ## Binding
 
@@ -72,6 +77,9 @@ One element of `bindings`. Fields are written in alphabetical order.
 | `created_at` | string | 2.0.0 | ISO 8601 UTC time, to the second, for example `2026-11-18T10:15:42+00:00`. |
 | `pid` | integer or null | 2.0.0 | PID of the launched process. Used for liveness. Null when absent, boolean, or 1 or less. |
 | `uid` | integer or null | 2.2.0 | UID of the user who created the binding. Must be a non-negative integer, not a boolean. Null in files written before 2.2.0. |
+| `restore` | boolean | 3.0.0 | The route's own "put it back when its network returns" flag. Default true. Together with the user's `auto_restore` setting it decides between pausing and removing when the network goes away. |
+| `network` | string or null | 3.0.0 | The Wi-Fi network name (SSID) the route belongs to; null when the link has none or it was unknown. 1 to 128 printable characters. |
+| `released` | boolean | 3.0.0 | The app was taken off its route (Remove route) but still runs inside the namespace; the namespace's `egress` is `"*default"`. The binding is removed when the app exits. Default false. |
 
 Owner rule: when `uid` is null, the owner is read from the live process `pid` while that process is still in
 the binding's namespace. If that cannot be done, the owner is unknown and the owner check is not applied.
@@ -96,6 +104,37 @@ nftables mark. Fields are written in alphabetical order.
 | `pids` | array of integers | 2.0.0 | PIDs moved into the group when the adoption was made. A snapshot. The current members come from the group's `cgroup.procs`. Missing means an empty list. |
 | `created_at` | string | 2.0.0 | ISO 8601 UTC time, as for Binding. |
 | `origins` | object: PID string to cgroup v2 path string | 2.2.0 | Each process's cgroup before it was moved, for example `"/user.slice/user-1000.slice/session-2.scope"`. Used to return the process to its own place on release. Missing or not an object means an empty object. Entries whose key is not all digits, or whose value is not a string, are dropped without a warning. |
+
+| `restore` | boolean | 3.0.0 | As for Binding. |
+| `network` | string or null | 3.0.0 | As for Binding. |
+| `paused` | boolean | 3.0.0 | The route's network is away and the app's traffic is blocked (only the unreachable fallback is left in its table). |
+| `egress` | string or null | 3.0.0 | Interface the adoption leaves through when that is not `iface`: the same network under a new adapter name. `iface` stays the lane the route was made on. |
+
+## SavedRoute
+
+One element of `saved_routes`. All fields come from the user's bridge through the helper and are validated there.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `uid` | integer | Owner. Only this user's processes are ever matched. |
+| `iface` | string | Interface name rule as for Binding. |
+| `app` | string | Absolute path of the application. |
+| `restore` | boolean | Default true. `route_on_start` only matches routes with `restore` on. |
+| `network` | string or null | As for Binding. |
+
+## Event
+
+One element of `events`. Written by the watcher, read by the user's bridge, which shows a notice and, for `removed`, moves the saved route to "Recently removed".
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | integer | Rises by one for each event; never reused. |
+| `uid` | integer | The user the route belongs to. Other users' bridges ignore the event. |
+| `kind` | string | `paused` (network away, traffic blocked), `restored` (back, possibly on another adapter), `removed` (taken off the route because restoring is off). |
+| `iface`, `app` | string | Which route. |
+| `name` | string | Display name of the app (basename). |
+| `network` | string or null | The route's network name. |
+| `at` | string | ISO 8601 UTC time. A route saved after an event ignores it. |
 
 ## Validation on load
 
@@ -141,12 +180,17 @@ Adoption:
   paths.
 - The loader does not range-check `mark`, `table`, `priority` or `uid`, and does not check `app`.
 
+The 3.0.0 keys follow the same rule: a malformed `egress`, `user_settings`, `saved_routes` or `events` entry is
+logged and left out (an `egress` value must be `""`, `"*default"` or an interface name; a `network` must be 1 to
+128 printable characters; an event needs a positive integer `id`, a known `kind` and an integer `uid`).
+`restore`, `released` and `paused` that are not booleans read as their defaults.
+
 Consumers: a value read from this file must be checked again before it is used in a path, a command or a
 rule. The helper does this for its own use.
 
 ## Compatibility
 
-- Files from 2.0.0 and 2.1.x load on 2.2.0. Bindings have `uid` null. Adoptions have `origins` as an empty
+- Files from before 3.0.0 load on 3.0.0: the new fields take their defaults (`restore` true, `network` null, nothing released or paused, no `egress`, no saved routes or events). Files from 2.0.0 and 2.1.x load on 2.2.0. Bindings have `uid` null. Adoptions have `origins` as an empty
   object. Files from before 2.1.0 have no `dns` or `limits` keys; those load as empty objects.
 - Unknown keys are ignored when reading.
 - The Python helper rewrites the whole file from its own model on every save. Keys that the Python model does

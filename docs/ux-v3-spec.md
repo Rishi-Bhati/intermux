@@ -154,3 +154,42 @@ Errors use the existing `{"code","message"}` form. Codes added: `not_saved`, `ne
   restart of the helper/watcher, route_on_start.
 - Windows: builds, unit tests for all pure logic in `wincore/` and the Go engine, manual test by the owner.
 - `cargo test`, Python `pytest`, and Go tests all pass.
+
+## Decisions by UX-L (the Linux backend)
+
+Gaps in the contract that the Linux side had to settle. The Windows side may do differently where its engine makes
+something simpler, but the visible behaviour should match.
+
+- **Where the saved routes live.** `$XDG_CONFIG_HOME/intermux/routes.json` (default `~/.config`), mode 0600,
+  written atomically. It also holds the recent apps (migrated once from the old `history.json`, which is left in
+  place) and what each lane looked like when it was last up (kind, ssid, title), so a missing lane keeps its name.
+- **What root is told.** Root never reads the user's file. Every `bind`/`adopt` carries `restore`, `network` (the
+  SSID the bridge read) and `auto_restore`; the helper action `set_route_options` sets `auto_restore`,
+  `route_on_start` and replaces the user's list of saved routes. The bridge calls it when a setting or a route's
+  restore/network changes, only if root has something to apply it to (a live route, or `route_on_start`), and a
+  cancelled password prompt is not an error: the next route change carries the values again.
+- **Events instead of daemon topics.** The root watcher writes `events` into `state.json`; the bridge turns the
+  ones of its user into notices on the next snapshot and saves the last id it used. Notice texts are exactly the
+  three in the task; for `removed` the notice carries the Undo `restore_route`. An event older than the saved
+  route it names is ignored, and a new `routes.json` does not announce old events.
+- **Grace time.** A network has to be missing in two watcher passes (1.5 s; the watcher now looks every 2 s)
+  before the watcher pauses, retargets or removes. The exception is traffic that could leak: an adapter that is
+  up on another Wi-Fi name, or the adapter a route moved to leaving its network, is blocked at once.
+- **A lane is one namespace.** A route started inside InterMux shares its namespace with the other apps on that
+  lane. Remove route on such an app is refused with `shared_route` while another app of that lane is running
+  there (the others would leave their network too). A lane with an app that was taken off its route and still
+  runs cannot take a new route (`released_running`) until the app exits or the removal is undone.
+  `auto_restore` off, or `restore` off, removes the routes of the whole lane when its network goes away; with
+  several apps the lane is kept paused if any of them wants restoring.
+- **Move without restarting** works for apps that were routed while running. An app started inside InterMux
+  cannot change namespace: `move_app` with `running_policy: "adopt"` fails with `needs_restart`, and so does a
+  `bind` with `running_policy: "adopt"` when all instances live in a namespace. The UI should offer Close and reopen.
+- **Window-supplied fields.** `network`, `auto_restore` and (for `move_app`) `restore` are supplied by the
+  bridge; a window that sends them gets `invalid_request`. The remembered running choice and the route's own
+  restore flag are used only when the window leaves `running_policy` / `restore` out.
+- **Failed routes** are saved with their `error`, so the row exists and can offer Retry (`start_app`). A
+  question (`already_running`, `needs_restart`) is not a failure and leaves no error.
+- **`restore_route`** puts the route back in the list even when its lane is away or its app is not running; it then
+  waits (`waiting` / `not_running`) and does not raise `network_missing`. `start_app` does raise it.
+- **Names of Wi-Fi networks** come from `iw dev`, then `nmcli`; no name is not an error (the route then matches any
+  network on its adapter). Root can read test names from `/run/intermux/ssids.json` (root-only directory).
