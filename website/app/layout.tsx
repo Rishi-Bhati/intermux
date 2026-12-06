@@ -17,12 +17,12 @@ const mono = JetBrains_Mono({
 });
 
 const description =
-  "InterMux is a free, open-source per-app network manager for Linux. Bind each app to Ethernet, Wi-Fi, a tethered phone, or a VPN interface without running apps as root.";
+  "Free, open-source per-app network routing and split tunneling for Linux. Bind or move any app to Wi-Fi, Ethernet, USB tethering, or a VPN — GUI & CLI, no root apps.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
-    default: "InterMux: pick a network for every app on Linux",
+    default: "InterMux: per-app network routing & split tunneling for Linux",
     template: "%s · InterMux",
   },
   description,
@@ -33,16 +33,26 @@ export const metadata: Metadata = {
   category: "technology",
   keywords: [
     "InterMux",
-    "Linux network manager",
+    "per-app network routing",
+    "per app network routing",
     "per-app routing Linux",
-    "bind application to network interface",
-    "bind app to Wi-Fi or Ethernet",
+    "application specific routing Linux",
+    "Linux network manager",
     "split tunneling Linux",
+    "per-app VPN Linux",
     "route one app through VPN Linux",
-    "Linux network namespace",
-    "policy routing Linux",
+    "WireGuard split tunneling per app",
+    "bind application to network interface",
+    "force app to use Wi-Fi or Ethernet",
     "use Wi-Fi and Ethernet at the same time",
+    "dual WAN Linux per app",
+    "ForceBindIP Linux alternative",
+    "ForceBindIP alternative",
+    "Linux network namespace manager",
+    "policy routing Linux",
     "cgroup v2 nftables routing",
+    "per-app bandwidth limiter Linux",
+    "traffic splitter Linux",
   ],
   robots: {
     index: true,
@@ -59,12 +69,12 @@ export const metadata: Metadata = {
     type: "website",
     locale: "en_US",
     siteName: "InterMux",
-    title: "InterMux: pick a network for every app on Linux",
+    title: "InterMux: per-app network routing & split tunneling for Linux",
     description,
   },
   twitter: {
     card: "summary_large_image",
-    title: "InterMux: pick a network for every app on Linux",
+    title: "InterMux: per-app network routing & split tunneling for Linux",
     description,
   },
 };

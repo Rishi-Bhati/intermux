@@ -1,23 +1,24 @@
 # InterMux
 
-> InterMux is a free, open-source (MIT) per-application network manager for Linux. It lets you choose which network interface each application uses—for example, downloads on Ethernet, a browser on Wi-Fi, video calls on a tethered phone, or a single app on a VPN tunnel—without running apps as root.
+> InterMux is a free, open-source (MIT) per-app network routing and split tunneling manager for Linux (with a Windows edition in development). It lets you bind or move individual desktop applications to Wi-Fi, Ethernet, USB tethering, or VPN interfaces — a kernel-level ForceBindIP alternative for Linux without running apps as root.
 
 ## Key Links
 
 - Home: https://intermux.me/
+- Use Cases & Guides: https://intermux.me/guides
 - Documentation & CLI Reference: https://intermux.me/docs
 - Source Code (GitHub): https://github.com/Rishi-Bhati/intermux
 - Releases: https://github.com/Rishi-Bhati/intermux/releases
 - Linux Quick Install Script: https://intermux.me/install.sh
 
-## Core Capabilities
+## Problems InterMux Solves
 
-- **Per-app network namespaces**: Launches applications inside isolated Linux network namespaces (`veth` pair, NAT, policy routing) bound to Ethernet, Wi-Fi, USB tethering, or VPN interfaces (`tun`, `tap`, `wg`, `ppp`).
-- **Live session adoption (`intermux adopt`)**: Routes already-running applications without restarting them using cgroup v2 and `nftables` packet marks.
-- **Per-interface DNS & bandwidth limits**: Assigns per-namespace DNS resolvers (`auto`, `cloudflare`, `google`, `quad9`, or custom IPv4 servers) and sets upload/download bandwidth limits (`tc`) per interface.
-- **Public IP verification (`intermux verify`)**: Confirms the external IP address seen from inside any bound interface.
-- **Privilege separation**: Applications always run as your normal user with your own profiles and files. Only network plumbing goes through a small polkit-gated helper.
-- **GUI & CLI**: Includes both a desktop GUI window (`intermux`) and a scriptable CLI (`bind`, `adopt`, `release`, `move`, `dns`, `limit`, `verify`, `status`, `reset`).
+- **Per-app network routing on Linux**: Route each application through a chosen interface (`wlan0`, `eth0`, `usb0`, `wg0`, `tun0`) instead of sending all traffic out one default gateway.
+- **Use Wi-Fi and Ethernet at the same time (Dual-WAN / Multi-link)**: Keep torrent clients or heavy downloads on Ethernet while browsers use Wi-Fi and video calls use a tethered phone.
+- **Per-app VPN split tunneling**: Send only specific apps through WireGuard or OpenVPN while the rest of the desktop uses your normal connection.
+- **ForceBindIP alternative for Linux**: Uses Linux network namespaces (`veth`, NAT, policy routing) and cgroup v2 + `nftables` packet marks (`intermux adopt`) instead of fragile `LD_PRELOAD` socket hooks.
+- **Per-interface DNS & bandwidth limiting**: Set per-namespace DNS presets (`auto`, `cloudflare`, `google`, `quad9`, custom IPv4) and download/upload limits in Mbit/s via `tc`.
+- **Privilege separation**: Apps always run as your normal user with your own profiles and settings; only network setup runs through a minimal polkit-gated helper.
 
 ## Installation (Linux)
 

@@ -1,10 +1,10 @@
 # Maintainer: Rishi-Bhati <bhatirishi5@gmail.com>
 # The source is the GitHub tag tarball for $_tag.
 pkgname=intermux
-pkgver=3.0.0beta1
-# pacman versions cannot contain "-", so pkgver is 3.0.0beta1 and the tag is set here
-# explicitly. The 3.0.0-beta.1 pre-release is tagged linux-v3.0.0-beta.1.
-_tag="linux-v3.0.0-beta.1"
+pkgver=3.0.0beta2
+# pacman versions cannot contain "-", so pkgver is 3.0.0beta2 and the tag is set here
+# explicitly. The 3.0.0-beta.2 pre-release is tagged linux-v3.0.0-beta.2.
+_tag="linux-v3.0.0-beta.2"
 pkgrel=1
 pkgdesc="Bind individual applications to specific network interfaces"
 arch=('x86_64' 'aarch64')
@@ -29,7 +29,7 @@ install=intermux.install
 options=('!strip' '!debug')
 source=("$pkgname-$_tag.tar.gz::$url/archive/refs/tags/$_tag.tar.gz")
 # Update this pkgsum on every release, otherwise validation fails
-sha256sums=('59f3049fe9833b531140b94c87233dc52356d2161d19f4ece5f01b3d8548fd19')
+sha256sums=('a1ddd88b26c534442fedde098925bd35b06a9e66fc69eae05396763211fa7d65')
 
 build() {
     cd "$srcdir/$pkgname-$_tag"
@@ -46,7 +46,7 @@ build() {
         fi
     done
     # Rune is the default interface; INTERMUX_BUILD_RUNE=0 skips it and =1 makes a failed build fatal.
-    # A source tarball without rust/intermux-ui (the 3.0.0-beta.1 tag) keeps the Tk interface.
+    # A source tarball without rust/intermux-ui (such as the 3.0.0-beta.1 tag) keeps the Tk interface.
     if [ -f packaging/linux/build-ui.sh ]; then
         sh packaging/linux/build-ui.sh "$srcdir/dist/intermux" "$srcdir/cargo-ui-target"
     fi

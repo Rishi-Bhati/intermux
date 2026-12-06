@@ -142,6 +142,9 @@ export default function DocsPage() {
           <Link href="/#install" className={styles.navLink}>
             Install
           </Link>
+          <Link href="/guides" className={styles.navLink}>
+            Guides
+          </Link>
           <Link href="/docs" className={styles.navLink} aria-current="page">
             Docs
           </Link>

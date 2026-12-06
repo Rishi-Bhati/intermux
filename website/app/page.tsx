@@ -26,15 +26,16 @@ const jsonLd = [
     name: "InterMux",
     url: SITE_URL,
     description:
-      "InterMux is a free, open-source per-app network manager for Linux. Bind each app to Ethernet, Wi-Fi, a tethered phone, or a VPN interface.",
+      "Free, open-source per-app network routing and split tunneling for Linux. Bind or move any app to Ethernet, Wi-Fi, a tethered phone, or a VPN interface.",
   },
   {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     name: "InterMux",
     url: SITE_URL,
+    sameAs: [GITHUB_URL],
     description:
-      "A network manager for Linux that binds each application to the network interface you choose: Ethernet, Wi-Fi, a tethered phone, or a VPN tunnel.",
+      "Per-app network routing and split tunneling manager for Linux. Bind each application to Ethernet, Wi-Fi, USB tethering, or a WireGuard/OpenVPN tunnel without running apps as root.",
     applicationCategory: "UtilitiesApplication",
     applicationSubCategory: "NetworkManager",
     operatingSystem: "Linux",
@@ -45,7 +46,13 @@ const jsonLd = [
     installUrl: `${SITE_URL}/#install`,
     codeRepository: GITHUB_URL,
     image: `${SITE_URL}/opengraph-image`,
-    screenshot: `${SITE_URL}/video/intermux-demo-poster.jpg`,
+    screenshot: [
+      `${SITE_URL}/app-preview/dashboard.webp`,
+      `${SITE_URL}/app-preview/composer.webp`,
+      `${SITE_URL}/app-preview/vpn.webp`,
+    ],
+    keywords:
+      "per-app network routing, split tunneling Linux, bind application to network interface, ForceBindIP Linux alternative, dual WAN Linux, network namespace",
     author: {
       "@type": "Person",
       name: "Rishi Bhati",
@@ -55,24 +62,13 @@ const jsonLd = [
       "Per-application Linux network namespace binding",
       "Route already-running apps with cgroup v2 and nftables",
       "Per-app VPN split tunneling for WireGuard, OpenVPN, and PPP",
+      "Simultaneous Wi-Fi, Ethernet, and USB tethering (dual-WAN)",
       "Per-namespace DNS presets and custom IPv4 resolvers",
       "Per-interface download and upload bandwidth limits via tc",
       "Live traffic monitoring and public IP verification",
       "Desktop GUI and scriptable CLI with polkit privilege separation",
     ],
     offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
-  },
-  {
-    "@context": "https://schema.org",
-    "@type": "VideoObject",
-    name: "InterMux walkthrough: route each Linux app through its own network",
-    description:
-      "Walkthrough showing how to pick a network interface, bind desktop applications, start bindings with one password prompt, and monitor live speeds and public IPs per app on Linux.",
-    thumbnailUrl: `${SITE_URL}/video/intermux-demo-poster.jpg`,
-    contentUrl: `${SITE_URL}/video/intermux-demo.mp4`,
-    embedUrl: SITE_URL,
-    duration: "PT38S",
-    uploadDate: "2026-11-08T00:00:00Z",
   },
   {
     "@context": "https://schema.org",

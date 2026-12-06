@@ -29,7 +29,7 @@ export default function RotatingTitle({ align = "center" }: { align?: "center" |
   return (
     <>
       <h1 className={styles.title} data-align={align}>
-        <span className="sr-only">InterMux: pick a network for every app on Linux.</span>
+        <span className="sr-only">InterMux: per-app network routing for Linux — pick a network for every app.</span>
         <span className={styles.stack} aria-hidden="true">
           {TITLES.map(([first, second], i) => (
             <span

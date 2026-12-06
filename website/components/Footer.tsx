@@ -1,7 +1,7 @@
 import { Download, GitCommitHorizontal, GitFork, Star } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { DOCS_URL, GITHUB_URL } from "@/lib/config";
+import { DOCS_URL, GITHUB_URL, GUIDES_URL } from "@/lib/config";
 import { getRepoData } from "@/lib/github";
 import HistoryChart from "./HistoryChart";
 import Logo from "./Logo";
@@ -62,6 +62,9 @@ export default async function Footer() {
                 </li>
                 <li>
                   <Link href={DOCS_URL}>Documentation</Link>
+                </li>
+                <li>
+                  <Link href={GUIDES_URL}>Use Cases &amp; Guides</Link>
                 </li>
               </ul>
             </div>

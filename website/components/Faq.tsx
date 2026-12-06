@@ -28,6 +28,14 @@ export const faqs: Array<{ q: string; a: string }> = [
     a: "Yes, with intermux adopt. It keeps running; open connections reconnect on the new route.",
   },
   {
+    q: "Is InterMux a ForceBindIP alternative for Linux?",
+    a: "Yes. Instead of DLL or LD_PRELOAD socket hooks that break on modern multi-process apps or leak DNS, InterMux uses Linux network namespaces or cgroup v2 packet marks to route every connection from an app cleanly. A Windows edition is also in development.",
+  },
+  {
+    q: "Can I throttle or limit bandwidth per interface?",
+    a: "Yes. With intermux limit (or the GUI speed limit field), InterMux uses Linux tc token-bucket shaping to cap download and upload speeds in Mbit/s per bound interface namespace.",
+  },
+  {
     q: "How do I undo it?",
     a: "intermux reset removes everything it set up. The installer with --uninstall removes InterMux too.",
   },

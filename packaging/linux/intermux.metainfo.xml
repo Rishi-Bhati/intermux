@@ -2,15 +2,29 @@
 <component type="desktop-application">
   <id>org.intermux.InterMux</id>
   <name>InterMux</name>
-  <summary>Bind individual applications to specific network interfaces</summary>
+  <summary>Per-app network routing and split tunneling for Linux</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <developer>
     <name>InterMux contributors</name>
   </developer>
-  <url type="homepage">https://github.com/Rishi-Bhati/intermux</url>
+  <url type="homepage">https://intermux.me</url>
+  <url type="help">https://intermux.me/docs</url>
+  <url type="vcs-browser">https://github.com/Rishi-Bhati/intermux</url>
   <launchable type="desktop-id">intermux.desktop</launchable>
   <icon type="stock">intermux</icon>
+  <keywords>
+    <keyword>per-app routing</keyword>
+    <keyword>per-app network routing</keyword>
+    <keyword>split tunneling</keyword>
+    <keyword>network namespace</keyword>
+    <keyword>policy routing</keyword>
+    <keyword>vpn</keyword>
+    <keyword>wireguard</keyword>
+    <keyword>wifi</keyword>
+    <keyword>ethernet</keyword>
+    <keyword>bandwidth limit</keyword>
+  </keywords>
   <description>
     <p>InterMux runs a chosen application inside its own network namespace and routes that namespace through a selected network interface, so one app can use Wi-Fi while everything else uses Ethernet, or the reverse.</p>
     <ul>
