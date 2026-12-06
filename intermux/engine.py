@@ -186,6 +186,8 @@ def bind(app_path: str, iface: str, *, user: UserInfo, env: Dict[str, str],
             profile_mode = "separate"
     if keep_profile == "separate":
         profile_mode = "separate"
+    _drop_dead_moved(st, iface, app_path)
+    _refuse_moved_lane(st, iface, app_path)
 
     if isinstance(dns, list):
         st.dns[iface] = dns
@@ -538,9 +540,9 @@ def _move_adoption(iface: str, app: str, to: str, *, user: UserInfo, restore_fla
     st = state.load_state(config.STATE_FILE)
     mine = [a for a in st.adoptions if a.iface == iface and a.app == app and a.uid == user.uid]
     if not mine:
-        if st.find_binding(iface, app) is not None:
-            raise ConflictError(f"{os.path.basename(app)} was started inside its own network, so it cannot move "
-                                "without restarting; close and reopen it", code="needs_restart")
+        binding = st.find_binding(iface, app)
+        if binding is not None:
+            return _move_namespace_route(st, binding, to, user=user, restore_flag=restore_flag, network=network)
         # Running outside InterMux: route it onto the new interface.
         return dict(adopt(to, app, user=user, restore_flag=restore_flag, network=network), moved_from=iface)
     if any(a.iface == to and a.app == app and a.uid == user.uid for a in st.adoptions):
@@ -554,6 +556,44 @@ def _move_adoption(iface: str, app: str, to: str, *, user: UserInfo, restore_fla
     st.upsert_saved_route(user.uid, to, app, restore_flag, network)
     state.save_state(st, config.STATE_FILE)
     return {"moved_from": iface, "adoption": asdict(mine[0]), "moved_pids": list(mine[0].pids)}
+
+
+def _move_namespace_route(st: state.State, binding: state.Binding, to: str, *, user: UserInfo,
+                          restore_flag: bool, network: Optional[str]) -> Dict[str, Any]:
+    """Move an app that InterMux started without restarting it. It cannot change namespace, so the namespace's
+    way out is pointed at `to` (the same machinery as a retargeted route) and the binding is handled as a route
+    on `to` from now on. Moving it back to the interface of its namespace puts the normal way out back. Only
+    possible while the app is alone in its namespace."""
+    _check_binding_owner(binding, user.uid)
+    name = binding.app_name
+    if binding.released:
+        raise NotFoundError(f"{name} is not routed on {binding.lane}", code="not_running")
+    if not _binding_live(st, binding):
+        raise NotFoundError(f"{name} is not running", code="not_running")
+    peers = namespace_peers(st, binding)
+    if peers:
+        raise ConflictError(f"{name} shares its network with {', '.join(o.app_name for o in peers)}, so it cannot "
+                            "move without restarting; close and reopen it", code="needs_restart",
+                            data={"apps": [o.app for o in peers]})
+    if st.find_binding(to, binding.app) is not None or any(
+            a.iface == to and a.app == binding.app and a.uid == user.uid for a in st.adoptions):
+        raise ConflictError("the app already uses that interface", code="already_adopted")
+    lane = binding.lane
+    if to == binding.iface:
+        binding.moved_to = None
+        st.egress.pop(binding.iface, None)
+    else:
+        binding.moved_to = to
+        st.egress[binding.iface] = to
+    binding.restore, binding.network = restore_flag, network
+    _apply_lane(st, binding.iface)
+    _drop_saved(st, user.uid, lane, binding.app)
+    st.upsert_saved_route(user.uid, to, binding.app, restore_flag, network)
+    state.save_state(st, config.STATE_FILE)
+    return {"moved_from": lane, "live": True, "binding": asdict(binding),
+            "moved_pids": _binding_pids(st, binding, user.uid),
+            "warnings": ["connections the app already had open keep their old route until they reconnect; "
+                         "new connections use " + to]}
 
 
 def move_app(iface: str, app: str, to: str, *, user: UserInfo, env: Dict[str, str],
@@ -590,11 +630,12 @@ def move_app(iface: str, app: str, to: str, *, user: UserInfo, env: Dict[str, st
                          restore_flag=binding.restore if restore_flag else False, network=network)
     st = state.load_state(config.STATE_FILE)
     _drop_saved(st, user.uid, iface, app)
-    st.bindings = [b for b in st.bindings if not (b.iface == iface and b.app == app)]
-    cidr = st.subnets.get(iface)
-    if cidr is not None and not st.bindings_for_iface(iface) and not procs.pids_in_netns(binding.namespace):
-        _safe(_teardown_iface, iface, cidr)
-        st.forget_iface(iface)
+    st.bindings = [b for b in st.bindings if not (b.lane == iface and b.app == app)]
+    ns_iface = binding.iface
+    cidr = st.subnets.get(ns_iface)
+    if cidr is not None and not st.bindings_for_iface(ns_iface) and not procs.pids_in_netns(binding.namespace):
+        _safe(_teardown_iface, ns_iface, cidr)
+        st.forget_iface(ns_iface)
     state.save_state(st, config.STATE_FILE)
     return dict(result, moved_from=iface)
 
@@ -1052,7 +1093,19 @@ def _shares_namespace(st: state.State, b: state.Binding) -> bool:
     return any(o is not b and o.namespace == b.namespace for o in st.bindings)
 
 
-def _binding_live(st: state.State, b: state.Binding) -> bool:
+def namespace_peers(st: state.State, b: state.Binding,
+                    table: Optional[Sequence[procs.Proc]] = None) -> List[state.Binding]:
+    """The other apps that still run in b's namespace (a released one included: it uses the namespace's way out)."""
+    return [o for o in st.bindings if o is not b and o.namespace == b.namespace and _binding_live(st, o, table)]
+
+
+def live_move_possible(st: state.State, b: state.Binding, table: Optional[Sequence[procs.Proc]] = None) -> bool:
+    """Whether move_app with "adopt" works for b right now: its app runs alone in its namespace, so the
+    namespace's way out can be pointed at another interface without touching anything else."""
+    return not b.released and not namespace_peers(st, b, table)
+
+
+def _binding_live(st: state.State, b: state.Binding, table: Optional[Sequence[procs.Proc]] = None) -> bool:
     """Whether b's application still runs. With a recorded pid only that pid's tree counts (a sibling app in the
     same namespace does not keep b alive); without one (old state) any process in the namespace does."""
     if not b.pid:
@@ -1060,7 +1113,7 @@ def _binding_live(st: state.State, b: state.Binding) -> bool:
     ino = procs.netns_inode(b.namespace)
     if ino is None:
         return False
-    table = procs.list_procs()
+    table = procs.list_procs() if table is None else table
     in_ns = {p.pid for p in table if p.netns == ino}
     if not in_ns:
         return False
@@ -1277,6 +1330,29 @@ def _refuse_released_lane(st: state.State, iface: str) -> None:
                                 "or undo the removal first", code="released_running", data={"app": b.app})
 
 
+def _drop_dead_moved(st: state.State, iface: str, app: str) -> None:
+    """Forget bindings of apps that were moved here (or off this lane's namespace) and have since exited: a new
+    route on the lane starts from a clean namespace way out, and the moved route is made again by this bind."""
+    st.bindings = [b for b in st.bindings
+                   if not (b.moved_to and (b.iface == iface or (b.moved_to == iface and b.app == app))
+                           and not _binding_live(st, b))]
+
+
+def _refuse_moved_lane(st: state.State, iface: str, app: str) -> None:
+    """A new route on a lane cannot share the namespace of an app that was moved off it without a restart: the
+    namespace leaves through the interface the app was moved to. The app that was moved onto the lane counts as
+    already routed there."""
+    for b in st.bindings:
+        if not b.moved_to or b.released or not _binding_live(st, b):
+            continue
+        if b.iface == iface:
+            raise ConflictError(f"{b.app_name} was moved from {iface} to {b.moved_to} and still runs in its "
+                                f"network; move it back or close it first", code="moved_running",
+                                data={"app": b.app})
+        if b.moved_to == iface and b.app == app:
+            raise ConflictError(f"{b.app_name} is already routed through {iface}", code="already_adopted")
+
+
 def _lane_route(st: state.State, iface: str,
                 current: Optional[Dict[str, netinfo.Interface]] = None) -> Optional[Tuple[str, Optional[str]]]:
     """(device, gateway) that the namespace of iface should leave through now; None to block it."""
@@ -1401,8 +1477,11 @@ def restore_route(iface: str, app: str, *, user: UserInfo, restore_flag: bool = 
             raise ConflictError(f"interface {iface} cannot be bound (needs an up IPv4 address and a default route)",
                                 code="not_bindable")
         binding.released = False
-        st.egress.pop(iface, None)
-        _apply_lane(st, iface)
+        if binding.moved_to:
+            st.egress[binding.iface] = binding.moved_to      # back on the lane it was moved to
+        else:
+            st.egress.pop(binding.iface, None)
+        _apply_lane(st, binding.iface)
         _remember_route(st, user.uid, iface, app, binding.restore, binding.network, None)
         state.save_state(st, config.STATE_FILE)
         return {"restored": "namespace"}
@@ -1423,7 +1502,7 @@ def set_route_options(*, user: UserInfo, auto_restore: Optional[bool] = None, ro
         for item in routes:
             st.upsert_saved_route(user.uid, item["iface"], item["app"], item["restore"], item["network"])
             for b in st.bindings:
-                if b.iface == item["iface"] and b.app == item["app"] and b.uid == user.uid:
+                if b.lane == item["iface"] and b.app == item["app"] and b.uid == user.uid:
                     b.restore, b.network = item["restore"], item["network"]
             for a in st.adoptions:
                 if a.iface == item["iface"] and a.app == item["app"] and a.uid == user.uid:
@@ -1465,7 +1544,7 @@ def restore_pass(*, gone: Optional[Dict[Any, float]] = None, now: Optional[float
     gone = {} if gone is None else gone
     lanes: Dict[str, List[state.Binding]] = {}
     for b in st.bindings:
-        if not b.released and only_iface in (None, b.iface) and (uid is None or b.uid == uid):
+        if not b.released and only_iface in (None, b.lane) and (uid is None or b.uid == uid):
             lanes.setdefault(b.iface, []).append(b)
     watched = [a for a in st.adoptions if only_iface in (None, a.iface) and (uid is None or a.uid == uid)]
     if not lanes and not watched:
@@ -1486,11 +1565,15 @@ def restore_pass(*, gone: Optional[Dict[Any, float]] = None, now: Optional[float
         report[kind].append(name)
 
     for iface, bs in sorted(lanes.items()):
+        # iface is the lane of the namespace; an app that was moved without a restart is on another lane (home)
+        # and its namespace leaves through that lane's interface while all is well.
+        home = next((b.moved_to for b in bs if b.moved_to), iface)
+        usual = None if home == iface else home
         network = next((b.network for b in bs if b.network), None)
         wanted = any(b.restore and st.setting(b.uid if b.uid is not None else -1, "auto_restore") for b in bs)
         cur_egress = st.egress.get(iface)
-        plan = restore.plan_lane(iface=iface, network=network, links=links, restore=wanted, auto_restore=True,
-                                 egress=cur_egress if cur_egress not in (None, "", state.DEFAULT_EGRESS) else None)
+        plan = restore.plan_lane(iface=home, network=network, links=links, restore=wanted, auto_restore=True,
+                                 egress=cur_egress if cur_egress not in (None, "", state.DEFAULT_EGRESS, home) else None)
         first = restore.track(gone, ("ns", iface), plan, now)
         if immediate:
             if plan.kind not in (restore.ACTIVE, restore.RETARGET):
@@ -1498,30 +1581,33 @@ def restore_pass(*, gone: Optional[Dict[Any, float]] = None, now: Optional[float
         elif not restore.settled(plan, first, now):
             continue
         cur = st.egress.get(iface)
-        if plan.kind == restore.ACTIVE and cur is not None and cur != state.DEFAULT_EGRESS:
-            st.egress.pop(iface)
+        if plan.kind == restore.ACTIVE and cur != state.DEFAULT_EGRESS and cur != usual:
+            if usual is None:
+                st.egress.pop(iface)
+            else:
+                st.egress[iface] = usual
             _apply_lane(st, iface, current)
             for b in bs:
-                note("restored", b.uid, iface, b.app, b.app_name, b.network)
+                note("restored", b.uid, home, b.app, b.app_name, b.network)
             changed = True
         elif plan.kind == restore.RETARGET and cur != plan.dev:
             st.egress[iface] = plan.dev or ""
             _apply_lane(st, iface, current)
             for b in bs:
-                note("restored", b.uid, iface, b.app, b.app_name, b.network)
+                note("restored", b.uid, home, b.app, b.app_name, b.network)
             changed = True
         elif plan.kind == restore.PAUSED and cur != "":
             st.egress[iface] = ""
             _apply_lane(st, iface, current)
             for b in bs:
-                note("paused", b.uid, iface, b.app, b.app_name, b.network)
+                note("paused", b.uid, home, b.app, b.app_name, b.network)
             changed = True
         elif plan.kind == restore.REMOVE:
             st.egress[iface] = state.DEFAULT_EGRESS
             for b in bs:
                 b.released = True
-                _drop_saved(st, b.uid if b.uid is not None else -1, iface, b.app)
-                note("removed", b.uid, iface, b.app, b.app_name, b.network)
+                _drop_saved(st, b.uid if b.uid is not None else -1, home, b.app)
+                note("removed", b.uid, home, b.app, b.app_name, b.network)
             _apply_lane(st, iface, current)
             changed = True
 

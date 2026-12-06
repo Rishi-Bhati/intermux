@@ -52,6 +52,12 @@ class Binding:
     restore: bool = True             # put the route back when its network returns (per-route flag)
     network: Optional[str] = None    # network name (SSID) the route belongs to, when the link is Wi-Fi
     released: bool = False           # taken off its route but still running: leaves through the default network
+    moved_to: Optional[str] = None   # lane it was moved to without a restart: the namespace leaves through it
+
+    @property
+    def lane(self) -> str:
+        """The lane the route is shown and handled on: where it was moved to, else the interface of its namespace."""
+        return self.moved_to or self.iface
 
 
 @dataclass
@@ -151,8 +157,9 @@ class State:
         return [b for b in self.bindings if b.iface == iface]
 
     def find_binding(self, iface: str, app: str) -> Optional[Binding]:
+        """The binding whose route is on lane `iface` (a moved app is on the lane it was moved to)."""
         for b in self.bindings:
-            if b.iface == iface and b.app == app:
+            if b.lane == iface and b.app == app:
                 return b
         return None
 
@@ -372,6 +379,10 @@ def _binding_from_dict(item: Any) -> Optional[Binding]:
     raw_uid = item.get("uid")
     uid = raw_uid if type(raw_uid) is int and raw_uid >= 0 else None
     network = item.get("network")
+    moved = item.get("moved_to")
+    if not (isinstance(moved, str) and _IFACE_NAME_RE.fullmatch(moved) and moved not in (".", "..")
+            and moved != str(item["iface"])):
+        moved = None
     return Binding(
         iface=str(item["iface"]),
         app=app,
@@ -388,6 +399,7 @@ def _binding_from_dict(item: Any) -> Optional[Binding]:
         restore=item["restore"] if isinstance(item.get("restore"), bool) else True,
         network=network if valid_network_name(network) else None,
         released=item["released"] if isinstance(item.get("released"), bool) else False,
+        moved_to=moved,
     )
 
 

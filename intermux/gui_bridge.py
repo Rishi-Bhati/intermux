@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, BinaryIO, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
-from intermux import apps, bugreport, daemon_client, dnsconf, report, restore, routes, state
+from intermux import apps, bugreport, daemon_client, dnsconf, engine, report, restore, routes, state
 from intermux.apps import desktop_entries
 from intermux.errors import InterMuxError, NotFoundError, ValidationError
 from intermux.helper import client as helper_client
@@ -270,7 +270,8 @@ def _resolve_app(path: str) -> dict:
 
 
 def _bindings(st: state.State, uid: int) -> list:
-    processes = {proc.pid: proc for proc in procs.list_procs() if proc.uid == uid}
+    table = procs.list_procs()
+    processes = {proc.pid: proc for proc in table if proc.uid == uid}
     by_namespace: dict[int, list[procs.Proc]] = {}
     for proc in processes.values():
         if proc.netns is not None:
@@ -298,10 +299,12 @@ def _bindings(st: state.State, uid: int) -> list:
         else:
             pids = sorted(proc.pid for proc in members)
         bindings.append({
-            "iface": binding.iface, "app": binding.app, "name": binding.app_name,
+            # an app moved without a restart is shown on the lane it was moved to
+            "iface": binding.lane, "app": binding.app, "name": binding.app_name,
             "kind": "bound", "id": None, "running": bool(pids), "pids": pids,
             "log_path": binding.log_path or None, "restore": binding.restore, "network": binding.network,
             "paused": st.egress.get(binding.iface) == "",
+            "live_move": bool(pids) and engine.live_move_possible(st, binding, table),
         })
     for shifted in st.adoptions:
         if shifted.uid != uid:
@@ -312,6 +315,7 @@ def _bindings(st: state.State, uid: int) -> list:
             "iface": shifted.iface, "app": shifted.app, "name": shifted.app_name,
             "kind": "shifted", "id": shifted.id, "running": bool(pids), "pids": pids, "log_path": None,
             "restore": shifted.restore, "network": shifted.network, "paused": shifted.paused,
+            "live_move": bool(pids),
         })
     return bindings
 
@@ -372,6 +376,7 @@ def merge_bindings(live: List[dict], data: routes.Data, available: Callable[[str
         rows.append({
             "iface": saved.iface, "app": saved.app, "name": saved.name, "kind": "bound", "id": None,
             "running": False, "pids": [], "log_path": None,
+            "live_move": False,
             "status": route_status(running=False, available=available(saved.iface, saved.network), paused=False,
                                    starting=key in starting, error=saved.error),
             "restore": saved.restore, "network": saved.network, "running_choice": saved.running_choice,
