@@ -1,4 +1,4 @@
-use crate::model::{Request, State};
+use crate::model::{Failure, Request, State};
 use rune::AppHandle;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,16 +21,11 @@ const CLOSE_GRACE: Duration = Duration::from_millis(350);
 const MUTATION_GRACE: Duration = Duration::from_secs(120);
 
 /// Requests that change nothing; the bridge's `READ_OPS` plus snapshots.
-fn is_read(op: &str) -> bool {
+pub(crate) fn is_read(op: &str) -> bool {
     matches!(
         op,
         "snapshot" | "apps" | "resolve_app" | "running_apps" | "vpn_list"
     )
-}
-
-#[derive(Deserialize)]
-pub(crate) struct Failure {
-    message: String,
 }
 
 #[derive(Deserialize)]
@@ -145,7 +140,7 @@ impl Connection {
             }
             Message::Failure { v: 1, id, error } => {
                 if let Some(request) = self.pending.remove(&id) {
-                    deliver(handle, request, Err(error.message));
+                    deliver(handle, request, Err(error));
                 }
             }
             Message::Event { v: 1, event, data } if event == "gui.raise" => {
@@ -225,9 +220,13 @@ fn read_replies(mut reader: impl BufRead, mut send: impl FnMut(Message) -> bool)
     }
 }
 
-fn deliver(handle: &AppHandle<State>, request: Request, result: Result<Value, String>) {
+fn deliver(handle: &AppHandle<State>, request: Request, result: Result<Value, Failure>) {
+    let window = handle.clone();
     handle.update_if(move |state, tx| {
         let changed = state.receive(request, result);
+        if state.take_refocus() {
+            window.focus();
+        }
         // An Undo offer or a queued add from this reply needs a wake-up to expire or go out.
         crate::ui::schedule(state, tx);
         changed
@@ -320,7 +319,7 @@ fn run(handle: AppHandle<State>, input: Sender<Input>, events: Receiver<Input>) 
                             deliver(
                                 &handle,
                                 request,
-                                Err(format!("Could not start the desktop service: {error}")),
+                                Err(format!("Could not start the desktop service: {error}").into()),
                             );
                             continue;
                         }
@@ -366,10 +365,27 @@ mod tests {
             }
         ));
         assert!(
-            matches!(replies.recv().unwrap(), Message::Failure { v: 1, id: 3, error } if error.message == "Denied")
+            matches!(replies.recv().unwrap(), Message::Failure { v: 1, id: 3, error } if error.code == "denied" && error.message == "Denied")
         );
         assert!(
             matches!(replies.recv().unwrap(), Message::Event { v: 1, event, data } if event == "gui.raise" && data["activation_token"] == "test")
         );
+    }
+
+    #[test]
+    fn failures_carry_their_code_and_data() {
+        let source: &[u8] = b"{\"v\":1,\"id\":4,\"error\":{\"code\":\"needs_restart\",\"message\":\"Close and reopen it\",\"data\":{\"pids\":[7]}}}\n{\"v\":1,\"id\":5,\"error\":{\"message\":\"Old peer\"}}\n";
+        let (send, replies) = mpsc::channel();
+        read_replies(source, |message| send.send(message).is_ok());
+        let Message::Failure { error, .. } = replies.recv().unwrap() else {
+            panic!("expected a failure");
+        };
+        assert_eq!(error.code, "needs_restart");
+        assert_eq!(error.message, "Close and reopen it");
+        assert_eq!(error.data["pids"][0], 7);
+        let Message::Failure { error, .. } = replies.recv().unwrap() else {
+            panic!("expected a failure");
+        };
+        assert_eq!((error.code.as_str(), error.message.as_str()), ("", "Old peer"));
     }
 }

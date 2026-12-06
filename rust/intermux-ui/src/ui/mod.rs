@@ -495,6 +495,10 @@ pub fn view(state: &State, ctx: &mut Cx<State>) -> El {
         .key("intermux")
         .w_full()
         .h_full()
+        .on_window_focus(|s: &mut State, focused, tx| {
+            s.window_focused = Some(focused);
+            tx.live_only();
+        })
         .on_layout_tx(|s: &mut State, [_, _, width, height], tx| {
             s.window_resized(width, height);
             if let Some(due) = s.memory_due() {

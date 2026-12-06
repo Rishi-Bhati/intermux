@@ -5,7 +5,7 @@ use super::actions::{self, can_check_ip, waiting};
 use super::*;
 use crate::model::{
     Anchor, Binding, DragSource, DropTarget, Interface, Job, JobPhase, Rate, RouteStatus,
-    Selection, rate_text, status_word,
+    NEEDS_RESTART, Selection, rate_text, status_word,
 };
 use rune::{LineCap, Shape, canvas};
 use std::collections::VecDeque;
@@ -378,7 +378,10 @@ fn app_buttons(state: &State, binding: &Binding) -> El {
     let failed = state.row_errors.contains_key(&key) || status == RouteStatus::Failed;
     let blocked = state.blocked() || work;
     let mut buttons = row().gap(6.0).center_y();
-    let (first, first_help, first_action, first_enabled) = if failed {
+    let (first, first_help, first_action, first_enabled) = if let Some(error) = state.row_errors.get(&key) {
+        let (label, help) = error.retry_button();
+        (label, help, "retry", true)
+    } else if failed {
         ("Retry", "Try this again", "retry", true)
     } else if status == RouteStatus::Routed {
         ("Restart", "Close the app and start it again through this route (Ctrl+R)", "start", true)
@@ -395,6 +398,9 @@ fn app_buttons(state: &State, binding: &Binding) -> El {
         let element = format!("{id}:{key}");
         let anchor = element.clone();
         small_tx(element, label, help, enabled && !blocked, move |s, tx| {
+            if id != "move" {
+                actions::keep_focus(s, &row_key, id, tx);
+            }
             actions::app_action(s, &row_key, id, Anchor::Key(anchor.clone()), tx)
         })
     };
@@ -433,7 +439,7 @@ fn app_row(state: &State, binding: &Binding, lane: &Interface) -> El {
     let (word, color) = if let Some(work) = state.row_work.get(&key) {
         (work.clone(), FOCUS)
     } else if let Some(error) = state.row_errors.get(&key) {
-        (format!("Failed: {}", error.message), RED)
+        (error.text(), if error.needs_restart() { AMBER } else { RED })
     } else {
         let color = match status {
             RouteStatus::Routed => route_color(lane),
@@ -515,7 +521,10 @@ fn job_row(state: &State, job: &Job, lane: &Interface) -> El {
     let selection = Selection::App(key.clone());
     let selected = state.selection.as_ref() == Some(&selection);
     let failed = job.phase == JobPhase::Failed;
-    let (word, color) = if failed {
+    let restart = job.code == NEEDS_RESTART;
+    let (word, color) = if failed && restart {
+        (job.error.clone().unwrap_or_default(), AMBER)
+    } else if failed {
         (
             format!("Failed: {}", job.error.as_deref().unwrap_or("the route was not made")),
             RED,
@@ -525,12 +534,18 @@ fn job_row(state: &State, job: &Job, lane: &Interface) -> El {
     };
     let mut buttons = row().gap(6.0);
     if failed {
+        let retry = if restart {
+            ("retry", "Close and reopen", "Close the app and open it again through this network")
+        } else {
+            ("retry", "Retry", "Try routing the app again")
+        };
         for (id, label, help) in [
-            ("retry", "Retry", "Try routing the app again"),
+            retry,
             ("dismiss", "Dismiss", "Forget this failed add"),
         ] {
             let row_key = key.clone();
             buttons = buttons.child(small_tx(format!("{id}:{key}"), label, help, true, move |s, tx| {
+                actions::keep_focus(s, &row_key, id, tx);
                 actions::app_action(s, &row_key, id, Anchor::Key(String::new()), tx)
             }));
         }

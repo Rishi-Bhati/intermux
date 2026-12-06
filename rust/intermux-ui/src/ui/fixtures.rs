@@ -388,6 +388,7 @@ mod tests {
                 scale: 1.0,
             },
         );
+        runtime.on_key = Some(super::super::on_key);
         runtime.frame(0.0);
         runtime.frame(1.0 / 60.0);
         runtime
@@ -482,6 +483,78 @@ mod tests {
         let spotify = route_key("wlan0", DEMO_APPS[4].1);
         click(&mut runtime, &format!("start:{spotify}"));
         assert!(requests_of(&requests).iter().any(|r| r.op == "start_app"));
+    }
+
+    #[test]
+    fn ctrl_z_works_right_after_a_row_button() {
+        let (mut runtime, requests) = live();
+        let firefox = route_key("wlan0", DEMO_APPS[0].1);
+        click(&mut runtime, &format!("remove:{firefox}"));
+        let remove = requests_of(&requests).into_iter().find(|r| r.op == "remove_route").unwrap();
+        runtime.update(move |s, _| {
+            s.receive(remove, Ok(json!({})));
+            // The row leaves the table with its route.
+            if let Some(snapshot) = s.snapshot.as_mut() {
+                snapshot.bindings.retain(|b| b.key() != route_key("wlan0", DEMO_APPS[0].1));
+            }
+        });
+        runtime.frame(1.0 / 60.0);
+        runtime.frame(1.0 / 60.0);
+        runtime.update(|_, tx| assert_eq!(tx.focused(), Some("lane:wlan0")));
+        runtime.key(rune::KeyEvent {
+            key: rune::Key::Command('z'),
+            mods: rune::Mods { ctrl: true, ..rune::Mods::default() },
+        });
+        runtime.frame(1.0 / 60.0);
+        assert!(requests_of(&requests).iter().any(|r| r.op == "restore_route"));
+        // A button that stays keeps focus on its row.
+        let spotify = route_key("wlan0", DEMO_APPS[4].1);
+        click(&mut runtime, &format!("start:{spotify}"));
+        runtime.frame(1.0 / 60.0);
+        runtime.update(move |_, tx| assert_eq!(tx.focused(), Some(spotify.as_str())));
+    }
+
+    #[test]
+    fn a_move_that_needs_a_restart_shows_close_and_reopen_on_the_row() {
+        let (mut runtime, requests) = live();
+        let firefox = route_key("wlan0", DEMO_APPS[0].1);
+        let key = firefox.clone();
+        runtime.update(move |s, _| s.move_route(&key, "enp3s0", "adopt", false));
+        let mv = requests_of(&requests).into_iter().find(|r| r.op == "move_app").unwrap();
+        runtime.update(move |s, _| {
+            s.receive(mv, Err(crate::model::Failure {
+                code: "needs_restart".into(),
+                message: "cannot move without restarting".into(),
+                ..Default::default()
+            }));
+        });
+        runtime.frame(1.0 / 60.0);
+        let text = runtime.a11y_json();
+        assert!(text.contains("Firefox must restart to move"), "{text}");
+        assert!(text.contains("Close and reopen"));
+        click(&mut runtime, &format!("retry:{firefox}"));
+        let again = requests_of(&requests).into_iter().find(|r| r.op == "move_app").unwrap();
+        assert_eq!(again.args["running_policy"], "close");
+    }
+
+    #[test]
+    fn without_live_move_the_move_chooser_offers_only_close_and_reopen() {
+        let mut state = State::default();
+        move_choice(&mut state);
+        let mut runtime = runtime(state);
+        assert!(runtime.find("choice-adopt").is_some());
+        runtime.update(|s, _| {
+            for b in &mut s.snapshot.as_mut().unwrap().bindings {
+                b.live_move = false;
+            }
+        });
+        runtime.frame(1.0 / 60.0);
+        assert!(runtime.find("choice-adopt").is_none());
+        assert!(runtime.find("choice-close").is_some());
+        let key = route_key("enp3s0", DEMO_APPS[1].1);
+        let b = runtime.state.binding(&key).unwrap().clone();
+        assert!(!super::super::actions::shows_choice(&b, "adopt", false));
+        assert!(super::super::actions::shows_choice(&b, "close", false));
     }
 
     #[test]
