@@ -138,7 +138,7 @@ fn app_menu(state: &State, key: &str) -> El {
             .map_or_else(|| is_browser(&b.app, &b.name), App::supports_profiles);
         menu = menu.child(rule()).child(menu_title("When already running"));
         for (id, title) in CHOICES {
-            if id == "separate" && !profiles {
+            if !actions::shows_choice(&b, id, profiles) {
                 continue;
             }
             let key = key.to_string();
@@ -216,7 +216,9 @@ fn move_list(state: &State, key: &str) -> El {
 
 /// A running app with no remembered choice, moved to `to`.
 fn move_choice(state: &State, key: &str, to: &str) -> El {
-    let name = state.binding(key).map(|b| b.name.clone()).unwrap_or_default();
+    let binding = state.binding(key);
+    let name = binding.map(|b| b.name.clone()).unwrap_or_default();
+    let live = binding.is_none_or(|b| b.live_move);
     let lane = state.lane_title(to);
     let mut menu = card(300.0)
         .role("dialog")
@@ -224,6 +226,9 @@ fn move_choice(state: &State, key: &str, to: &str) -> El {
         .child(copy(format!("{name} is running"), 14.0, 700.0, TEXT).px(8.0))
         .child(copy(format!("How should it move to {lane}?"), 12.5, 450.0, MUTED).px(8.0).wrap());
     for (policy, label) in [("close", "Close and reopen"), ("adopt", "Move without restarting")] {
+        if policy == "adopt" && !live {
+            continue;
+        }
         let key = key.to_string();
         let to = to.to_string();
         menu = menu.child(item(format!("choice-{policy}"), label, true, move |s, _| {

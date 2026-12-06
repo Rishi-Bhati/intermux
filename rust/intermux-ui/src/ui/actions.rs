@@ -3,7 +3,7 @@
 //! menu) reaches everything too.
 
 use crate::model::{
-    Anchor, App, ConfirmAction, DragSource, DragState, DropOutcome, Popover, RouteStatus,
+    Anchor, App, Binding, ConfirmAction, DragSource, DragState, DropOutcome, Popover, RouteStatus,
     Selection, State, hit_target,
 };
 use rune::{Drag, Key, KeyEvent, Phase, PopupItem, PopupMenu, Tx, popup_menu_supported};
@@ -18,6 +18,17 @@ pub(super) const CHOICES: [(&str, &str); 4] = [
     ("adopt", "Move without restarting"),
     ("separate", "Separate profile"),
 ];
+
+/// Whether the "When already running" menu lists `choice` for this route: "Separate profile"
+/// only for apps with profiles, and "Move without restarting" only while a live move works
+/// (or while it is the remembered choice, so the menu still shows what is set).
+pub(super) fn shows_choice(binding: &Binding, choice: &str, profiles: bool) -> bool {
+    match choice {
+        "separate" => profiles,
+        "adopt" => binding.offers(choice) || binding.choice() == choice,
+        _ => true,
+    }
+}
 
 /// Routes `app` through `iface` now (Windows) or with the adds of the next second (Linux).
 pub(super) fn route(state: &mut State, app: App, iface: &str, tx: &mut Tx) {
@@ -118,7 +129,7 @@ fn app_menu(state: &State, key: &str) -> PopupMenu {
         .map_or_else(|| crate::model::is_browser(&b.app, &b.name), App::supports_profiles);
     let mut choices = PopupMenu::new();
     for (id, title) in CHOICES {
-        if id == "separate" && !profiles {
+        if !shows_choice(b, id, profiles) {
             continue;
         }
         choices = choices.item(
@@ -214,6 +225,22 @@ pub(super) fn can_check_ip(state: &State, iface: &str) -> bool {
             .iter()
             .any(|b| b.iface == iface && b.running && b.kind == "bound")
     })
+}
+
+/// Before a row button acts: keep keyboard focus in the table, on the row, or on its lane when
+/// the row goes away, so Ctrl+Z and the row keys work right after the click. Without this the
+/// clicked button kept focus and was disabled or removed by its own change.
+pub(super) fn keep_focus(state: &State, key: &str, action: &str, tx: &mut Tx) {
+    let lane = state.binding(key).map(|b| b.iface.clone()).or_else(|| {
+        state.jobs.iter().find(|j| j.key() == key).map(|j| j.iface.clone())
+    });
+    let target = match action {
+        "remove" | "dismiss" | "forget" => lane.map(|lane| Selection::Interface(lane).encode()),
+        _ => Some(key.to_string()),
+    };
+    if let Some(target) = target {
+        tx.focus(target, false);
+    }
 }
 
 /// One action on an app row, from a button, a menu or a key.

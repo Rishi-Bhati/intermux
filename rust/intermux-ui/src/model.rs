@@ -28,6 +28,34 @@ pub struct Request {
 /// One operation the window sends: an op name and its arguments.
 pub type Op = (String, Value);
 
+/// A failed request: the bridge's error `code` (empty for errors the window made itself),
+/// its `message`, and its `data`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Failure {
+    pub code: String,
+    pub message: String,
+    pub data: Value,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            ..Self::default()
+        }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(message: &str) -> Self {
+        message.to_string().into()
+    }
+}
+
+/// The bridge's answer to a running app that cannot change network while it runs.
+pub const NEEDS_RESTART: &str = "needs_restart";
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Rate {
@@ -114,6 +142,8 @@ pub struct Binding {
     pub running_choice: String,
     pub error: Option<String>,
     pub saved: bool,
+    /// A move without restarting works now. Missing (Windows, old peers) means true.
+    pub live_move: bool,
 }
 
 impl Default for Binding {
@@ -133,6 +163,7 @@ impl Default for Binding {
             running_choice: String::new(),
             error: None,
             saved: false,
+            live_move: true,
         }
     }
 }
@@ -170,6 +201,12 @@ impl Binding {
             "close" | "adopt" | "separate" => &self.running_choice,
             _ => "ask",
         }
+    }
+
+    /// The running-app choices this route offers: "Move without restarting" only while the
+    /// bridge says a live move works.
+    pub fn offers(&self, policy: &str) -> bool {
+        policy != "adopt" || self.live_move
     }
 }
 
@@ -427,6 +464,8 @@ pub struct Job {
     pub remember: bool,
     pub phase: JobPhase,
     pub error: Option<String>,
+    /// The bridge's error code for a failed add; `needs_restart` makes Retry a "Close and reopen".
+    pub code: String,
 }
 
 impl Job {
@@ -502,6 +541,33 @@ pub struct Offer {
 pub struct RowError {
     pub message: String,
     pub retry: Option<Op>,
+    /// The bridge's error code; `needs_restart` makes Retry a "Close and reopen".
+    pub code: String,
+}
+
+impl RowError {
+    /// The app must restart to finish the change: a question, not a failure.
+    pub fn needs_restart(&self) -> bool {
+        self.code == NEEDS_RESTART
+    }
+
+    /// What the row's Status column says.
+    pub fn text(&self) -> String {
+        if self.needs_restart() {
+            self.message.clone()
+        } else {
+            format!("Failed: {}", self.message)
+        }
+    }
+
+    /// The row's first button: (label, help).
+    pub fn retry_button(&self) -> (&'static str, &'static str) {
+        if self.needs_restart() {
+            ("Close and reopen", "Close the app and open it again through the new network")
+        } else {
+            ("Retry", "Try this again")
+        }
+    }
 }
 
 /// Where an in-app drag can land.
@@ -552,6 +618,8 @@ struct Pending {
     then: Vec<Op>,
     /// For resolve_app: the lane the resolved app is routed through.
     route_to: Option<String>,
+    /// The window had keyboard focus when this was sent.
+    focused: bool,
 }
 
 #[derive(Default)]
@@ -606,6 +674,10 @@ pub struct State {
     memory_path: Option<PathBuf>,
     memory_due: Option<Instant>,
     notices_seen: bool,
+    /// Whether the OS window has keyboard focus; `None` until the platform says.
+    pub window_focused: Option<bool>,
+    /// A reply came after the window lost focus to an authorization prompt: take it back.
+    refocus: bool,
 }
 
 impl State {
@@ -770,6 +842,7 @@ impl State {
                     row,
                     then,
                     route_to,
+                    focused: self.window_focused == Some(true),
                 },
             );
             self.receive(
@@ -796,6 +869,7 @@ impl State {
                 row,
                 then,
                 route_to,
+                focused: self.window_focused == Some(true),
             },
         );
         if let Some(Err(error)) = self.tx.as_ref().map(|tx| tx.send(Input::Request(request))) {
@@ -878,6 +952,19 @@ impl State {
             "open_log" => format!("Opening the log for {app}…"),
             _ => "Working…".into(),
         }
+    }
+
+    /// `op` may show the Linux authorization prompt, which takes keyboard focus from the window.
+    fn may_prompt(&self, op: &str) -> bool {
+        !self.windows()
+            && !self.snapshot.as_ref().is_some_and(|s| s.passwordless)
+            && !crate::bridge::is_read(op)
+    }
+
+    /// True once after a reply to a change that took keyboard focus away (the authorization
+    /// prompt): the window asks for it back, so Ctrl+Z works right after the click.
+    pub fn take_refocus(&mut self) -> bool {
+        std::mem::take(&mut self.refocus) && self.window_focused == Some(false)
     }
 
     /// The operation shown in the status bar while it runs (reads and refreshes excluded).
@@ -1041,6 +1128,7 @@ impl State {
             remember: false,
             phase: JobPhase::Queued,
             error: None,
+            code: String::new(),
         });
         self.select(Selection::App(format!("job:{id}")));
         if self.windows() {
@@ -1091,6 +1179,7 @@ impl State {
         if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) {
             job.phase = JobPhase::Queued;
             job.error = None;
+            job.code.clear();
             if self.batch_due.is_none() {
                 self.batch_due = Some(now);
             }
@@ -1107,6 +1196,7 @@ impl State {
             if ids.contains(&job.id) {
                 job.phase = JobPhase::Checking;
                 job.error = None;
+                job.code.clear();
             }
         }
         self.batch_check = ids;
@@ -1188,7 +1278,10 @@ impl State {
         }
         match binding.choice() {
             "close" => Some("close"),
-            "adopt" => Some("adopt"),
+            // A remembered "move without restarting" closes and reopens while the bridge says
+            // a live move can't work.
+            "adopt" if binding.live_move => Some("adopt"),
+            "adopt" => Some("close"),
             _ => None,
         }
     }
@@ -1197,6 +1290,7 @@ impl State {
         let Some(binding) = self.binding(key).cloned() else {
             return;
         };
+        let policy = if binding.offers(policy) { policy } else { "close" };
         let mut args = json!({"iface": binding.iface, "app": binding.app, "to": to});
         let mut then = Vec::new();
         if self.saved_routes() {
@@ -1413,7 +1507,7 @@ impl State {
 
     /// Applies a reply and reports whether anything the view reads changed. A periodic
     /// snapshot that repeats the last one returns false, so Rune skips the rebuild and redraw.
-    pub fn receive(&mut self, request: Request, response: Result<Value, String>) -> bool {
+    pub fn receive(&mut self, request: Request, response: Result<Value, Failure>) -> bool {
         if request.op != "snapshot" {
             self.apply(request, response);
             return true;
@@ -1435,8 +1529,14 @@ impl State {
             || before.5 != self.offer
     }
 
-    fn apply(&mut self, request: Request, response: Result<Value, String>) {
+    fn apply(&mut self, request: Request, response: Result<Value, Failure>) {
         let pending = self.pending.remove(&request.id);
+        if pending.as_ref().is_some_and(|p| p.focused)
+            && self.window_focused == Some(false)
+            && self.may_prompt(&request.op)
+        {
+            self.refocus = true;
+        }
         let (row, then, route_to) = pending
             .map(|p| (p.row, p.then, p.route_to))
             .unwrap_or_default();
@@ -1562,7 +1662,8 @@ impl State {
         }
     }
 
-    fn failed(&mut self, request: &Request, row: Option<String>, error: String) {
+    fn failed(&mut self, request: &Request, row: Option<String>, failure: Failure) {
+        let error = failure.message;
         match request.op.as_str() {
             "snapshot" => self.snapshot_error = Some(error),
             "resolve_app" => self.status = Some((format!("Not an application. {error}"), true)),
@@ -1581,6 +1682,28 @@ impl State {
                 self.status = Some((error, true));
                 self.request("snapshot", json!({}));
             }
+            // A move without restarting the bridge can't do: offer the same move closing the app
+            // (never remembered as the app's choice).
+            "move_app" if failure.code == NEEDS_RESTART => {
+                let app = request.args["app"]
+                    .as_str()
+                    .map(|path| self.app_name(path))
+                    .unwrap_or_else(|| "The app".into());
+                let mut close = request.args.clone();
+                close["running_policy"] = json!("close");
+                let error = RowError {
+                    message: format!("{app} must restart to move"),
+                    retry: Some(("move_app".into(), close)),
+                    code: failure.code,
+                };
+                match row {
+                    Some(row) if self.row_exists(&row) => {
+                        self.row_errors.insert(row, error);
+                    }
+                    _ => self.status = Some((format!("{}.", error.message), true)),
+                }
+                self.request("snapshot", json!({}));
+            }
             op => match row {
                 Some(row) if self.row_exists(&row) => {
                     self.row_errors.insert(
@@ -1588,6 +1711,7 @@ impl State {
                         RowError {
                             message: error,
                             retry: Some((op.into(), request.args.clone())),
+                            code: failure.code,
                         },
                     );
                     self.request("snapshot", json!({}));
@@ -1637,11 +1761,17 @@ impl State {
                 job.phase = JobPhase::Failed;
                 job.error = Some(entry["error"]["message"].as_str()
                     .unwrap_or("InterMux did not return a result for this app. Check the routes before retrying.").into());
-                if matches!(
-                    entry["error"]["code"].as_str(),
-                    Some("running" | "already_running" | "app_running")
-                ) {
-                    job.policy = "ask".into();
+                job.code = entry["error"]["code"].as_str().unwrap_or_default().into();
+                match job.code.as_str() {
+                    "running" | "already_running" | "app_running" => job.policy = "ask".into(),
+                    // It cannot join the route while it runs: Retry closes and reopens it,
+                    // and "move without restarting" is never remembered for it.
+                    NEEDS_RESTART => {
+                        job.error = Some(format!("{} must restart to be routed", job.app.name));
+                        job.policy = "close".into();
+                        job.remember = false;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -2223,6 +2353,16 @@ mod tests {
         }
     }
 
+    /// The next request named `op`, skipping the snapshots and others before it.
+    fn next_op(requests: &mpsc::Receiver<Input>, op: &str) -> Request {
+        loop {
+            let request = next(requests);
+            if request.op == op {
+                return request;
+            }
+        }
+    }
+
     fn app(path: &str) -> App {
         App {
             name: path.rsplit('/').next().unwrap().into(),
@@ -2600,6 +2740,151 @@ mod tests {
         let _ = next(&requests); // snapshot
         state.retry_row(&key);
         assert_eq!(next(&requests).op, "restart_app");
+    }
+
+    #[test]
+    fn row_errors_keep_the_bridge_code_and_the_old_message() {
+        let (mut state, requests) = state_with("", true);
+        let key = route_key("wlan0", "/usr/bin/firefox");
+        state.request_row("stop_app", json!({"iface": "wlan0", "app": "/usr/bin/firefox"}), key.clone(), Vec::new());
+        let stop = next(&requests);
+        let failure: Failure = serde_json::from_value(
+            json!({"code": "denied", "message": "Not allowed", "data": {"pids": [4]}}),
+        )
+        .unwrap();
+        assert_eq!(failure.data["pids"][0], 4);
+        state.receive(stop, Err(failure));
+        let error = &state.row_errors[&key];
+        assert_eq!((error.code.as_str(), error.message.as_str()), ("denied", "Not allowed"));
+        assert_eq!(error.text(), "Failed: Not allowed");
+        assert_eq!(error.retry_button().0, "Retry");
+        // Errors the window makes itself carry no code.
+        assert_eq!(Failure::from("Disconnected").code, "");
+    }
+
+    #[test]
+    fn a_move_that_needs_a_restart_offers_close_and_reopen_and_remembers_nothing() {
+        let (mut state, requests) = state_with("", true);
+        let key = route_key("wlan0", "/usr/bin/firefox");
+        state.move_route(&key, "eth0", "adopt", true);
+        let mv = next(&requests);
+        assert_eq!(mv.args["running_policy"], "adopt");
+        state.receive(
+            mv,
+            Err(Failure {
+                code: NEEDS_RESTART.into(),
+                message: "firefox was started inside InterMux and cannot move without restarting".into(),
+                data: json!({"pids": [12]}),
+            }),
+        );
+        let error = state.row_errors[&key].clone();
+        assert!(error.needs_restart());
+        assert_eq!(error.text(), "firefox must restart to move");
+        assert_eq!(error.retry_button().0, "Close and reopen");
+        assert!(state.status.is_none());
+        // Only a snapshot follows: "move without restarting" is not saved as the app's choice.
+        assert_eq!(next(&requests).op, "snapshot");
+        assert!(requests.try_recv().is_err());
+        state.retry_row(&key);
+        let again = next(&requests);
+        assert_eq!(again.op, "move_app");
+        assert_eq!(again.args, json!({"iface": "wlan0", "app": "/usr/bin/firefox", "to": "eth0", "running_policy": "close"}));
+        state.receive(again, Ok(json!({})));
+        assert!(state.row_errors.is_empty());
+        assert_eq!(state.offer.as_ref().unwrap().undo[0].1["running_policy"], "close");
+        while let Ok(Input::Request(request)) = requests.try_recv() {
+            assert_ne!(request.op, "set_route_options");
+        }
+    }
+
+    #[test]
+    fn an_add_that_needs_a_restart_retries_by_closing_and_forgets_adopt() {
+        let (mut state, requests) = state_with("", true);
+        let now = Instant::now();
+        state.route_app(app("/usr/bin/vlc"), "eth0", RouteOptions::default(), now).unwrap();
+        state.flush_routes(now + BATCH_WINDOW);
+        let check = next(&requests);
+        state.receive(check, Ok(json!({"/usr/bin/vlc": 1})));
+        let Some(Dialog::Running { id, .. }) = state.dialog.clone() else {
+            panic!("expected the running dialog");
+        };
+        state.remember = true;
+        state.running_choice(id, Some("adopt"));
+        let batch = next(&requests);
+        state.receive(batch, Ok(json!([{"ok": false, "error": {"code": "needs_restart", "message": "close and reopen it"}}])));
+        let job = state.jobs[0].clone();
+        assert_eq!((job.phase, job.code.as_str(), job.policy.as_str(), job.remember), (JobPhase::Failed, NEEDS_RESTART, "close", false));
+        assert_eq!(job.error.as_deref(), Some("vlc must restart to be routed"));
+        let _ = next(&requests); // snapshot
+        let _ = next(&requests); // apps
+        state.retry_job(job.id, now);
+        state.flush_routes(now + BATCH_WINDOW);
+        let batch = next(&requests);
+        assert_eq!(batch.args["ops"][0]["running_policy"], "close");
+        assert!(state.jobs[0].code.is_empty());
+    }
+
+    #[test]
+    fn live_move_false_hides_adopt_and_turns_a_remembered_adopt_into_close() {
+        let missing: Binding = serde_json::from_value(json!({"iface": "wlan0", "app": "/usr/bin/vlc"})).unwrap();
+        assert!(missing.live_move, "a missing live_move means true");
+        let (mut state, requests) = state_with("", true);
+        let key = route_key("wlan0", "/usr/bin/firefox");
+        {
+            let b = &mut state.snapshot.as_mut().unwrap().bindings[0];
+            b.running_choice = "adopt".into();
+            b.live_move = false;
+        }
+        let b = state.bindings()[0].clone();
+        assert!(!b.offers("adopt"));
+        assert!(b.offers("close"));
+        assert_eq!(state.move_policy(&b), Some("close"));
+        state.snapshot.as_mut().unwrap().bindings[0].running_choice = "ask".into();
+        assert_eq!(state.move_policy(&state.bindings()[0].clone()), None);
+        // Even an explicit adopt goes out as close, and is not remembered.
+        state.move_route(&key, "eth0", "adopt", true);
+        let mv = next(&requests);
+        assert_eq!(mv.args["running_policy"], "close");
+        state.receive(mv, Ok(json!({})));
+        let follow = next(&requests);
+        assert_eq!(follow.op, "set_route_options");
+        assert_eq!(follow.args["running_choice"], "close");
+        state.snapshot.as_mut().unwrap().bindings[0].live_move = true;
+        state.snapshot.as_mut().unwrap().bindings[0].running_choice = "adopt".into();
+        assert_eq!(state.move_policy(&state.bindings()[0].clone()), Some("adopt"));
+    }
+
+    #[test]
+    fn the_window_takes_focus_back_after_an_authorization_prompt() {
+        let (mut state, requests) = state_with("", true);
+        let key = route_key("wlan0", "/usr/bin/firefox");
+        state.window_focused = Some(true);
+        state.remove_route(&key);
+        let remove = next_op(&requests, "remove_route");
+        // The prompt takes focus while the change runs.
+        state.window_focused = Some(false);
+        state.receive(remove, Ok(json!({})));
+        assert!(state.take_refocus());
+        assert!(!state.take_refocus(), "only once");
+        // Not when focus has come back, nor for reads, nor when the user had left first.
+        state.window_focused = Some(true);
+        state.remove_route(&key);
+        let remove = next_op(&requests, "remove_route");
+        state.receive(remove, Ok(json!({})));
+        assert!(!state.take_refocus());
+        state.window_focused = Some(false);
+        state.remove_route(&key);
+        let remove = next_op(&requests, "remove_route");
+        state.receive(remove, Ok(json!({})));
+        assert!(!state.take_refocus());
+        // Windows has no such prompt.
+        let (mut state, requests) = state_with("windows", true);
+        state.window_focused = Some(true);
+        state.remove_route(&key);
+        let remove = next_op(&requests, "remove_route");
+        state.window_focused = Some(false);
+        state.receive(remove, Ok(json!({})));
+        assert!(!state.take_refocus());
     }
 
     #[test]
