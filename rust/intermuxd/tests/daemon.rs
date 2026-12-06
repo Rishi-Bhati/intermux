@@ -223,7 +223,7 @@ impl Peer {
     fn hello(&mut self) {
         assert_eq!(
             self.request("hello", json!({"client":"cli","protocols":[1]}))["result"],
-            json!({"daemon_version":"3.0.0-beta.1","protocol":1,"capabilities":["interfaces","bindings","traffic","gui"]})
+            json!({"daemon_version":intermux_common::protocol::DAEMON_VERSION,"protocol":1,"capabilities":["interfaces","bindings","traffic","gui"]})
         );
     }
     fn event(&mut self, name: &str) -> Value {
@@ -444,7 +444,7 @@ fn cli_and_socket_modes() {
         .output()
         .unwrap();
     assert!(version.status.success());
-    assert_eq!(version.stdout, b"intermuxd 3.0.0-beta.1\n");
+    assert_eq!(version.stdout, format!("intermuxd {}\n", intermux_common::protocol::DAEMON_VERSION).into_bytes());
     let missing = Command::new(env!("CARGO_BIN_EXE_intermuxd"))
         .env_remove("XDG_RUNTIME_DIR")
         .env_remove("LISTEN_FDS")
