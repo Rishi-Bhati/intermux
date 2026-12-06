@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rishi-Bhati/intermux/windows/engine/internal/journal"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/nics"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/pidmap"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/tun"
@@ -308,7 +309,9 @@ func TestStatePersistsAndReloadsWithPIDReuseCheck(t *testing.T) {
 func TestCorruptStateIsKeptAsBad(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, StateFileName)
-	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+	// Written the way the engine writes it: on Windows the engine locks the folder down at start,
+	// and a file that only had inherited permissions would become unreadable and unrenamable.
+	if err := journal.WriteProtectedFile(path, []byte("{not json")); err != nil {
 		t.Fatal(err)
 	}
 	np := &fakeNICProvider{list: []nics.NICInfo{{Name: "Ethernet", IfIndex: 10, Up: true, Bindable: true, DefaultRoute: true}}}
