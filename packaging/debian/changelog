@@ -1,3 +1,12 @@
+intermux (3.0.0~beta2.1) unstable; urgency=medium
+
+  * 3.0.0 beta 2.1 (pre-release): the 3.0 window is back to its card
+    layout, with the beta 2 features inside it.
+  * New Settings page.
+  * Drag an app icon onto InterMux to route it, now also on Wayland.
+
+ -- Rishi-Bhati <bhatirishi5@gmail.com>  Sun, 06 Dec 2026 15:00:00 +0530
+
 intermux (3.0.0~beta2) unstable; urgency=medium
 
   * 3.0.0 beta 2 (pre-release): saved routes with auto-restore when a

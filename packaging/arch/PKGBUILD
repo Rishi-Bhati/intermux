@@ -1,10 +1,10 @@
 # Maintainer: Rishi-Bhati <bhatirishi5@gmail.com>
 # The source is the GitHub tag tarball for $_tag.
 pkgname=intermux
-pkgver=3.0.0beta2
-# pacman versions cannot contain "-", so pkgver is 3.0.0beta2 and the tag is set here
-# explicitly. The 3.0.0-beta.2 pre-release is tagged linux-v3.0.0-beta.2.
-_tag="linux-v3.0.0-beta.2"
+pkgver=3.0.0beta2.1
+# pacman versions cannot contain "-", so pkgver is 3.0.0beta2.1 and the tag is set here
+# explicitly. The 3.0.0-beta.2.1 pre-release is tagged linux-v3.0.0-beta.2.1.
+_tag="linux-v3.0.0-beta.2.1"
 pkgrel=1
 pkgdesc="Bind individual applications to specific network interfaces"
 arch=('x86_64' 'aarch64')
@@ -29,7 +29,7 @@ install=intermux.install
 options=('!strip' '!debug')
 source=("$pkgname-$_tag.tar.gz::$url/archive/refs/tags/$_tag.tar.gz")
 # Update this pkgsum on every release, otherwise validation fails
-sha256sums=('a1ddd88b26c534442fedde098925bd35b06a9e66fc69eae05396763211fa7d65')
+sha256sums=('a0b689604a84fc8da8c58f2366cd36eb46400955f74971261928544c053e20db')
 
 build() {
     cd "$srcdir/$pkgname-$_tag"
