@@ -63,6 +63,7 @@ type Core struct {
 	missingSince map[string]time.Time
 	needsSetup   bool
 	otherVPN     bool
+	simDetails   string // "ok" | "needs_permission" | "unsupported" | "" (not reported yet)
 	graceStop    func() bool
 	rates        rateTracker
 
@@ -324,6 +325,7 @@ func (c *Core) UpdateNetworks(text string) error {
 		c.counters.EnsureInterface(n.Iface)
 	}
 	before := c.storeJSONLocked()
+	c.migrateSimRoutesLocked()
 	c.watchLocked(t)
 	c.rememberAdaptersLocked()
 	if c.storeJSONLocked() != before {
@@ -341,15 +343,26 @@ func (c *Core) storeJSONLocked() string {
 
 // rememberAdaptersLocked keeps what present networks look like and forgets memos no route uses.
 func (c *Core) rememberAdaptersLocked() {
+	usedSim := map[string]bool{}
 	for _, n := range c.nets {
 		c.store.rememberAdapter(n.Iface, n.Kind(), n.Identity(), n.LaneTitle())
+		if id := n.Identity(); id != nil && isSimIdentity(*id) {
+			c.store.Sims[*id] = n.LaneTitle()
+			usedSim[*id] = true
+		}
 	}
 	used := map[string]bool{}
 	for _, r := range c.store.Routes {
 		used[r.Iface] = true
+		if r.Network != nil {
+			usedSim[*r.Network] = true
+		}
 	}
 	for _, r := range c.store.RecentlyRemoved {
 		used[r.Route.Iface] = true
+		if r.Route.Network != nil {
+			usedSim[*r.Route.Network] = true
+		}
 	}
 	for _, n := range c.nets {
 		used[n.Iface] = true
@@ -358,6 +371,64 @@ func (c *Core) rememberAdaptersLocked() {
 		if !used[name] {
 			delete(c.store.Adapters, name)
 		}
+	}
+	for id := range c.store.Sims {
+		if !usedSim[id] {
+			delete(c.store.Sims, id)
+		}
+	}
+}
+
+// migrateSimRoutesLocked moves routes saved with a carrier name as their network identity to the
+// SIM identity ("sim:<subId>") once Kotlin reports which SIM that carrier is. It matches by
+// carrier when exactly one SIM has it. When several SIMs share the carrier, a route whose lane is
+// up right now takes the SIM of that lane. Anything still ambiguous keeps its old identity.
+func (c *Core) migrateSimRoutesLocked() {
+	var sims []Network // one entry per SIM, live ones first so their lane wins
+	seen := map[int]bool{}
+	for _, pass := range []bool{false, true} {
+		for _, n := range c.nets {
+			if n.Transport != TransportCellular || n.SubID == nil || seen[*n.SubID] || n.Unavailable() != pass {
+				continue
+			}
+			seen[*n.SubID] = true
+			sims = append(sims, n)
+		}
+	}
+	if len(sims) == 0 {
+		return
+	}
+	fix := func(r *SavedRoute) {
+		if r.Network == nil || isSimIdentity(*r.Network) {
+			return
+		}
+		var match []Network
+		for _, n := range sims {
+			if n.Carrier != nil && *n.Carrier == *r.Network {
+				match = append(match, n)
+			}
+		}
+		pick := Network{}
+		switch {
+		case len(match) == 1:
+			pick = match[0]
+		case len(match) > 1:
+			// The route's own lane, when it is one of them and is up.
+			for _, n := range match {
+				if n.Iface == r.Iface && !n.Unavailable() {
+					pick = n
+				}
+			}
+		}
+		if id := pick.Identity(); id != nil && isSimIdentity(*id) {
+			r.Network = copyStr(id)
+		}
+	}
+	for i := range c.store.Routes {
+		fix(&c.store.Routes[i])
+	}
+	for i := range c.store.RecentlyRemoved {
+		fix(&c.store.RecentlyRemoved[i].Route)
 	}
 }
 
@@ -399,6 +470,9 @@ func (c *Core) desiredLocked() ([]string, map[string]bool) {
 		if !seen[r.App] {
 			seen[r.App] = true
 			apps = append(apps, r.App)
+		}
+		if n, ok := findNetwork(c.nets, r.Iface); ok && n.Unavailable() {
+			continue // a SIM that is not the default data SIM: nothing to keep up
 		}
 		if tr := c.transportOfLaneLocked(r.Iface); tr != "" {
 			hold[tr] = true
