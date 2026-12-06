@@ -1,0 +1,248 @@
+package io.github.rishibhati.intermux.ui
+
+import android.content.Intent
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import io.github.rishibhati.intermux.BuildInfo
+import org.json.JSONObject
+
+/**
+ * The Settings page (desktop `settings.rs`): Saved routes, Recently removed, Networks (DNS and speed
+ * limit per network), Always-on VPN, Recovery, Diagnostics, About. Two columns on tablets.
+ */
+object SettingsView {
+    fun build(a: MainActivity): View {
+        val ui = a.ui
+        val s = a.snap
+        val enabled = s != null && a.busy == null
+        val page = ui.col(gap = 19)
+        if (s == null) {
+            page.addView(ui.panel().apply {
+                setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(18))
+                addView(ui.copy("Waiting for the InterMux service", 16f, 650, Tone.TEXT))
+                addView(ui.copy("These settings become available as soon as it answers.", 13f, 450, Tone.MUTED).apply { setPadding(0, ui.dp(6), 0, 0) })
+            }, ui.fill())
+        }
+        val main = listOf(savedRoutes(a, s, enabled), recentlyRemoved(a, s, enabled), networks(a, s, enabled), recovery(a, enabled))
+        val side = listOf(alwaysOn(a), diagnostics(a, enabled), about(a, s))
+        if (!a.wide) {
+            (main.take(3) + side.take(1) + main.drop(3) + side.drop(1)).forEach { page.addView(it, ui.fill()) }
+            return page
+        }
+        page.addView(ui.row().apply {
+            gravity = Gravity.TOP
+            addView(ui.col(gap = 19).apply { main.forEach { addView(it, ui.fill()) } }, ui.weighted())
+            addView(ui.col(gap = 19).apply { side.forEach { addView(it, ui.fill()) } },
+                LinearLayout.LayoutParams(ui.dp(304), ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = ui.dp(19) })
+        }, ui.fill())
+        return page
+    }
+
+    private fun section(a: MainActivity, title: String, meta: String?, card: View): View = a.ui.col(gap = 11).apply {
+        addView(a.ui.sectionHead(title, meta), a.ui.fill())
+        addView(card, a.ui.fill())
+    }
+
+    /** Panel rows separated by rules. */
+    private fun rows(a: MainActivity, items: List<View>): View = a.ui.panel().apply {
+        items.forEachIndexed { i, v ->
+            if (i > 0) addView(a.ui.rule())
+            addView(v, a.ui.fill())
+        }
+    }
+
+    private fun padded(a: MainActivity): LinearLayout = a.ui.panel().apply {
+        val ui = a.ui
+        setPadding(ui.dp(15), ui.dp(15), ui.dp(15), ui.dp(15))
+        showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+        dividerDrawable = android.graphics.drawable.GradientDrawable().apply { setSize(0, ui.dp(12)); setColor(0) }
+    }
+
+    private fun savedRoutes(a: MainActivity, s: Snap?, enabled: Boolean): View {
+        val ui = a.ui
+        val known = s != null
+        val auto = s?.autoRestore ?: false
+        val onStart = s?.routeOnStart ?: false
+        val items = listOf(
+            ui.switchRow(
+                "Restore routes automatically when their network comes back",
+                "While a network is away its apps are paused, never sent through another one.",
+                known && auto, enabled,
+            ) { a.run("set_settings", JSONObject().put("auto_restore", !auto)) { a.refreshNow() } },
+            ui.switchRow(
+                "Route saved apps when they start, even if started outside InterMux",
+                "Applies to saved routes that restore automatically.",
+                known && onStart, enabled,
+            ) { a.run("set_settings", JSONObject().put("route_on_start", !onStart)) { a.refreshNow() } },
+        )
+        val saved = s?.routes?.count { it.restore }
+        return section(a, "Saved routes", saved?.let { "$it saved" }, rows(a, items))
+    }
+
+    private fun recentlyRemoved(a: MainActivity, s: Snap?, enabled: Boolean): View {
+        val ui = a.ui
+        val removed = s?.removed.orEmpty()
+        val now = System.currentTimeMillis() / 1000.0
+        val items: List<View> = when {
+            s == null -> listOf(ui.quietRow("Loading…"))
+            removed.isEmpty() -> listOf(ui.quietRow("Nothing removed lately. Routes you remove stay here for a while, so you can bring them back."))
+            else -> removed.reversed().map { item ->
+                val lane = s.lane(item.iface)
+                val network = item.network ?: s.laneTitle(item.iface)
+                val tone = Words.routeTone(lane)
+                val whenText = Words.removed(item.removedAt, now)
+                val args = JSONObject().put("iface", item.iface).put("app", item.app)
+                ui.row(gap = 10).apply {
+                    setPadding(ui.dp(14), ui.dp(8), ui.dp(8), ui.dp(8))
+                    minimumHeight = ui.dp(50)
+                    addView(ui.appIcon(a.icon(item.app, ui.dp(21)), tone, 26))
+                    addView(ui.col(gap = 2).apply {
+                        addView(ui.copy(item.name, 14f, 630, Tone.TEXT).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                        addView(ui.row(gap = 8).apply {
+                            addView(ui.mono(network, 11f, Tone.MUTED).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                            addView(ui.copy(whenText, 11.5f, 500, Tone.FAINT).apply { maxLines = 1 })
+                        })
+                    }, ui.weighted())
+                    addView(ui.button("Restore", enabled = enabled) {
+                        a.withSetup { a.run("restore_route", JSONObject(args.toString()), item.name) }
+                    })
+                    addView(ui.button("Forget", enabled = enabled) { a.run("forget_route", JSONObject(args.toString()), item.name) })
+                    contentDescription = "${item.name}, through $network, $whenText"
+                }
+            }
+        }
+        return section(a, "Recently removed", removed.takeIf { it.isNotEmpty() }?.let { "${it.size} removed" }, rows(a, items))
+    }
+
+    /** DNS and speed limit per network, and Check public IP, where Android allows them. */
+    private fun networks(a: MainActivity, s: Snap?, enabled: Boolean): View {
+        val ui = a.ui
+        val lanes = s?.lanes.orEmpty()
+        val items: List<View> = if (lanes.isEmpty()) listOf(ui.quietRow(if (s == null) "Loading…" else "No networks yet.")) else lanes.map { lane ->
+            ui.col(gap = 4).apply {
+                setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(4))
+                addView(ui.row(gap = 9).apply {
+                    addView(ui.mark(Words.glyph(lane), Words.routeTone(lane), false))
+                    addView(ui.col(gap = 2).apply {
+                        addView(ui.copy(Words.kind(lane), 14f, 630, Tone.TEXT))
+                        addView(ui.mono(Words.subtitle(lane), 11f, Tone.MUTED).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                    }, ui.weighted())
+                }, ui.fill())
+                addView(ui.dataRow("DNS", Words.dns(lane)), ui.fill())
+                addView(ui.dataRow("Speed limit", Words.limit(lane)), ui.fill())
+                a.publicIps[lane.name]?.let { addView(ui.dataRow("Public IP", it), ui.fill()) }
+                addView(ui.flow().apply {
+                    if (lane.canSetDns) addView(ui.button("DNS…", enabled = enabled) { Overlays.dns(a, lane) })
+                    if (lane.canSetLimit) addView(ui.button("Limit…", enabled = enabled) { Overlays.limit(a, lane) })
+                    addView(ui.button("Check public IP", enabled = enabled && lane.canCheckIp) { DetailsView.checkIp(a, lane) })
+                }, ui.fill())
+            }
+        }
+        return section(a, "Networks", null, rows(a, items))
+    }
+
+    /** Android's Always-on VPN with "Block connections without VPN" turns the last Remove route into a cut-off. */
+    private fun alwaysOn(a: MainActivity): View {
+        val ui = a.ui
+        val (word, tone) = when {
+            a.lockdown() -> "Blocks without VPN" to Tone.AMBER
+            a.alwaysOn() -> "On" to Tone.GREEN
+            else -> "Off" to Tone.FAINT
+        }
+        val card = padded(a).apply {
+            addView(ui.row(gap = 9).apply {
+                addView(ui.copy("Always-on VPN", 16f, 700, Tone.TEXT), ui.weighted())
+                addView(ui.badge(word, tone))
+            }, ui.fill())
+            addView(ui.rule())
+            addView(ui.copy(
+                if (a.lockdown()) {
+                    "Android blocks every app's internet while InterMux has no routes, because \"Block connections without VPN\" is on. Removing the last route cuts the whole phone off."
+                } else {
+                    "If you make InterMux the Always-on VPN, leave \"Block connections without VPN\" off. With it on, removing the last route cuts the whole phone off."
+                },
+                12.5f, 450, Tone.MUTED,
+            ))
+            addView(ui.row().apply {
+                addView(ui.button("VPN settings") { a.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) })
+            })
+        }
+        return section(a, "Always-on VPN", null, card)
+    }
+
+    private fun recovery(a: MainActivity, enabled: Boolean): View {
+        val ui = a.ui
+        val items = listOf(
+            ui.settingRow("Re-apply saved routes", "Puts every saved route back in place after a problem.", enabled,
+                ui.button("Re-apply", enabled = enabled) { a.run("reconnect", JSONObject()) }),
+            ui.settingRow("Reset everything", "Removes every InterMux route, DNS and speed setting.", enabled,
+                ui.button("Reset…", ButtonKind.DANGER, enabled) {
+                    Overlays.confirm(a, "Reset everything?",
+                        "This removes every InterMux route, DNS and speed setting. Apps keep working on the default network.",
+                        "Reset everything", danger = true) { a.run("reset", JSONObject()) }
+                }),
+        )
+        return section(a, "Recovery", null, rows(a, items))
+    }
+
+    private fun diagnostics(a: MainActivity, enabled: Boolean): View {
+        val ui = a.ui
+        val card = padded(a).apply {
+            addView(ui.copy("Save a local report with logs and system details. You decide whether to share it.", 12.5f, 450, Tone.MUTED))
+            addView(ui.flow().apply {
+                addView(ui.button("Share report", enabled = enabled) {
+                    a.run("save_report", JSONObject()) { result ->
+                        a.lastReport = result?.optString("path")
+                        a.core.bridge.call("open_report", JSONObject()) { }
+                        a.say("Report saved")
+                    }
+                })
+                addView(ui.button("Share log", enabled = enabled) {
+                    a.core.bridge.call("open_log", JSONObject()) { reply ->
+                        if (!reply.contains("\"ok\":true")) a.say("No log has been written yet.", problem = true)
+                    }
+                })
+            }, ui.fill())
+            a.lastReport?.takeIf { it.isNotEmpty() }?.let { path ->
+                addView(ui.rule())
+                addView(ui.col(gap = 4).apply {
+                    addView(ui.copy("Last report", 12f, 550, Tone.FAINT))
+                    addView(ui.mono(path, 11f, Tone.TEXT))
+                })
+            }
+        }
+        return section(a, "Diagnostics", null, card)
+    }
+
+    private fun about(a: MainActivity, s: Snap?): View {
+        val ui = a.ui
+        val version = try { a.packageManager.getPackageInfo(a.packageName, 0).versionName ?: "" } catch (e: Exception) { "" }
+        val (engine, engineTone) = when {
+            s == null -> "Checking…" to Tone.FAINT
+            s.engine.needsSetup -> "Not set up" to Tone.AMBER
+            s.engine.running -> ("Running" + (s.engine.version?.let { " · $it" } ?: "")) to Tone.GREEN
+            else -> "Stopped" to Tone.AMBER
+        }
+        val vpn = when {
+            s == null -> "Checking…" to Tone.FAINT
+            s.engine.otherVpn -> "Another VPN is on" to Tone.AMBER
+            s.engine.vpnActive -> "On" to Tone.GREEN
+            else -> "Off (no routes)" to Tone.FAINT
+        }
+        val card = padded(a).apply {
+            val versionRow = ui.dataRow("Version", version)
+            if (a.debuggable) {
+                // Debug builds only: long-press the version for the debug screen.
+                versionRow.setOnLongClickListener { a.openDebug(); true }
+            }
+            addView(versionRow, ui.fill())
+            addView(ui.dataRow("Platform", "Android"), ui.fill())
+            addView(ui.dataRow("Engine", engine, ui.p[engineTone]), ui.fill())
+            addView(ui.dataRow("VPN", vpn.first, ui.p[vpn.second]), ui.fill())
+            addView(ui.copy(BuildInfo.describe(a), 11f, 450, Tone.FAINT))
+        }
+        return section(a, "About", null, card)
+    }
+}
