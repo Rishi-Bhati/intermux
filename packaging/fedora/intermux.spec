@@ -16,14 +16,14 @@
 
 Name:           intermux
 Version:        3.0.0
-# Pre-release: the release is 0.2.beta2, sorted before 3.0.0 final by rpm.
-Release:        0.2.beta2%{?dist}
+# Pre-release: the release is 0.3.beta2.1, sorted before 3.0.0 final by rpm.
+Release:        0.3.beta2.1%{?dist}
 Summary:        Bind individual applications to specific network interfaces
 License:        MIT
 URL:            https://github.com/Rishi-Bhati/intermux
 # Linux releases are tagged linux-v<version> (the plain v<version> tags are the Windows edition)
-# This pre-release is tagged linux-v3.0.0-beta.2, so the tag is set here and not built from %{version}.
-%global tag linux-v3.0.0-beta.2
+# This pre-release is tagged linux-v3.0.0-beta.2.1, so the tag is set here and not built from %{version}.
+%global tag linux-v3.0.0-beta.2.1
 Source0:        %{url}/archive/refs/tags/%{tag}.tar.gz#/%{name}-%{version}.tar.gz
 
 BuildRequires:  python3-pyinstaller
@@ -154,6 +154,9 @@ fi
 %{_presetdir}/90-intermux.preset
 
 %changelog
+* Sun Dec 06 2026 Rishi-Bhati <bhatirishi5@gmail.com> - 3.0.0-0.3.beta2.1
+- 3.0.0 beta 2.1 (pre-release): the 3.0 window is back to its card layout with the beta 2 features inside it; new Settings page; drag an app icon onto InterMux to route it, now also on Wayland
+
 * Sun Dec 06 2026 Rishi-Bhati <bhatirishi5@gmail.com> - 3.0.0-0.2.beta2
 - 3.0.0 beta 2 (pre-release): saved routes with auto-restore when a network comes back, Remove route with Undo, drag and drop, moving running apps without a restart, a single routes table with row actions; the Rune interface is built from source
 * Wed Nov 18 2026 Rishi-Bhati <bhatirishi5@gmail.com> - 3.0.0-0.1.beta1
