@@ -82,7 +82,8 @@ object Shell {
         }
         if (details || a.page == Page.SETTINGS) {
             bar.addView(ui.iconButton(R.drawable.ic_back, "Back", p.text) { a.back() })
-            bar.addView(ui.copy(if (details) "Details" else "Settings", 17f, 690, Tone.TEXT).apply { isAccessibilityHeading = true }, ui.weighted())
+            // Settings has its page heading below; Details has none, so the bar names it.
+            if (details) bar.addView(ui.copy("Details", 17f, 690, Tone.TEXT).apply { isAccessibilityHeading = true }, ui.weighted())
         } else {
             bar.addView(brand(a).apply { setPadding(ui.dp(8), 0, 0, 0) }, ui.weighted())
             val (word, tone) = liveness(a)

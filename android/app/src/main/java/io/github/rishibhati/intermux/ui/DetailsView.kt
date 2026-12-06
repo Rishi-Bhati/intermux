@@ -65,7 +65,7 @@ object DetailsView {
                 addView(ui.dataRow("Data", if (lane.cellular) "Mobile data" else "Metered"), ui.fill())
             }
         }, ui.fill())
-        if (lane.kind == "wifi" && lane.title == lane.name) {
+        if (lane.kind == "wifi" && lane.ssid == null) {
             // Android hides the Wi-Fi name from apps without location access.
             c.addView(ui.col(gap = 6).apply {
                 addView(ui.copy("Android shows the Wi-Fi name only to apps allowed to use location.", 12f, 450, Tone.MUTED))

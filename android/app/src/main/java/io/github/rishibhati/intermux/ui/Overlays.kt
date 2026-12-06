@@ -290,6 +290,7 @@ object Overlays {
                 setPadding(ui.dp(14), 0, ui.dp(14), 0)
                 background = ui.pressedBg(ui.rect(0, 0f), ui.p.hover)
                 isEnabled = enabled
+                ui.asButton(this)
                 setOnClickListener {
                     popup.dismiss()
                     act()

@@ -67,6 +67,8 @@ class MainActivity : Activity() {
     internal val publicIps = HashMap<String, String>()
     internal var dragKey: String? = null
     internal var lastReport: String? = null
+    /** The last network Android called the default before InterMux's VPN took that place. */
+    internal var lastDefault: String? = null
     private lateinit var notices: NoticeTracker
 
     // ---- views -----------------------------------------------------------------------------
@@ -190,7 +192,7 @@ class MainActivity : Activity() {
             }
         }
         root.getChildAt(0)?.setPadding(insetLeft, insetTop, insetRight, insetBottom)
-        overlayLayer.setPadding(insetLeft, insetTop, insetRight, imeBottom)
+        overlay?.setPadding(insetLeft, insetTop, insetRight, imeBottom)
     }
 
     // ---- snapshot polling ---------------------------------------------------------------------
@@ -223,6 +225,7 @@ class MainActivity : Activity() {
         }
         val next = try { Snap.parse(parsed.optJSONObject("result") ?: JSONObject()) } catch (e: Exception) { null } ?: return
         snapError = null
+        next.defaultLane()?.let { lastDefault = it.name }
         rememberLockdown()
         for (lane in next.lanes) {
             val h = histories.getOrPut(lane.name) { ArrayDeque() }
@@ -307,6 +310,7 @@ class MainActivity : Activity() {
         screen.addView(mainCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         root.removeAllViews()
         root.addView(screen, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        if (overlay != null) screen.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         root.addView(overlayLayer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         current = scroll
         currentScrollKey = key
@@ -373,6 +377,7 @@ class MainActivity : Activity() {
             setBackgroundColor(ui.p.scrim)
             isClickable = true
             setOnClickListener { closeOverlay() }
+            setPadding(insetLeft, insetTop, insetRight, imeBottom)
         }
         val width = minOf(resources.displayMetrics.widthPixels - ui.dp(32), ui.dp(490))
         card.isClickable = true
@@ -382,6 +387,8 @@ class MainActivity : Activity() {
         })
         overlayLayer.addView(scrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         overlay = scrim
+        // TalkBack stays inside the dialog.
+        root.getChildAt(0)?.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         card.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         card.post { card.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED) }
         updateBack()
@@ -390,6 +397,7 @@ class MainActivity : Activity() {
     internal fun closeOverlay() {
         overlay?.let { overlayLayer.removeView(it) }
         overlay = null
+        root.getChildAt(0)?.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         currentFocus?.let { f ->
             getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(f.windowToken, 0)
         }

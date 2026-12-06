@@ -153,10 +153,9 @@ object SettingsView {
         }
         val card = padded(a).apply {
             addView(ui.row(gap = 9).apply {
-                addView(ui.copy("Always-on VPN", 16f, 700, Tone.TEXT), ui.weighted())
+                addView(ui.copy("InterMux as Always-on VPN", 14f, 630, Tone.TEXT), ui.weighted())
                 addView(ui.badge(word, tone))
             }, ui.fill())
-            addView(ui.rule())
             addView(ui.copy(
                 if (a.lockdown()) {
                     "Android blocks every app's internet while InterMux has no routes, because \"Block connections without VPN\" is on. Removing the last route cuts the whole phone off."

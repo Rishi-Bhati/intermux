@@ -21,6 +21,7 @@ data class Lane(
     val kind: String,
     val transport: String,
     val title: String,
+    val ssid: String?,
     val state: String,
     val bindable: Boolean,
     val isDefault: Boolean,
@@ -101,6 +102,17 @@ data class Snap(
     fun routesOn(name: String): List<Route> = routes.filter { it.iface == name }
     fun defaultLane(): Lane? = lanes.firstOrNull { it.isDefault && it.up }
 
+    /**
+     * The network apps without a route use. While InterMux's VPN is up Android reports the VPN as
+     * the default, so the last known default (`remembered`) stands in, then a validated Wi-Fi or
+     * Ethernet network, then any connected one.
+     */
+    fun defaultLane(remembered: String?): Lane? =
+        defaultLane()
+            ?: lanes.firstOrNull { it.name == remembered && it.up }
+            ?: lanes.firstOrNull { it.up && !it.cellular }
+            ?: lanes.firstOrNull { it.up }
+
     /** What a lane is called: its `title`, else the Wi-Fi name, else the interface. */
     fun laneTitle(name: String): String = lane(name)?.title ?: name
 
@@ -156,6 +168,7 @@ data class Snap(
                 kind = o.optString("kind"),
                 transport = o.optString("transport"),
                 title = title,
+                ssid = str(o, "ssid"),
                 state = o.optString("state", "up"),
                 bindable = o.optBoolean("bindable", true),
                 isDefault = o.optBoolean("default", false),

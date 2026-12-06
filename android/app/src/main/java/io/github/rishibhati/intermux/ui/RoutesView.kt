@@ -116,7 +116,7 @@ object RoutesView {
 
     private fun defaultCard(a: MainActivity, s: Snap): View {
         val ui = a.ui
-        val lane = s.defaultLane()
+        val lane = s.defaultLane(a.lastDefault)
         val header = headerRow(a, false)
         header.addView(ui.mark(Glyph.HOME, Tone.MUTED, false))
         val hint = ui.copy("", 12f, 650, Tone.FOCUS).apply { visibility = View.GONE }
@@ -188,6 +188,7 @@ object RoutesView {
             setPadding(ui.dp(14), 0, ui.dp(14), 0)
             background = ui.pressedBg(ui.rect(ui.p.panel, 0f), ui.p.hover)
             contentDescription = "Add app to ${lane.title}"
+            ui.asButton(this)
             setOnClickListener { Overlays.addApp(a, lane.name) }
         }
     }

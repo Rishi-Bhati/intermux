@@ -103,6 +103,15 @@ class ModelTest {
     }
 
     @Test
+    fun defaultNetworkWhileTheVpnIsTheDefault() {
+        val noDefault = snap.copy(lanes = snap.lanes.map { it.copy(isDefault = false) })
+        assertEquals("wlan0", noDefault.defaultLane("wlan0")?.name)
+        // Without a remembered one: a connected network that is not mobile data.
+        assertEquals("eth0", noDefault.defaultLane(null)?.name)
+        assertEquals("wlan0", snap.defaultLane("eth0")?.name)
+    }
+
+    @Test
     fun rates() {
         assertEquals("—", Words.rate(null))
         assertEquals("0 B/s", Words.rate(0.0))

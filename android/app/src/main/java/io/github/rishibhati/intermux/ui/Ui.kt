@@ -151,7 +151,26 @@ class Ui(val context: Context, val p: Palette) {
     /** The desktop panel: PANEL fill, LINE border, radius 8, children clipped to the corners. */
     fun panel(): LinearLayout = col().apply {
         background = rect(p.panel, 8f, p.line)
+        // Rows inside keep clear of the 1 dp border.
+        val edge = maxOf(1, dp(1))
+        setPadding(edge, edge, edge, edge)
         clipRounded(this, 8f)
+    }
+
+    /** A flexible gap in a row that never makes the row taller. */
+    fun spacer(): View = View(context).apply {
+        layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    /** TalkBack reads it as a button. */
+    fun asButton(v: View) {
+        v.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = "android.widget.Button"
+            }
+        }
     }
 
     fun clipRounded(v: View, radius: Float) {
@@ -179,10 +198,12 @@ class Ui(val context: Context, val p: Palette) {
             gravity = Gravity.CENTER
             minHeight = dp(48)
             minWidth = dp(48)
-            setPadding(dp(12), 0, dp(12), 0)
+            // The background first: its insets would otherwise replace the padding.
             background = pressedBg(InsetDrawable(rect(fill, 5f, edge), 0, dp(4), 0, dp(4)), hover)
+            setPadding(dp(12), 0, dp(12), 0)
             isEnabled = enabled
             contentDescription = label
+            asButton(this)
             setOnClickListener { onClick() }
         }
     }
@@ -194,6 +215,7 @@ class Ui(val context: Context, val p: Palette) {
         scaleType = ImageView.ScaleType.CENTER
         contentDescription = label
         background = pressedBg(rect(0, 5f), p.hover)
+        asButton(this)
         layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
         setOnClickListener { onClick(it) }
     }
@@ -247,7 +269,7 @@ class Ui(val context: Context, val p: Palette) {
     /** The desktop's label/value line in Details. */
     fun dataRow(label: String, value: String, valueColor: Int = p.text): View = row(gap = 8).apply {
         addView(copy(label, 12f, 550, Tone.FAINT))
-        addView(View(context), weighted())
+        addView(spacer())
         addView(mono(value, 11f, valueColor).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
