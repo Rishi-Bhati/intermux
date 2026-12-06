@@ -332,3 +332,54 @@ something simpler, but the visible behaviour should match.
   removes. On Linux without passwordless mode, when the window had focus at the click and lost it while the
   change ran (the authorization prompt), the window asks for focus back when the reply arrives. On Wayland
   the compositor may only mark the window as wanting attention.
+
+## Decisions by UX-U3 (the PR #9 UI restored, features fitted into it)
+
+The PR #9 Rune UI (cards per network, Details panel, Route an app page, Launch queue, VPN, Settings, Windows
+setup screen) is the approved look. Where sections 2.3–2.4 describe a different look (one table, row buttons,
+Default network row, Add app popup), the behaviour is kept and placed in that design as follows.
+
+- **Cards.** The card title stays the network kind (Wi-Fi, Ethernet…). Its second line is the lane `title` and,
+  when that differs from the adapter, the adapter after it ("mist  /  wlan0"). Each app row shows its status where
+  PR #9 showed Routed/Stopped: Routed (the lane colour), Not running, Starting…, "Waiting for <network>" (amber),
+  "Failed: …" (amber), or the work running on it ("Moving…"). A row that needs a hand gets one button beside its
+  status: Retry (Close and reopen for `needs_restart`) or Restore now (waiting). Adds on their way show as rows on
+  their card ("Starting…", or "Failed: …" with Retry and Dismiss).
+- **Details for an app**: Restart (Start when not running) · Stop · Open log · Move… · Remove route · Force quit…,
+  then the remembered choices: a Restore automatically checkbox and When already running as the composer's
+  radio buttons ("Move without restarting" only while `live_move`, or when it is the remembered choice).
+- **Details for a network**: Check public IP (`can_check_ip`), Edit DNS (`can_set_dns`), Speed limit
+  (`can_set_limit`), and "Remove namespace" on Linux / "Remove all routes here" on Windows, plus Restore now
+  while it waits. Old peers fall back to `has_namespace` as before.
+- **Route an app** stays a page. Route now goes back to Routes with the new add selected on its card (the add
+  joins the Linux one-second batch); Add to queue keeps the item on the Launch queue until Start / Start all. The
+  page's "If the app is running" choice (now also "Move without restarting") applies to that add and starts on
+  the app's remembered choice; it is not saved as the remembered choice. Queue items keep their result
+  ("Started", "Moved without restarting", or the error with Retry) until dismissed; a skipped "already running"
+  question marks the item "Skipped" so it can start again.
+- **Moving** (Move…, Ctrl+1…9, drag): a dialog lists the other connected networks; a running app with no usable
+  remembered choice then gets the "Application running" dialog (Close and reopen, Move without restarting) with
+  "Remember for <app>". The "already running" dialog for adds also has "Remember for <app>"; "Shift current
+  session" is renamed "Move without restarting", and "Open separate profile" shows only for apps with profiles.
+- **In-app drag.** Dropping an app row on another card moves it; on its own card does nothing; anywhere that is
+  not a card removes its route. While a drag lasts, a "Default network" drop zone appears along the bottom of the
+  window (nothing moves at rest), the target card gets a 2 pt accent frame (amber when it refuses) and its rates
+  are replaced by the hint ("Drop to move Firefox here"). Esc cancels.
+- **Files from the desktop / app menu.** Dropped on a card: `resolve_app`, then routed through that card (refused
+  with "not connected" when it is down). Dropped anywhere else: `resolve_app`, then a "Route <app> through…"
+  dialog listing the connected networks. The UI only uses Rune's drop API; delivering drops on KDE Wayland is
+  UX-DND's part.
+- **Status line.** One bar, as in PR #9: a connection problem, else the operation running, else a change that can
+  be undone ("Firefox moved to Ethernet.  Undo  Dismiss"), else the last result with Dismiss. Notices from the
+  snapshot use the same bar.
+- **Context menu.** Only where `popup_menu_supported()` (Windows). On Linux right-click selects the row and the
+  Details panel holds every item. The network menu also has Move up / Move down for the remembered lane order;
+  on Linux cards keep the order they were first seen in.
+- **Confirmations**: Force quit, Reset everything, and removing all routes on a network with running apps.
+  Remove route and the passwordless switch act at once.
+- **Settings** is the PR #9 page plus two panels in its style: Saved routes (the two switches with one-line hints)
+  and Recently removed (Restore / Forget). It is one function, to be replaced by UX-SET's page.
+- **DNS presets.** The last custom DNS is offered after Automatic/Cloudflare/Google/Quad9 in the DNS dialog and in
+  the composer's advanced settings.
+- **Keys.** Enter keeps focus on the row (Details always shows the selection). Ctrl+N opens Route an app with the
+  selected network chosen. Ctrl+Z works on every page. Saving settings does not mark the window busy.
