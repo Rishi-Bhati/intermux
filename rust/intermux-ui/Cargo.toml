@@ -44,7 +44,8 @@ winresource = "0.1"
 
 [patch.crates-io]
 wgpu-hal = { git = "https://github.com/anomalyco/rune.git", rev = "21e5342b9a4cc33eeee88071b4b1f0eafb1247d4" }
-winit = { git = "https://github.com/anomalyco/rune.git", rev = "21e5342b9a4cc33eeee88071b4b1f0eafb1247d4" }
+# InterMux: winit from Rune rev 21e5342 plus a Wayland drop target (see ../vendor/winit-rune/INTERMUX-PATCH.md).
+winit = { path = "../vendor/winit-rune" }
 sctk-adwaita = { git = "https://github.com/anomalyco/rune.git", rev = "21e5342b9a4cc33eeee88071b4b1f0eafb1247d4" }
 parley_engine = { git = "https://github.com/anomalyco/rune.git", rev = "21e5342b9a4cc33eeee88071b4b1f0eafb1247d4" }
 accesskit_windows = { git = "https://github.com/anomalyco/rune.git", rev = "21e5342b9a4cc33eeee88071b4b1f0eafb1247d4" }
