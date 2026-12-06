@@ -6,14 +6,22 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import io.github.rishibhati.intermux.AppLog
 import io.github.rishibhati.intermux.R
+import io.github.rishibhati.intermux.VpnReason
+import io.github.rishibhati.intermux.VpnState
 import org.json.JSONObject
 
 object Notifications {
     const val CHANNEL_ROUTES = "routes"
     const val CHANNEL_NOTICES = "notices"
+    const val CHANNEL_ALERTS = "alerts"
     const val ID_ROUTING = 1
+    const val ID_VPN_OFF = 2
+    private const val VPN_OFF_DELAY_MS = 3000L
+    private val main = Handler(Looper.getMainLooper())
     private var noticeId = 100
 
     fun ensureChannels(context: Context) {
@@ -25,6 +33,56 @@ object Notifications {
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_NOTICES, context.getString(R.string.channel_notices), NotificationManager.IMPORTANCE_LOW),
         )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ALERTS, "VPN alerts", NotificationManager.IMPORTANCE_DEFAULT)
+                .apply { setShowBadge(false) },
+        )
+    }
+
+    /** What the "VPN is off" notification says for a reason (the engine uses the same words). */
+    fun vpnOffText(reason: String): String = when (reason) {
+        VpnReason.NO_CONSENT -> "InterMux needs your permission to start its VPN. Open InterMux to allow it."
+        VpnReason.REVOKED -> "Another VPN took over from InterMux's VPN. Open InterMux to turn it back on."
+        else -> "InterMux's VPN is off. Open InterMux to turn it back on."
+    }
+
+    /**
+     * Tells the user the VPN is off while routes are active, after a short wait: a service restart
+     * the system is about to do may bring it back at once, and then nothing is shown. The "Turn on"
+     * action starts the VPN service from the notification, which Android always allows. Without
+     * notification permission Android drops the notification; the snapshot still says the VPN is off.
+     */
+    fun vpnOffSoon(context: Context, reason: String) {
+        val app = context.applicationContext
+        main.postDelayed({
+            // Back up, or stopped by the user in the meantime: nothing to say.
+            if (VpnState.active || VpnState.reason != reason) return@postDelayed
+            try {
+                ensureChannels(app)
+                val builder = Notification.Builder(app, CHANNEL_ALERTS)
+                    .setSmallIcon(R.drawable.ic_stat_route)
+                    .setContentTitle("InterMux's VPN is off")
+                    .setContentText(vpnOffText(reason))
+                    .setStyle(Notification.BigTextStyle().bigText(vpnOffText(reason)))
+                    .setCategory(Notification.CATEGORY_ERROR)
+                openAppIntent(app)?.let { builder.setContentIntent(it) }
+                if (reason != VpnReason.NO_CONSENT) {
+                    val turnOn = PendingIntent.getForegroundService(
+                        app, 3,
+                        Intent(app, IntermuxVpnService::class.java).setAction(IntermuxVpnService.ACTION_TURN_ON),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    )
+                    builder.addAction(Notification.Action.Builder(null, "Turn on", turnOn).build())
+                }
+                app.getSystemService(NotificationManager::class.java).notify(ID_VPN_OFF, builder.build())
+            } catch (e: RuntimeException) {
+                AppLog.w("VPN-off notification not shown: ${e.message}")
+            }
+        }, VPN_OFF_DELAY_MS)
+    }
+
+    fun cancelVpnOff(context: Context) {
+        runCatching { context.getSystemService(NotificationManager::class.java).cancel(ID_VPN_OFF) }
     }
 
     fun routingText(count: Int): String = when (count) {

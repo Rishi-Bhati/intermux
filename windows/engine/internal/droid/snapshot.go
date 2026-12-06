@@ -86,7 +86,7 @@ type lane struct {
 
 // Snapshot is the "snapshot" reply: the same shape as the desktop editions plus the Android flags.
 func (c *Core) Snapshot() map[string]any {
-	vpnDown, vpnReason, _ := c.vpnOff()
+	vpnDown, vpnReason, vpnStarting := c.vpnOff()
 	vpnActive := c.tunAttached() && !vpnDown
 	cs := c.counters.Snapshot()
 	now := c.opt.Now()
@@ -130,6 +130,7 @@ func (c *Core) Snapshot() map[string]any {
 			"vpn_active":     vpnActive,
 			"vpn_reason":     vpnReasonJSON(vpnDown, vpnReason),
 			"vpn_message":    vpnMessageJSON(vpnDown, vpnReason),
+			"vpn_starting":   vpnDown && vpnStarting,
 			"other_vpn":      c.otherVPN,
 			"networks_known": c.netsKnown,
 			"stats":          c.statsJSON(),

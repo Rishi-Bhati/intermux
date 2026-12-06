@@ -152,9 +152,26 @@ class Bridge(
         state.put("needs_setup", host.needsSetup())
         state.put("vpn_active", host.vpnActive())
         state.put("other_vpn", host.otherVpn())
+        if (!host.vpnActive()) routesOff(snap, state)
         snap.put("sim_details", host.simDetails())
         defaults(snap)
         return parsed.toString()
+    }
+
+    /**
+     * The VPN is not up, so no route is carrying its app's traffic: a route is never "routed" then.
+     * The engine already says so itself; this is the guarantee when its picture is a moment behind.
+     */
+    private fun routesOff(snap: JSONObject, engineState: JSONObject) {
+        val rows = snap.optJSONArray("bindings") ?: return
+        val message = engineState.optString("vpn_message").ifEmpty { VPN_OFF_MESSAGE }
+        val starting = engineState.optBoolean("vpn_starting")
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            if (row.optString("status") != "routed") continue
+            row.put("status", "waiting").put("running", false)
+            if (!starting && row.isNull("error")) row.put("error", message)
+        }
     }
 
     private fun defaults(snap: JSONObject) {
@@ -220,6 +237,9 @@ class Bridge(
     }
 
     companion object {
+        /** What a route says while the VPN is down (the engine uses the same words). */
+        const val VPN_OFF_MESSAGE = "InterMux's VPN is off. Open InterMux to turn it back on."
+
         /** Ops answered in Kotlin. Everything else is forwarded to the engine. */
         val KOTLIN_OPS: Set<String> = setOf(
             "apps", "resolve_app", "running_apps", "passwordless",

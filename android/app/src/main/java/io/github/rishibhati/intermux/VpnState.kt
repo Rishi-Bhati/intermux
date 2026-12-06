@@ -1,20 +1,39 @@
 package io.github.rishibhati.intermux
 
+/** Why the VPN is not up (sent to the engine as `vpn_reason`; the names match the engine's). */
+object VpnReason {
+    const val NOT_STARTED = "not_started"
+    const val START_BLOCKED = "start_blocked"
+    const val REVOKED = "revoked"
+    const val NO_CONSENT = "no_consent"
+    const val STOPPED = "stopped"
+    const val FAILED = "failed"
+}
+
 /** Process-wide VPN facts the snapshot and the tile report. */
 object VpnState {
     @Volatile var active = false
     @Volatile var otherVpn = false
     @Volatile var routedApps: List<String> = emptyList()
 
+    /** Empty while the VPN is up; else one of [VpnReason]. A new process starts as `not_started`. */
+    @Volatile var reason: String = VpnReason.NOT_STARTED
+
     private val listeners = ArrayList<() -> Unit>()
 
     fun listen(l: () -> Unit) = synchronized(listeners) { listeners.add(l); Unit }
     fun unlisten(l: () -> Unit) = synchronized(listeners) { listeners.remove(l); Unit }
 
-    fun set(active: Boolean, apps: List<String> = routedApps, otherVpn: Boolean = this.otherVpn) {
+    fun set(
+        active: Boolean,
+        apps: List<String> = routedApps,
+        otherVpn: Boolean = this.otherVpn,
+        reason: String = if (active) "" else VpnReason.STOPPED,
+    ) {
         this.active = active
         this.routedApps = apps
         this.otherVpn = otherVpn
+        this.reason = if (active) "" else reason
         val copy = synchronized(listeners) { ArrayList(listeners) }
         copy.forEach { runCatching { it() } }
     }
