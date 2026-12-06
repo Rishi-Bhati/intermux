@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const VERSION: u32 = 1;
-pub const DAEMON_VERSION: &str = "3.0.0-beta.1";
+pub const DAEMON_VERSION: &str = "3.0.0-beta.2";
 pub const MAX_LINE: usize = 64 * 1024;
 pub const TOPICS: [&str; 4] = ["interfaces", "bindings", "traffic", "gui"];
 
