@@ -27,6 +27,9 @@ const (
 	RunningWindowSec = 30
 	// LossGraceSec is how long a route's network must stay gone before the route waits or is removed.
 	LossGraceSec = 2
+	// StartupGraceSec: after the first network list since Init, a route's network that has not
+	// been seen yet is not "gone" (Android reports its networks one by one, a few seconds apart).
+	StartupGraceSec = 5
 )
 
 // Constants is the reply of the "constants" op.

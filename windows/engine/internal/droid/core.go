@@ -66,6 +66,14 @@ type Core struct {
 	simDetails   string // "ok" | "needs_permission" | "unsupported" | "" (not reported yet)
 	graceStop    func() bool
 	rates        rateTracker
+	firstNetsAt  time.Time       // the first UpdateNetworks since Init
+	seenUp       map[string]bool // lanes seen usable since Init
+
+	vpnMu     sync.Mutex
+	vpnDown   bool   // Android reported the VPN down, or the tun was detached
+	vpnReason string // why (see vpn.go)
+	applying  atomic.Bool
+	reapply   atomic.Bool // send the allowed apps again even if they did not change
 
 	reg      *netRegistry
 	dialer   *netDialer
@@ -129,6 +137,7 @@ func New(dataDir string, p Platform, opt Options) (*Core, error) {
 		dataDir:      dataDir,
 		opt:          opt,
 		missingSince: map[string]time.Time{},
+		seenUp:       map[string]bool{},
 		reg:          newNetRegistry(),
 		counters:     counters.NewRegistry(),
 		shaping:      shaping.NewManager(),
@@ -229,6 +238,7 @@ func (c *Core) AttachTun(fd, mtu int) error {
 			return err
 		}
 		stk.SetLinkMTU(uint32(mtu))
+		c.setVPN(true, "")
 		c.logf(LogInfo, "tun replaced (fd %d, mtu %d)", fd, mtu)
 		return nil
 	}
@@ -253,6 +263,7 @@ func (c *Core) AttachTun(fd, mtu int) error {
 	}
 	c.dev = dev
 	c.stk.Store(stk)
+	c.setVPN(true, "")
 	c.logf(LogInfo, "tun attached (fd %d, mtu %d)", fd, mtu)
 	return nil
 }
@@ -261,6 +272,7 @@ func (c *Core) AttachTun(fd, mtu int) error {
 func (c *Core) DetachTun() {
 	c.tunMu.Lock()
 	defer c.tunMu.Unlock()
+	c.markVPNDown(ReasonStopped) // keeps a more specific reason Kotlin already gave
 	if stk := c.stk.Swap(nil); stk != nil {
 		_ = stk.Close()
 	}
@@ -320,9 +332,15 @@ func (c *Core) UpdateNetworks(text string) error {
 	t := &txn{}
 	c.mu.Lock()
 	c.nets = c.reg.set(list)
+	if !c.netsKnown {
+		c.firstNetsAt = c.opt.Now()
+	}
 	c.netsKnown = true
 	for _, n := range c.nets {
 		c.counters.EnsureInterface(n.Iface)
+		if n.Usable() {
+			c.seenUp[n.Iface] = true
+		}
 	}
 	before := c.storeJSONLocked()
 	c.migrateSimRoutesLocked()
@@ -524,6 +542,9 @@ func (c *Core) syncOnce() {
 		c.applied = nil
 		c.held = map[string]bool{}
 	}
+	if c.reapply.Swap(false) {
+		c.applied = nil
+	}
 	c.mu.RLock()
 	apps, hold := c.desiredLocked()
 	c.mu.RUnlock()
@@ -546,7 +567,9 @@ func (c *Core) syncOnce() {
 	if c.applied == nil || !equalStrings(c.applied, apps) {
 		c.applied = apps
 		b, _ := json.Marshal(apps)
+		c.applying.Store(true)
 		call(func() { p.ApplyRoutedApps(string(b)) })
+		c.applying.Store(false)
 	}
 	for _, tr := range holdTransports {
 		if !hold[tr] && c.held[tr] {

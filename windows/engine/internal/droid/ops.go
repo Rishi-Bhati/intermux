@@ -126,6 +126,8 @@ func (c *Core) dispatch(op string, a args) (res any, err *OpError) {
 		return map[string]any{"version": Version}, nil
 	case "platform_state":
 		return c.setPlatformState(a), nil
+	case "vpn_retry":
+		return c.vpnRetry(), nil
 	case "batch":
 		return c.batch(a)
 	case "move_app":
@@ -194,6 +196,13 @@ func (c *Core) setPlatformState(a args) map[string]any {
 	}
 	if v := a.str("sim_details"); v != "" {
 		c.simDetails = v
+	}
+	if v := a.boolp("vpn_active"); v != nil {
+		if *v {
+			c.setVPN(true, "")
+		} else {
+			c.setVPN(false, a.str("vpn_reason"))
+		}
 	}
 	out := map[string]any{"needs_setup": c.needsSetup, "other_vpn": c.otherVPN}
 	if c.simDetails != "" {

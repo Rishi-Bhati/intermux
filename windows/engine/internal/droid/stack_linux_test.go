@@ -132,4 +132,15 @@ func TestStackKeepsFlowsAcrossTunSwapAndResetsThemOnMove(t *testing.T) {
 	if c.Snapshot()["engine"].(map[string]any)["vpn_active"].(bool) {
 		t.Fatal("vpn_active after DetachTun")
 	}
+	// With the tun gone no route is "routed"; a new tun brings the state back.
+	if s, _ := bindingStatus(t, e, "app"); s == "routed" {
+		t.Fatal("route still routed after DetachTun")
+	}
+	fd3, _ := pair(t)
+	if err := c.AttachTun(fd3, 1500); err != nil {
+		t.Fatal(err)
+	}
+	if s, errText := bindingStatus(t, e, "app"); s != "routed" || errText != nil {
+		t.Fatalf("after AttachTun: %s %v", s, errText)
+	}
 }

@@ -81,7 +81,9 @@
       "unsupported": 0
     },
     "version": "3.0.0-beta.2.1",
-    "vpn_active": false
+    "vpn_active": false,
+    "vpn_message": null,
+    "vpn_reason": null
   },
   "interfaces": [
     {
