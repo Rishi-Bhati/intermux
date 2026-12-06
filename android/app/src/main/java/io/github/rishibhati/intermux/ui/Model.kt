@@ -36,9 +36,13 @@ data class Lane(
     val limitDown: Double?,
     val limitUp: Double?,
     val rates: Rates?,
+    /** Why the lane cannot carry traffic now (the SIM that is not the default data SIM). */
+    val reason: String? = null,
 ) {
     val up: Boolean get() = state == "up"
-    val routable: Boolean get() = bindable && up
+    /** The other SIM: routes to it are accepted and wait until it carries mobile data. */
+    val unavailable: Boolean get() = state == "unavailable"
+    val routable: Boolean get() = bindable && (up || unavailable)
     val cellular: Boolean get() = transport == "cellular" || kind == "mobile"
 }
 
@@ -96,6 +100,8 @@ data class Snap(
     val liveMove: Boolean,
     val platform: String,
     val engine: EngineInfo,
+    /** `ok`, `needs_permission` (SIM names need the phone permission), `unsupported`, or null. */
+    val simDetails: String? = null,
 ) {
     fun lane(name: String): Lane? = lanes.firstOrNull { it.name == name }
     fun route(key: String): Route? = routes.firstOrNull { it.key == key }
@@ -147,6 +153,7 @@ data class Snap(
                 canStopApps = json.optBoolean("can_stop_apps", false),
                 liveMove = json.optBoolean("live_move", true),
                 platform = json.optString("platform", "android"),
+                simDetails = str(json, "sim_details"),
                 engine = EngineInfo(
                     installed = engine.optBoolean("installed", true),
                     running = engine.optBoolean("running", true),
@@ -183,6 +190,7 @@ data class Snap(
                 limitDown = limit?.let { num(it, "down") },
                 limitUp = limit?.let { num(it, "up") },
                 rates = rates(o.optJSONObject("rates")),
+                reason = str(o, "reason"),
             )
         }
 
@@ -249,6 +257,7 @@ object Words {
     fun laneState(lane: Lane): Pair<String, Tone> = when {
         lane.state == "missing" -> "Missing" to Tone.AMBER
         lane.state == "down" -> "Disconnected" to Tone.AMBER
+        lane.unavailable -> "Not in use" to Tone.AMBER
         !lane.bindable -> "No usable route" to Tone.AMBER
         else -> "Connected" to Tone.GREEN
     }
@@ -256,7 +265,7 @@ object Words {
     /** The route's status word on its card: "Routed", "Not running", "Waiting for mist", … */
     fun status(route: Route, laneTitle: String): String = when (routeStatus(route)) {
         "routed" -> "Routed"
-        "waiting" -> "Waiting for ${route.network?.takeIf { it.isNotEmpty() } ?: laneTitle}"
+        "waiting" -> "Waiting for ${route.network?.takeIf { it.isNotEmpty() && !it.startsWith("sim:") } ?: laneTitle}"
         "starting" -> "Starting…"
         "failed" -> "Failed: ${route.error?.takeIf { it.isNotEmpty() } ?: "the route could not be applied"}"
         else -> "Not running"

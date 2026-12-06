@@ -96,7 +96,8 @@ object Overlays {
             addView(View(a).apply { background = ui.rect(ui.p[Words.routeTone(lane)], 2f) }, ui.size(10, 10))
             addView(ui.copy(Words.kind(lane), 15f, 650, Tone.TEXT))
             addView(ui.mono(Words.subtitle(lane), 11f, Tone.MUTED).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, ui.weighted())
-            if (lane.cellular) addView(ui.copy("Mobile data", 11f, 600, Tone.FAINT))
+            if (lane.unavailable) addView(ui.copy("Not in use", 11f, 600, Tone.AMBER))
+            else if (lane.cellular) addView(ui.copy("Mobile data", 11f, 600, Tone.FAINT))
             contentDescription = "${Words.kind(lane)} ${lane.title}"
             setOnClickListener { pick() }
         }

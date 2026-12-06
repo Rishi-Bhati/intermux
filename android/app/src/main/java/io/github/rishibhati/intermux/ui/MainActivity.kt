@@ -21,6 +21,7 @@ import android.widget.ScrollView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import io.github.rishibhati.intermux.Core
+import io.github.rishibhati.intermux.net.SimPermission
 import io.github.rishibhati.intermux.vpn.IntermuxVpnService
 import io.github.rishibhati.intermux.vpn.VpnConsent
 import org.json.JSONArray
@@ -125,6 +126,7 @@ class MainActivity : Activity() {
         super.onStart()
         visible = true
         VpnConsent.attach(this)
+        SimPermission.attach(this)
         startPolling()
     }
 
@@ -133,6 +135,7 @@ class MainActivity : Activity() {
         polling = false
         main.removeCallbacks(poll)
         VpnConsent.detach(this)
+        SimPermission.detach(this)
         super.onStop()
     }
 
@@ -154,6 +157,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (SimPermission.onResult(requestCode, permissions, grantResults)) return
         if (requestCode == REQ_LOCATION) core.monitor.refresh()
         refreshNow()
     }
@@ -207,12 +211,24 @@ class MainActivity : Activity() {
 
     /** Asks for a snapshot now (after a change), without starting a second poll loop. */
     internal fun refreshNow() {
+        fixture()?.let { return receiveSnapshot(it, schedule = false) }
         core.bridge.call("snapshot", JSONObject()) { reply -> receiveSnapshot(reply, schedule = false) }
     }
 
     private fun fetch() {
         main.removeCallbacks(poll)
+        fixture()?.let { return receiveSnapshot(it, schedule = true) }
         core.bridge.call("snapshot", JSONObject()) { reply -> receiveSnapshot(reply, schedule = true) }
+    }
+
+    /**
+     * Debug builds only: a snapshot file in `files/ui-fixture.json` replaces the engine's, to show
+     * networks the emulator cannot have (two SIMs, Ethernet) for screenshots.
+     */
+    private fun fixture(): String? {
+        if (!debuggable) return null
+        val f = java.io.File(filesDir, "ui-fixture.json")
+        return if (f.isFile) "{\"ok\":true,\"result\":${f.readText()}}" else null
     }
 
     private fun receiveSnapshot(reply: String, schedule: Boolean) {
@@ -622,6 +638,18 @@ class MainActivity : Activity() {
             startActivity(Intent().setClassName(this, "$packageName.debug.DebugActivity"))
         } catch (e: RuntimeException) {
             say("The debug screen is not in this build.", problem = true)
+        }
+    }
+
+    /** "Show SIM names": the phone permission, asked only from this button (never at start). */
+    internal fun askSimNames() {
+        core.bridge.call("request_sim_details", JSONObject()) { reply ->
+            val parsed = try { JSONObject(reply) } catch (e: Exception) { null }
+            if (parsed?.optBoolean("ok") != true) {
+                val code = parsed?.optJSONObject("error")?.optString("code") ?: parsed?.optString("code")
+                if (code == "denied") say("Without the phone permission, InterMux shows one mobile data lane without SIM numbers.", problem = true)
+            }
+            refreshNow()
         }
     }
 

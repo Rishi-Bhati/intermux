@@ -24,7 +24,7 @@ class ModelTest {
 
     @Test
     fun parsesLanesFromTheGoldenSnapshot() {
-        assertEquals(listOf("eth0", "wlan0", "rmnet0"), snap.lanes.map { it.name })
+        assertEquals(listOf("eth0", "wlan0", "rmnet0", "sim4"), snap.lanes.map { it.name })
         val wifi = snap.lane("wlan0")!!
         assertEquals("mist", wifi.title)
         assertTrue(wifi.isDefault)
@@ -32,7 +32,7 @@ class ModelTest {
         assertEquals(listOf("1.1.1.1", "1.0.0.1"), wifi.dns)
         assertFalse(wifi.dnsAuto)
         val cell = snap.lane("rmnet0")!!
-        assertEquals("Jio", cell.title)
+        assertEquals("SIM 1 · Jio", cell.title)
         assertTrue(cell.cellular)
         assertFalse(cell.routable)
         assertTrue(cell.waiting)
@@ -49,7 +49,7 @@ class ModelTest {
         assertEquals("Mobile", Words.kind(cell))
         assertEquals("mist  /  wlan0", Words.subtitle(wifi))
         assertEquals("eth0", Words.subtitle(eth))
-        assertEquals("Jio  /  rmnet0", Words.subtitle(cell))
+        assertEquals("SIM 1 · Jio  /  rmnet0", Words.subtitle(cell))
         assertEquals("Connected" to Tone.GREEN, Words.laneState(wifi))
         assertEquals("Missing" to Tone.AMBER, Words.laneState(cell))
         assertEquals(Tone.VIOLET, Words.routeTone(wifi))
@@ -58,11 +58,27 @@ class ModelTest {
         assertEquals(Glyph.WIFI, Words.glyph(wifi))
         assertEquals(Glyph.UP, Words.glyph(cell))
         assertEquals(Glyph.BOTH, Words.glyph(eth))
-        assertEquals("3 interfaces  /  1 routed", Words.count(snap))
+        assertEquals("4 interfaces  /  1 routed", Words.count(snap))
         assertEquals("1.1.1.1, 1.0.0.1", Words.dns(wifi))
         assertEquals("Automatic", Words.dns(eth))
         assertEquals("Unlimited", Words.limit(wifi))
         assertEquals("↓ 10 / ↑ 2 Mbit/s", Words.limit(cell))
+    }
+
+    @Test
+    fun theOtherSimIsRoutableButNotInUse() {
+        val sim = snap.lane("sim4")!!
+        assertTrue(sim.unavailable)
+        assertTrue(sim.routable)
+        assertFalse(sim.up)
+        assertTrue(sim.cellular)
+        assertEquals("SIM 2 · Airtel", sim.title)
+        assertEquals("Not in use" to Tone.AMBER, Words.laneState(sim))
+        assertTrue(sim.reason!!.startsWith("SIM 2 · Airtel is not the default data SIM."))
+        val video = snap.route("sim4\u0000video")!!
+        assertEquals("Waiting for SIM 2 · Airtel", Words.status(video, snap.laneTitle("sim4")))
+        // A SIM never stands in for the default network.
+        assertEquals("eth0", snap.copy(lanes = snap.lanes.map { it.copy(isDefault = false) }).defaultLane("sim4")?.name)
     }
 
     @Test
@@ -71,7 +87,7 @@ class ModelTest {
         val maps = snap.route("rmnet0\u0000maps")!!
         assertEquals("Routed", Words.status(browser, snap.laneTitle("wlan0")))
         assertEquals(Tone.VIOLET, Words.statusTone(browser, snap.lane("wlan0")))
-        assertEquals("Waiting for Jio", Words.status(maps, snap.laneTitle("rmnet0")))
+        assertEquals("Waiting for SIM 1 · Jio", Words.status(maps, snap.laneTitle("rmnet0")))
         assertEquals(Tone.AMBER, Words.statusTone(maps, snap.lane("rmnet0")))
         assertEquals("Routed" to Tone.GREEN, Words.badge(browser))
         assertEquals("Waiting" to Tone.AMBER, Words.badge(maps))
@@ -98,8 +114,9 @@ class ModelTest {
         assertEquals(1, snap.notices.size)
         assertNull(snap.notices[0].undo)
         assertEquals("mist", snap.defaultLane()?.title)
-        assertEquals(listOf("eth0"), snap.moveTargets("wlan0").map { it.name })
-        assertEquals(2, snap.activeRoutes().size)
+        assertEquals(listOf("eth0", "sim4"), snap.moveTargets("wlan0").map { it.name })
+        assertEquals(3, snap.activeRoutes().size)
+        assertEquals("ok", snap.simDetails)
     }
 
     @Test

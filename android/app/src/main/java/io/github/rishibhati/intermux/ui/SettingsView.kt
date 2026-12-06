@@ -140,7 +140,12 @@ object SettingsView {
                 }, ui.fill())
             }
         }
-        return section(a, "Networks", null, rows(a, items))
+        val all = if (s?.simDetails == "needs_permission" && lanes.any { it.cellular }) {
+            items + DetailsView.simNames(a).apply { setPadding(a.ui.dp(14), a.ui.dp(10), a.ui.dp(14), a.ui.dp(4)) }
+        } else {
+            items
+        }
+        return section(a, "Networks", null, rows(a, all))
     }
 
     /** Android's Always-on VPN with "Block connections without VPN" turns the last Remove route into a cut-off. */

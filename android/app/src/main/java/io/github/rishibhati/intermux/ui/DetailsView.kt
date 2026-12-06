@@ -65,6 +65,10 @@ object DetailsView {
                 addView(ui.dataRow("Data", if (lane.cellular) "Mobile data" else "Metered"), ui.fill())
             }
         }, ui.fill())
+        lane.reason?.let { c.addView(ui.copy(it, 13f, 600, Tone.AMBER)) }
+        if (lane.cellular && s.simDetails == "needs_permission") {
+            c.addView(simNames(a))
+        }
         if (lane.kind == "wifi" && lane.ssid == null) {
             // Android hides the Wi-Fi name from apps without location access.
             c.addView(ui.col(gap = 6).apply {
@@ -86,6 +90,12 @@ object DetailsView {
         actions.addView(ui.button("Remove all routes here", enabled = idle && s.routesOn(name).isNotEmpty()) { a.removeAll(lane) })
         c.addView(actions, ui.fill())
         return c
+    }
+
+    /** One line on why, and the button that asks for the phone permission. */
+    fun simNames(a: MainActivity): View = a.ui.col(gap = 6).apply {
+        addView(a.ui.copy("Android shows SIM numbers and carrier names only to apps allowed to read the phone state.", 12f, 450, Tone.MUTED))
+        addView(a.ui.row().apply { addView(a.ui.button("Show SIM names") { a.askSimNames() }) })
     }
 
     fun checkIp(a: MainActivity, lane: Lane) {

@@ -168,6 +168,7 @@ object RoutesView {
         val rows = ArrayList<View>()
         val routes = s.routesOn(lane.name)
         val jobs = a.jobs.filter { it.iface == lane.name }
+        lane.reason?.let { rows.add(ui.quietRow(it, ui.p.amber)) }
         if (routes.isEmpty() && jobs.isEmpty()) {
             rows.add(ui.quietRow("No apps routed through this interface"))
         }
