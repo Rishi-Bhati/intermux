@@ -23,7 +23,7 @@ InterMux is an open-source **per-app network routing** and **split tunneling** t
 
 Unlike socket-hooking tools such as ForceBindIP or `LD_PRELOAD` shims, InterMux routes applications at the kernel level: each bound app runs inside an isolated Linux network namespace (or is shifted live via cgroup v2 and `nftables` packet marks), while a small polkit-gated helper sets up the networking. Your applications always run as your own user, keeping your profiles and settings intact.
 
-InterMux includes both a desktop GUI and a full CLI. Version 2.2.1 is the stable Linux release. Version 3.0.0-beta.2 is a pre-release for Linux and Windows (see [Trying the 3.0 beta](#trying-the-30-beta)). See [intermux.me](https://intermux.me) for quick installation and [intermux.me/guides](https://intermux.me/guides) for common setups.
+InterMux includes both a desktop GUI and a full CLI. Version 2.2.1 is the stable Linux release. Version 3.0.0-beta.2.1 is a pre-release for Linux and Windows (see [Trying the 3.0 beta](#trying-the-30-beta)). See [intermux.me](https://intermux.me) for quick installation and [intermux.me/guides](https://intermux.me/guides) for common setups.
 
 ## Common use cases
 
@@ -36,30 +36,31 @@ InterMux includes both a desktop GUI and a full CLI. Version 2.2.1 is the stable
 
 | Platform | Support | Documentation |
 |----------|---------|---------------|
-| Linux (kernel with network namespaces, systemd) | Stable release 2.2.1; pre-release 3.0.0-beta.2. Network namespaces, policy routing and a polkit-gated helper. | This README |
-| Windows 10 / 11 (x64) | 3.0.0-beta.2 pre-release: `InterMux.exe`, which installs the InterMux Engine background service with a Wintun adapter. From 3.0 on it replaces the earlier edition, which used a local SOCKS5 proxy per interface. | [Trying the 3.0 beta](#trying-the-30-beta); earlier edition: [windows/README.md](windows/README.md) |
+| Linux (kernel with network namespaces, systemd) | Stable release 2.2.1; pre-release 3.0.0-beta.2.1. Network namespaces, policy routing and a polkit-gated helper. | This README |
+| Windows 10 / 11 (x64) | 3.0.0-beta.2.1 pre-release: `InterMux.exe`, which installs the InterMux Engine background service with a Wintun adapter. From 3.0 on it replaces the earlier edition, which used a local SOCKS5 proxy per interface. | [Trying the 3.0 beta](#trying-the-30-beta); earlier edition: [windows/README.md](windows/README.md) |
 
 ## What it does
 
-- **Bind an application to an interface.** In 3.0, use **Add app…** on the network's row. In the 2.2.1 Tk window, pick an interface and an application in the New binding form, then start it. The application starts with all its traffic going through that interface.
+- **Bind an application to an interface.** In 3.0, use **+ Route an app** on the network's card. In the 2.2.1 Tk window, pick an interface and an application in the New binding form, then start it. The application starts with all its traffic going through that interface.
 - **Route a running app.** In 2.2.1, if the application is already open, choose "Shift current session" in the prompt instead of restarting it. InterMux moves the running copy onto the chosen interface without closing it. In 3.0, a running app can be moved without restarting it; see [New in 3.0](#new-in-30).
-- **See every connection and app.** In 3.0 the Routes table has a row per network, with its apps under it, and a Default network row on top. In 2.2.1 the Bindings table has one row per interface, with the apps routed through it listed under it. Each 2.2.1 row shows its status, PID, download and upload speed, a graph of the last minute, its speed limit, DNS and public IP.
-- **See the status.** The Routes table (3.0) or Bindings table (2.2.1) and `intermux status` show every binding and every routed running app. `intermux status` also shows the DNS, bandwidth limit and traffic of each interface namespace.
+- **See every connection and app.** In 3.0 each network is a card with its apps on it. In 2.2.1 the Bindings table has one row per interface, with the apps routed through it listed under it. Each 2.2.1 row shows its status, PID, download and upload speed, a graph of the last minute, its speed limit, DNS and public IP.
+- **See the status.** The network cards (3.0) or Bindings table (2.2.1) and `intermux status` show every binding and every routed running app. `intermux status` also shows the DNS, bandwidth limit and traffic of each interface namespace.
 - **Tune each connection.** For an interface, set its DNS servers, set a speed limit, or remove its namespace with everything in it. For an app, restart it, move it to another interface, or stop it.
 - **Verify the exit IP.** InterMux asks a public IP service which address it sees from inside a given interface.
 - **Clean up automatically.** When the last process of a bound application exits, a background watcher removes the plumbing for that binding.
 
 ### New in 3.0
 
-3.0.0-beta.2 has the same features on Linux and Windows, unless noted.
+3.0.0-beta.2.1 has the same features on Linux and Windows, unless noted.
 
 - **Saved routes** survive closing the window, restarts and reboots. A saved app that is not running shows as Not running, with a **Start** button.
 - **Auto-restore** is a Settings switch, on by default. While a route's network is away, its apps' traffic is paused (it is never sent through another network) and the network shows "Waiting for <network>". When the same network comes back, the route is re-applied within seconds. The same Wi-Fi network on a renamed or replaced adapter takes the route over. With the switch off, routes are removed when their network goes away.
 - **Optional: route outside starts.** A switch routes saved apps even when they are started outside InterMux.
 - **Remove route** in one click: the app keeps running on the default network. Undo or Ctrl+Z restores the route, and Settings has a Recently removed list.
-- **Drag and drop.** Drag an app onto another network to move it, onto **Default network** to remove its route, or drag an app file from the file manager onto a network. File drops do not work on Wayland.
+- **Drag and drop.** Drag an app onto another network card to move it, or onto the **Default network** zone to remove its route. Drag an app icon onto InterMux to route it: from the application menu, the task manager, the desktop or the file manager on Linux, or from Explorer, the desktop or the Start menu on Windows. Drop it on a network card to route it through that network, or anywhere else in the window to choose the network. This works on Wayland too (tested on KDE Plasma), as well as X11 and Windows.
 - **Move a running app without restarting it.** On Linux this works only when the app is alone in its route; otherwise use Close and reopen.
-- **Fewer clicks.** One Routes table with buttons on every row, an Add app… popup on each network, no Launch queue, Undo instead of most confirmations, and keyboard shortcuts.
+- **Window.** The 3.0 window has the original card layout: network cards with their apps, a Details panel, "+ Route an app", and the Launch queue and VPN pages. Each app's status shows on its card, and its actions are in Details. Undo is in the status line at the bottom instead of most confirmations, and keyboard shortcuts still work.
+- **Settings page.** Saved routes switches, Recently removed (with Restore and Forget), Passwordless (Linux), Recovery (Re-apply saved routes and Reset everything), Diagnostics with the last report, and About (the version, the platform and, on Windows, whether the engine runs).
 - The "already running" choice is remembered per app.
 - Networks are titled by their Wi-Fi name, and the window remembers its layout.
 - Carried over from 3.0.0-beta.1, on Linux: the background daemon `intermuxd`, which runs as your user and is started by systemd when the tray or the window needs it; the tray icon, shown as "InterMux tray" in the application menu; and the `intermux events` command.
@@ -191,23 +192,23 @@ The script stops the watcher, resets all bindings and stops the running bound ap
 
 ### Trying the 3.0 beta
 
-Version 3.0.0-beta.2 (2026-12-06) is a pre-release for testing. It is published as one GitHub release, [linux-v3.0.0-beta.2](https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0-beta.2), which carries the Linux tarball `intermux-linux-x86_64.tar.gz` and the Windows app `InterMux.exe`. Linux and Windows have the same features in 3.0. Version 2.2.1 remains the stable Linux release. The new features are listed under [New in 3.0](#new-in-30).
+Version 3.0.0-beta.2.1 (2026-12-06) is a pre-release for testing. It is published as one GitHub release, [linux-v3.0.0-beta.2.1](https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0-beta.2.1), which carries the Linux tarball `intermux-linux-x86_64.tar.gz` and the Windows app `InterMux.exe`. Linux and Windows have the same features in 3.0. Version 2.2.1 remains the stable Linux release. The new features are listed under [New in 3.0](#new-in-30).
 
 #### Linux
 
 Install the beta with:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.sh | sh -s -- --version 3.0.0-beta.2
+curl -fsSL https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.sh | sh -s -- --version 3.0.0-beta.2.1
 ```
 
 To go back to 2.2.1, run the same command with `--version 2.2.1`. The one-line installer never installs a pre-release unless `--version` names it.
 
-#### Windows (3.0.0-beta.2)
+#### Windows (3.0.0-beta.2.1)
 
 Windows 10 or 11, x64.
 
-- Download `InterMux.exe` from the [release](https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0-beta.2). It is a single file and needs no installer.
+- Download `InterMux.exe` from the [release](https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0-beta.2.1). It is a single file and needs no installer.
 - Run it, click **Set up InterMux** and accept the administrator prompt once. This installs a background service, InterMux Engine, which captures traffic with a Wintun adapter.
 - The exe is not code-signed yet, so SmartScreen warns. Choose **More info**, then **Run anyway**.
 - Uninstall from **Settings → Apps → InterMux**.
@@ -219,9 +220,9 @@ Windows 10 or 11, x64.
 
 Start InterMux from your application menu, or run `intermux` in a terminal (no command opens the GUI). Do not run it as root.
 
-In 3.0, the Rune window (the default UI) has one **Routes** table. Networks are rows, with the apps routed through each one listed under it, and a **Default network** row sits at the top. Every row has buttons, and each network has an **Add app…** popup. **Settings** holds Saved routes, Recently removed, Authorization (Linux), Recovery and Diagnostics.
+In 3.0, the Rune window (the default UI) has the original card layout. Each network is a card with the apps routed through it, and each app shows its status on its card. Select an app to see its actions in the **Details** panel, and use **+ Route an app** to add an app to a network. The window also has **Launch queue** and **VPN** pages. **Settings** holds Saved routes, Recently removed, Passwordless (Linux), Recovery, Diagnostics and About.
 
-The Rune window opens on the Routes table. Use **VPN connections** to manage VPN profiles. Tk is the fallback: builds without Rune, including the 3.0.0-beta.1 tag, open the Tk interface. If Rune exits before it shows its first frame (no display, a Vulkan or driver error, or a crash), the launcher falls back to Tk. On a laptop with an AMD or Intel GPU driving the display and an NVIDIA GPU beside it, the launcher also opens Tk when the display GPU has no Vulkan driver, because Rune would otherwise keep the NVIDIA GPU awake. Install your distribution's Mesa Vulkan driver (`mesa-vulkan-drivers`, `vulkan-radeon` or `vulkan-intel`) to use Rune there. To choose Tk explicitly, run `INTERMUX_GUI=tk intermux` after closing any existing InterMux window. Use `INTERMUX_GUI=rune intermux` to surface native startup errors.
+The Rune window opens on the network cards. Use the **VPN** page to manage VPN profiles. Tk is the fallback: builds without Rune, including the 3.0.0-beta.1 tag, open the Tk interface. If Rune exits before it shows its first frame (no display, a Vulkan or driver error, or a crash), the launcher falls back to Tk. On a laptop with an AMD or Intel GPU driving the display and an NVIDIA GPU beside it, the launcher also opens Tk when the display GPU has no Vulkan driver, because Rune would otherwise keep the NVIDIA GPU awake. Install your distribution's Mesa Vulkan driver (`mesa-vulkan-drivers`, `vulkan-radeon` or `vulkan-intel`) to use Rune there. To choose Tk explicitly, run `INTERMUX_GUI=tk intermux` after closing any existing InterMux window. Use `INTERMUX_GUI=rune intermux` to surface native startup errors.
 
 ### Tk interface in the stable release
 
