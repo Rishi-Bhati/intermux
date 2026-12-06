@@ -1,0 +1,194 @@
+{
+  "bindings": [
+    {
+      "active": true,
+      "app": "browser",
+      "error": null,
+      "id": null,
+      "iface": "wlan0",
+      "kind": "bound",
+      "live_move": true,
+      "log_path": null,
+      "name": "Browser",
+      "network": "mist",
+      "pids": [],
+      "rates": null,
+      "restore": true,
+      "running": false,
+      "running_choice": "adopt",
+      "saved": true,
+      "status": "routed",
+      "uid": 10400
+    },
+    {
+      "active": true,
+      "app": "maps",
+      "error": null,
+      "id": null,
+      "iface": "rmnet0",
+      "kind": "bound",
+      "live_move": true,
+      "log_path": null,
+      "name": "Maps",
+      "network": "Jio",
+      "pids": [],
+      "rates": null,
+      "restore": true,
+      "running": false,
+      "running_choice": "ask",
+      "saved": true,
+      "status": "waiting",
+      "uid": 10300
+    }
+  ],
+  "can_stop_apps": false,
+  "daemon_connected": true,
+  "dependencies": [],
+  "dns_attribution": null,
+  "engine": {
+    "installed": true,
+    "needs_setup": false,
+    "networks_known": true,
+    "other_vpn": false,
+    "running": true,
+    "stats": {
+      "blocked": 0,
+      "dns_fallback": 0,
+      "dns_per_app": 0,
+      "dropped_multicast": 0,
+      "unattributed": 0,
+      "unrouted": 0,
+      "unsupported": 0
+    },
+    "version": "3.0.0-beta.2.1",
+    "vpn_active": false
+  },
+  "interfaces": [
+    {
+      "bindable": true,
+      "can_check_ip": true,
+      "can_set_dns": true,
+      "can_set_limit": true,
+      "carrier": null,
+      "default": false,
+      "dns": [],
+      "dns_auto": true,
+      "gateway": null,
+      "has_namespace": true,
+      "ipv4": [
+        "10.0.0.9/24"
+      ],
+      "ipv6": false,
+      "kind": "ethernet",
+      "limit": null,
+      "metered": false,
+      "name": "eth0",
+      "namespace_rates": {
+        "down": 0,
+        "up": 0
+      },
+      "network_dns": [],
+      "rates": {
+        "down": 0,
+        "up": 0
+      },
+      "ssid": null,
+      "state": "up",
+      "title": "eth0",
+      "transport": "ethernet",
+      "validated": false,
+      "waiting": false
+    },
+    {
+      "bindable": true,
+      "can_check_ip": true,
+      "can_set_dns": true,
+      "can_set_limit": true,
+      "carrier": null,
+      "default": true,
+      "dns": [
+        "1.1.1.1",
+        "1.0.0.1"
+      ],
+      "dns_auto": false,
+      "gateway": "192.168.1.1",
+      "has_namespace": true,
+      "ipv4": [
+        "192.168.1.5/24"
+      ],
+      "ipv6": true,
+      "kind": "wifi",
+      "limit": null,
+      "metered": false,
+      "name": "wlan0",
+      "namespace_rates": {
+        "down": 0,
+        "up": 0
+      },
+      "network_dns": [
+        "192.168.1.1"
+      ],
+      "rates": {
+        "down": 0,
+        "up": 0
+      },
+      "ssid": "mist",
+      "state": "up",
+      "title": "mist",
+      "transport": "wifi",
+      "validated": true,
+      "waiting": false
+    },
+    {
+      "bindable": false,
+      "can_check_ip": false,
+      "can_set_dns": true,
+      "can_set_limit": true,
+      "carrier": null,
+      "dns": [],
+      "dns_auto": true,
+      "gateway": null,
+      "has_namespace": true,
+      "ipv4": [],
+      "kind": "mobile",
+      "limit": {
+        "down": 10,
+        "up": 2
+      },
+      "name": "rmnet0",
+      "namespace_rates": null,
+      "network_dns": [],
+      "rates": null,
+      "ssid": null,
+      "state": "missing",
+      "title": "Jio",
+      "transport": "cellular",
+      "waiting": true
+    }
+  ],
+  "live_move": true,
+  "notices": [
+    {
+      "id": 1,
+      "text": "Jio is gone. Maps paused until it returns.",
+      "undo": null
+    }
+  ],
+  "passwordless": false,
+  "platform": "android",
+  "recently_removed": [
+    {
+      "app": "chat",
+      "iface": "eth0",
+      "name": "Chat",
+      "network": null,
+      "removed_at": 1765000000
+    }
+  ],
+  "running_by_flows": true,
+  "settings": {
+    "auto_restore": true,
+    "route_on_start": false
+  },
+  "vpn_available": false
+}
