@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "intermux"
-version = "3.0.0b2"
+version = "3.0.0b2.post1"
 description = "Route individual desktop applications through a chosen network interface on Linux."
 readme = "README.md"
 license = {text = "MIT"}

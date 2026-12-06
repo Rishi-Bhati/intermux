@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	Version             = "3.0.0-beta.2"
+	Version             = "3.0.0-beta.2.1"
 	MaxAdoptionsPerUser = 20
 	DefaultVerifyURL    = "https://api.ipify.org"
 )
