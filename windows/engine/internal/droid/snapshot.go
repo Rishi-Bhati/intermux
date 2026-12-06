@@ -120,6 +120,7 @@ func (c *Core) Snapshot() map[string]any {
 		"live_move":        true,
 		"running_by_flows": true,
 		"dns_attribution":  c.dnsAttribution(),
+		"sim_details":      c.simDetailsJSON(),
 		"engine": map[string]any{
 			"installed":      true,
 			"running":        true,
@@ -131,6 +132,15 @@ func (c *Core) Snapshot() map[string]any {
 			"stats":          c.statsJSON(),
 		},
 	}
+}
+
+// simDetailsJSON: whether Android lets the app read the SIM list ("ok", "needs_permission",
+// "unsupported"), null until Kotlin has said.
+func (c *Core) simDetailsJSON() any {
+	if c.simDetails == "" {
+		return nil
+	}
+	return c.simDetails
 }
 
 func (c *Core) statsJSON() map[string]any {
@@ -186,8 +196,8 @@ func (c *Core) laneRowsLocked(cs counters.Snapshot) []any {
 		lanes = append(lanes, lane{name: name, kind: kind, ssid: ssid, title: title, remembered: true})
 	}
 	sort.SliceStable(lanes, func(i, j int) bool {
-		bi := (lanes[i].net != nil && lanes[i].net.Usable()) || lanes[i].remembered
-		bj := (lanes[j].net != nil && lanes[j].net.Usable()) || lanes[j].remembered
+		bi := listed(lanes[i])
+		bj := listed(lanes[j])
 		if bi != bj {
 			return bi
 		}
@@ -203,8 +213,15 @@ func (c *Core) laneRowsLocked(cs counters.Snapshot) []any {
 	return rows
 }
 
+// listed: a lane the user can see as part of the working set (up, unavailable but routable, or
+// holding a saved route), sorted before lanes that are only remembered.
+func listed(l lane) bool {
+	return (l.net != nil && (l.net.Usable() || l.net.Unavailable())) || l.remembered
+}
+
 func (c *Core) laneRowLocked(l lane) map[string]any {
 	usable := l.net != nil && l.net.Usable()
+	unavailable := l.net != nil && l.net.Unavailable()
 	waiting, savedWaiting := false, false
 	for _, r := range c.store.Routes {
 		if r.Iface != l.name {
@@ -218,7 +235,10 @@ func (c *Core) laneRowLocked(l lane) map[string]any {
 		}
 	}
 	state := "missing"
-	if l.net != nil {
+	switch {
+	case unavailable:
+		state = StateUnavailable
+	case l.net != nil:
 		state = "up"
 	}
 	ipv4 := []string{}
@@ -241,6 +261,15 @@ func (c *Core) laneRowLocked(l lane) map[string]any {
 		row["validated"] = l.net.Validated
 		row["default"] = l.net.Default
 		row["ipv6"] = l.net.HasGlobalIPv6()
+		if l.net.SubID != nil {
+			row["sub_id"] = *l.net.SubID
+		}
+		if l.net.SimSlot != nil {
+			row["sim_slot"] = *l.net.SimSlot
+		}
+		if unavailable && l.net.Reason != "" {
+			row["reason"] = l.net.Reason
+		}
 	} else {
 		row["transport"] = transportOfKind(l.kind)
 	}
@@ -262,7 +291,7 @@ func (c *Core) laneRowLocked(l lane) map[string]any {
 		"name":            l.name,
 		"kind":            l.kind,
 		"state":           state,
-		"bindable":        usable,
+		"bindable":        usable || unavailable, // routes to an unavailable SIM lane wait for it
 		"ipv4":            ipv4,
 		"gateway":         gateway,
 		"dns":             dnsList,

@@ -192,7 +192,14 @@ func (c *Core) setPlatformState(a args) map[string]any {
 	if v := a.boolp("other_vpn"); v != nil {
 		c.otherVPN = *v
 	}
-	return map[string]any{"needs_setup": c.needsSetup, "other_vpn": c.otherVPN}
+	if v := a.str("sim_details"); v != "" {
+		c.simDetails = v
+	}
+	out := map[string]any{"needs_setup": c.needsSetup, "other_vpn": c.otherVPN}
+	if c.simDetails != "" {
+		out["sim_details"] = c.simDetails
+	}
+	return out
 }
 
 // activateLocked makes r the app's active route: any other active route of the app stops
@@ -216,6 +223,17 @@ func (c *Core) laneStateLocked(iface string) (Network, bool) {
 }
 
 func (c *Core) laneWordLocked(iface string) string { return c.networkWordLocked(nil, iface) }
+
+// simLaneLocked: a lane Kotlin lists for a SIM that is not the default data SIM. Routes to it are
+// allowed; they wait (their app is blocked, not leaked) until that SIM carries mobile data.
+func (c *Core) simLaneLocked(iface string) (Network, bool) {
+	n, ok := findNetwork(c.nets, iface)
+	if !ok || !n.Unavailable() || n.Transport != TransportCellular {
+		return Network{}, false
+	}
+	id := n.Identity()
+	return n, id != nil && isSimIdentity(*id)
+}
 
 // ---- route ops ---------------------------------------------------------------------------
 
@@ -261,12 +279,17 @@ func (c *Core) routeAppLocked(t *txn, a args) (any, *OpError) {
 		return nil, invalid("uid is required")
 	}
 	n, usable := c.laneStateLocked(iface)
+	onSim := false // routed to a SIM that is not the default data SIM: waits for it
 	if !usable {
-		err := networkMissing(c.laneWordLocked(iface))
-		if saved != nil {
-			saved.Error = &err.Message
+		sim, ok := c.simLaneLocked(iface)
+		if !ok {
+			err := networkMissing(c.laneWordLocked(iface))
+			if saved != nil {
+				saved.Error = &err.Message
+			}
+			return nil, err
 		}
-		return nil, err
+		n, onSim = sim, true
 	}
 	route := newSavedRoute(app, app, iface)
 	if saved != nil {
@@ -292,12 +315,16 @@ func (c *Core) routeAppLocked(t *txn, a args) (any, *OpError) {
 		up, _ := args(lim).floatp("up")
 		c.setLaneLimitLocked(iface, down, up)
 	}
-	route.Error, route.Waiting = nil, false
+	route.Error, route.Waiting = nil, onSim
 	route.SavedAt = c.now()
 	c.store.upsert(route)
 	r := c.store.find(iface, app)
 	c.activateLocked(t, r)
 	launch := a.str("op") != "adopt" && a.str("running_policy") != "adopt"
+	if onSim {
+		// Blocked until the SIM is the default data SIM: nothing to start yet.
+		return map[string]any{"id": app, "pid": nil, "pids": []int{}, "warnings": []string{n.Reason}, "launch": false, "waiting": true}, nil
+	}
 	return map[string]any{"id": app, "pid": nil, "pids": []int{}, "warnings": []string{}, "launch": launch}, nil
 }
 
@@ -314,8 +341,15 @@ func (c *Core) moveApp(a args) (any, *OpError) {
 		undo := map[string]any{"op": "move_app", "args": map[string]any{"iface": to, "app": app, "to": iface, "running_policy": "adopt"}}
 		result := map[string]any{"id": app, "pids": []int{}, "warnings": []string{}, "launch": false, "undo": undo}
 		n, usable := c.laneStateLocked(to)
+		onSim := false
 		if !usable {
-			return nil, networkMissing(c.laneWordLocked(to))
+			sim, ok := c.simLaneLocked(to)
+			if !ok {
+				return nil, networkMissing(c.laneWordLocked(to))
+			}
+			n, onSim = sim, true
+			result["waiting"] = true
+			result["warnings"] = []string{n.Reason}
 		}
 		if iface == to {
 			return result, nil
@@ -326,7 +360,7 @@ func (c *Core) moveApp(a args) (any, *OpError) {
 		}
 		c.store.forget(iface, app)
 		c.store.forget(to, app)
-		route.Iface, route.Network, route.Error, route.Waiting = to, copyStr(n.Identity()), nil, false
+		route.Iface, route.Network, route.Error, route.Waiting = to, copyStr(n.Identity()), nil, onSim
 		route.Active = false
 		route.SavedAt = c.now()
 		c.store.upsert(route)

@@ -22,6 +22,26 @@
     },
     {
       "active": true,
+      "app": "video",
+      "error": null,
+      "id": null,
+      "iface": "sim4",
+      "kind": "bound",
+      "live_move": true,
+      "log_path": null,
+      "name": "Video",
+      "network": "sim:4",
+      "pids": [],
+      "rates": null,
+      "restore": true,
+      "running": false,
+      "running_choice": "ask",
+      "saved": true,
+      "status": "waiting",
+      "uid": 10600
+    },
+    {
+      "active": true,
       "app": "maps",
       "error": null,
       "id": null,
@@ -30,7 +50,7 @@
       "live_move": true,
       "log_path": null,
       "name": "Maps",
-      "network": "Jio",
+      "network": "sim:3",
       "pids": [],
       "rates": null,
       "restore": true,
@@ -161,8 +181,44 @@
       "rates": null,
       "ssid": null,
       "state": "missing",
-      "title": "Jio",
+      "title": "SIM 1 · Jio",
       "transport": "cellular",
+      "waiting": true
+    },
+    {
+      "bindable": true,
+      "can_check_ip": false,
+      "can_set_dns": true,
+      "can_set_limit": true,
+      "carrier": "Airtel",
+      "default": false,
+      "dns": [],
+      "dns_auto": true,
+      "gateway": null,
+      "has_namespace": true,
+      "ipv4": [],
+      "ipv6": false,
+      "kind": "mobile",
+      "limit": null,
+      "metered": true,
+      "name": "sim4",
+      "namespace_rates": {
+        "down": 0,
+        "up": 0
+      },
+      "network_dns": [],
+      "rates": {
+        "down": 0,
+        "up": 0
+      },
+      "reason": "SIM 2 · Airtel is not the default data SIM. Apps routed here wait until you set it for mobile data in Android settings.",
+      "sim_slot": 2,
+      "ssid": null,
+      "state": "unavailable",
+      "sub_id": 4,
+      "title": "SIM 2 · Airtel",
+      "transport": "cellular",
+      "validated": false,
       "waiting": true
     }
   ],
@@ -170,7 +226,7 @@
   "notices": [
     {
       "id": 1,
-      "text": "Jio is gone. Maps paused until it returns.",
+      "text": "SIM 1 · Jio is gone. Maps paused until it returns.",
       "undo": null
     }
   ],
@@ -190,5 +246,6 @@
     "auto_restore": true,
     "route_on_start": false
   },
+  "sim_details": "ok",
   "vpn_available": false
 }

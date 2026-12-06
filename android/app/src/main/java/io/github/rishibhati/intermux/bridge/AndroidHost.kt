@@ -6,6 +6,7 @@ import android.net.Uri
 import io.github.rishibhati.intermux.Core
 import io.github.rishibhati.intermux.VpnState
 import io.github.rishibhati.intermux.apps.AppCatalog
+import io.github.rishibhati.intermux.net.SimPermission
 import io.github.rishibhati.intermux.vpn.VpnConsent
 import java.io.File
 import org.json.JSONArray
@@ -72,6 +73,13 @@ class AndroidHost(
         } catch (e: RuntimeException) {
             false
         }
+    }
+
+    override fun simDetails(): String = core.sims.read().details
+
+    override fun requestSimDetails(done: (Boolean) -> Unit): Boolean = SimPermission.request(context) { granted ->
+        core.onSimPermissionChanged()
+        done(granted)
     }
 
     override fun vpnActive(): Boolean = VpnState.active
