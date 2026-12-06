@@ -383,3 +383,23 @@ Default network row, Add app popup), the behaviour is kept and placed in that de
   the composer's advanced settings.
 - **Keys.** Enter keeps focus on the row (Details always shows the selection). Ctrl+N opens Route an app with the
   selected network chosen. Ctrl+Z works on every page. Saving settings does not mark the window busy.
+
+## Decisions by UX-SET (Settings page)
+
+- **One module.** The Settings page lives in `rust/intermux-ui/src/ui/settings.rs` (`settings_page(state)`). It only
+  uses the palette and generic helpers that `ui/mod.rs` has had since the first Rune UI (`panel`, `copy`, `mono`,
+  `rule`, `spacer`, `pressable`, `button`); the switch, the section title, the status pill and the compact row button
+  are local to it, so it fits the restored dashboard without changes there.
+- **Layout.** Wide windows use the dashboard's two columns: Saved routes, Recently removed and Recovery on the left;
+  Authorization, Diagnostics and About in the 304 pt side column. Narrow windows stack the sections in the order
+  Saved routes, Recently removed, Authorization (Linux), Recovery, Diagnostics, About.
+- **Switch rows.** Each saved-route setting is a whole panel row with role `switch`; pressing anywhere on it flips the
+  setting (`set_settings` with the one changed field) and updates the shown value at once.
+- **Recently removed.** Newest first, with the app's icon, name, network (`network`, else the lane title) and
+  "removed 5 min ago" (from `ago`; "1 day ago" in the singular; a missing time reads "removed earlier").
+- **Recovery.** "Remove routes without running apps" (`teardown_idle`) shows only for peers without saved routes,
+  as before. Reset keeps the existing confirmation (`ConfirmAction::Reset`).
+- **About.** Version (the UI crate version), platform, and on Windows the engine (`Running · <version>`, `Stopped`,
+  `Update needed`, `Not set up`), on Linux the service (`Connected` / `Not connected`).
+- **Before the first snapshot.** A "Waiting for the InterMux service" note shows on top, every control is disabled,
+  the switches show off, and the platform comes from the build target.
