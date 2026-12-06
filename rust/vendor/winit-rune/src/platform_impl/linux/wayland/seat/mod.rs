@@ -19,11 +19,15 @@ use crate::event::WindowEvent;
 use crate::keyboard::ModifiersState;
 use crate::platform_impl::wayland::state::WinitState;
 
+// InterMux: Wayland drop target.
+mod dnd;
 mod keyboard;
 mod pointer;
 mod text_input;
 mod touch;
 
+// InterMux: Wayland drop target.
+pub use dnd::Drag;
 pub use pointer::relative_pointer::RelativePointerState;
 pub use pointer::{PointerConstraintsState, WinitPointerData, WinitPointerDataExt};
 pub use text_input::{TextInputState, ZwpTextInputV3Ext};
@@ -48,6 +52,9 @@ pub struct WinitSeatState {
 
     /// The relative pointer bound on the seat.
     relative_pointer: Option<ZwpRelativePointerV1>,
+
+    /// InterMux: Wayland drop target. The seat's data device, for file drags.
+    data_device: Option<sctk::data_device_manager::data_device::DataDevice>,
 
     /// The keyboard bound on the seat.
     keyboard_state: Option<KeyboardState>,
@@ -128,6 +135,14 @@ impl SeatHandler for WinitState {
                 self.pointer_surfaces.insert(surface_id, themed_pointer.clone());
 
                 seat_state.pointer = Some(themed_pointer);
+
+                // InterMux: Wayland drop target. Drags come with the pointer.
+                if seat_state.data_device.is_none() {
+                    seat_state.data_device = self
+                        .data_device_manager_state
+                        .as_ref()
+                        .map(|manager| manager.get_data_device(queue_handle, &seat));
+                }
             },
             _ => (),
         }
