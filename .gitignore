@@ -33,3 +33,9 @@ Thumbs.db
 # Rust build artifacts
 rust/target/
 rust/intermux-ui/target/
+
+# Android build output
+android/**/build/
+android/.gradle/
+android/local.properties
+*.aar

@@ -1,0 +1,213 @@
+package io.github.rishibhati.intermux.bridge
+
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+
+/**
+ * The UI's single entry point. Same op names and replies as the desktop bridge (`docs/ux-v3-spec.md`).
+ * Ops that need the Android SDK are answered here; everything else goes to [Engine.call].
+ *
+ * Ops run one at a time on a background thread and the callback runs on the main thread.
+ */
+class Bridge(
+    private val engine: Engine,
+    private val host: Host,
+    private val worker: Executor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "intermux-bridge").apply { isDaemon = true }
+    },
+    private val deliver: (Runnable) -> Unit = Handler(Looper.getMainLooper())::post,
+) {
+    /** `{"op":..,"args":{..}}` in, the reply envelope out (on the main thread). */
+    fun call(requestJson: String, done: (String) -> Unit) {
+        val request = try {
+            JSONObject(requestJson)
+        } catch (e: JSONException) {
+            deliver(Runnable { done(Reply.error("invalid_request", "The request is not valid JSON.")) })
+            return
+        }
+        call(request.optString("op"), request.optJSONObject("args") ?: JSONObject(), done)
+    }
+
+    fun call(op: String, args: JSONObject, done: (String) -> Unit) {
+        if (op == "setup_engine") {
+            // Needs an activity and returns when the dialog closes, so it must not hold the worker.
+            deliver(Runnable { setup(done) })
+            return
+        }
+        worker.execute {
+            val reply = try {
+                handle(op, args)
+            } catch (e: Exception) {
+                Reply.error("internal", "Operation failed: ${e.message}")
+            }
+            deliver(Runnable { done(reply) })
+        }
+    }
+
+    /** Runs an op on the calling thread (boot receiver, tile). Never `setup_engine`. */
+    fun callBlocking(op: String, args: JSONObject = JSONObject()): String = synchronized(this) {
+        try {
+            handle(op, args)
+        } catch (e: Exception) {
+            Reply.error("internal", "Operation failed: ${e.message}")
+        }
+    }
+
+    private fun handle(op: String, args: JSONObject): String = synchronized(this) {
+        when (op) {
+            "apps" -> Reply.ok(host.apps())
+            "resolve_app" -> resolveApp(args)
+            "running_apps" -> Reply.ok(JSONArray())
+            "passwordless" -> Reply.ok(false)
+            "vpn_list" -> Reply.ok(JSONArray())
+            "vpn_connect", "vpn_disconnect", "vpn_import" ->
+                Reply.error("unsupported", "VPN control is not available on Android yet.")
+            "save_report" -> saveReport()
+            "open_report" -> openReport(null)
+            "open_report_folder" -> openReport(args.optString("path").ifEmpty { null })
+            "open_log" -> openLog()
+            "snapshot" -> snapshot()
+            "batch" -> batch(args)
+            "start_app", "restore_route" -> startLike(op, args)
+            "restore_now" -> forwardChecked(op, args)
+            else -> forward(op, withUid(args))
+        }
+    }
+
+    // ---- answered here -------------------------------------------------------------------
+
+    private fun resolveApp(args: JSONObject): String {
+        val pkg = args.optString("path").ifEmpty { args.optString("package").ifEmpty { args.optString("app") } }
+        val app = host.resolveApp(pkg) ?: return Reply.error("not_found", "This app is not installed or has no launcher entry.")
+        return Reply.ok(app)
+    }
+
+    private fun setup(done: (String) -> Unit) {
+        if (!host.needsSetup()) {
+            done(Reply.ok(JSONObject().put("installed", true)))
+            return
+        }
+        val shown = host.requestSetup { granted ->
+            done(
+                if (granted) Reply.ok(JSONObject().put("installed", true))
+                else Reply.error("cancelled", "Setup was cancelled."),
+            )
+        }
+        if (!shown) done(Reply.error("setup_failed", "Open InterMux to allow the VPN permission."))
+    }
+
+    private fun saveReport(): String {
+        val snapshot = engine.call(request("snapshot", JSONObject()))
+        return try {
+            Reply.ok(JSONObject().put("path", host.saveReport(snapshot)))
+        } catch (e: Exception) {
+            Reply.error("report_failed", "Could not save the report: ${e.message}")
+        }
+    }
+
+    private fun openReport(path: String?): String =
+        if (host.shareReport(path)) Reply.ok()
+        else Reply.error("not_found", "No report has been saved yet.")
+
+    private fun openLog(): String =
+        if (host.shareLog()) Reply.ok() else Reply.error("not_found", "No log file has been written yet.")
+
+    // ---- forwarded, with Android additions -----------------------------------------------
+
+    /** The engine's snapshot plus what only Kotlin knows (VPN consent, VPN state). */
+    private fun snapshot(): String {
+        val reply = forward("snapshot", JSONObject())
+        val parsed = parse(reply) ?: return reply
+        if (!parsed.optBoolean("ok")) return reply
+        val snap = parsed.optJSONObject("result") ?: return reply
+        val state = snap.optJSONObject("engine") ?: JSONObject().also { snap.put("engine", it) }
+        state.put("needs_setup", host.needsSetup())
+        state.put("vpn_active", host.vpnActive())
+        state.put("other_vpn", host.otherVpn())
+        defaults(snap)
+        return parsed.toString()
+    }
+
+    private fun defaults(snap: JSONObject) {
+        if (!snap.has("platform")) snap.put("platform", "android")
+        if (!snap.has("can_stop_apps")) snap.put("can_stop_apps", false)
+        if (!snap.has("live_move")) snap.put("live_move", true)
+        if (!snap.has("vpn_available")) snap.put("vpn_available", false)
+        if (!snap.has("passwordless")) snap.put("passwordless", false)
+    }
+
+    private fun setupNeeded(): String? =
+        if (host.needsSetup()) Reply.error(Reply.ENGINE_MISSING, "InterMux needs your permission to route apps. Allow it once.") else null
+
+    private fun forwardChecked(op: String, args: JSONObject): String =
+        setupNeeded() ?: forward(op, withUid(args))
+
+    /** `batch`: register the routes, then launch each app that was routed. */
+    private fun batch(args: JSONObject): String {
+        setupNeeded()?.let { return it }
+        val ops = args.optJSONArray("ops") ?: JSONArray()
+        for (i in 0 until ops.length()) ops.optJSONObject(i)?.let { withUid(it) }
+        val reply = forward("batch", args)
+        val results = parse(reply)?.takeIf { it.optBoolean("ok") }?.optJSONArray("result") ?: return reply
+        for (i in 0 until ops.length()) {
+            val item = ops.optJSONObject(i) ?: continue
+            val ok = results.optJSONObject(i)?.optBoolean("ok") == true
+            if (ok && !isLiveMove(item)) host.launch(item.optString("app"))
+        }
+        return reply
+    }
+
+    /** `start_app` and `restore_route`: register the route, then start the app. */
+    private fun startLike(op: String, args: JSONObject): String {
+        setupNeeded()?.let { return it }
+        val reply = forward(op, withUid(args))
+        if (parse(reply)?.optBoolean("ok") == true) host.launch(args.optString("app"))
+        return reply
+    }
+
+    /** A move of a running app: the app is already open, so it is not launched again. */
+    private fun isLiveMove(item: JSONObject): Boolean =
+        item.optString("running_policy") == "adopt" || item.optString("op") == "adopt"
+
+    /** Route ops carry the app's UID next to its package name. */
+    private fun withUid(args: JSONObject): JSONObject {
+        val app = args.optString("app")
+        if (app.isNotEmpty() && !args.has("uid")) {
+            val uid = host.uid(app)
+            if (uid >= 0) args.put("uid", uid)
+        }
+        return args
+    }
+
+    private fun forward(op: String, args: JSONObject): String = engine.call(request(op, args))
+
+    private fun request(op: String, args: JSONObject) = JSONObject().put("op", op).put("args", args).toString()
+
+    private fun parse(reply: String): JSONObject? = try {
+        JSONObject(reply)
+    } catch (e: JSONException) {
+        null
+    }
+
+    companion object {
+        /** Ops answered in Kotlin. Everything else is forwarded to the engine. */
+        val KOTLIN_OPS: Set<String> = setOf(
+            "apps", "resolve_app", "running_apps", "passwordless",
+            "vpn_list", "vpn_connect", "vpn_disconnect", "vpn_import",
+            "save_report", "open_report", "open_report_folder", "open_log",
+            "setup_engine",
+        )
+
+        /** Ops the contract names as forwarded (the engine may add more; unknown ops forward too). */
+        val FORWARDED_OPS: Set<String> = setOf(
+            "snapshot", "batch", "move_app", "remove_route", "restore_route", "forget_route", "start_app",
+            "set_settings", "set_route_options", "restore_now", "verify", "set_dns", "set_limit",
+            "remove_namespace", "reconnect", "teardown_idle", "reset", "stop_app", "kill_app", "restart_app",
+        )
+    }
+}

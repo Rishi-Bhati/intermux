@@ -1,0 +1,156 @@
+package io.github.rishibhati.intermux.vpn
+
+import android.app.NotificationManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.net.VpnService
+import android.os.Build
+import android.os.SystemClock
+import io.github.rishibhati.intermux.AppLog
+import io.github.rishibhati.intermux.Core
+import io.github.rishibhati.intermux.VpnState
+
+/**
+ * The VPN. Its allowed-app list is exactly the routed apps, so every other app never enters it.
+ * The tun's file descriptor goes to the engine, which owns and closes it.
+ */
+class IntermuxVpnService : VpnService() {
+    @Volatile private var lastCount = 0
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        Notifications.ensureChannels(this)
+        synchronized(ready) { ready.notifyAll() }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundCompat(lastCount)
+        when (intent?.action) {
+            ACTION_STOP -> Core.get(this).vpn.stopFromUser()
+            // The system starts the service itself for Always-on VPN and after a crash (null or the
+            // VpnService action): bring the saved routes back.
+            null, SERVICE_INTERFACE -> if (!VpnState.active) Core.get(this).vpn.restoreAsync()
+        }
+        return START_STICKY
+    }
+
+    private fun startForegroundCompat(count: Int) {
+        val notification = Notifications.routing(this, count)
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                startForeground(Notifications.ID_ROUTING, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
+            } catch (e: RuntimeException) {
+                AppLog.w("systemExempted not allowed (${e.message}); using specialUse")
+                startForeground(Notifications.ID_ROUTING, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            }
+        } else {
+            startForeground(Notifications.ID_ROUTING, notification)
+        }
+    }
+
+    /**
+     * (Re)builds the tun with exactly these allowed apps and hands it to the engine. The new interface
+     * is established first, then given to the engine, which closes the old one: no gap in coverage.
+     * Blocks the caller until the engine has the new fd.
+     */
+    @Synchronized
+    fun applyBlocking(packages: List<String>) {
+        val core = Core.get(this)
+        if (!core.monitor.awaitAny(NETWORK_WAIT_MS)) AppLog.w("no network known yet; building the VPN anyway")
+        val builder = Builder()
+            .setSession("InterMux")
+            .addAddress(TUN_V4, 32)
+            .addAddress(TUN_V6, 128)
+            .addRoute("0.0.0.0", 0)
+            .addRoute("::", 0)
+            .addDnsServer(DNS_V4)
+            .addDnsServer(DNS_V6)
+            .setMtu(MTU)
+            .setMetered(false)
+            .setBlocking(false)
+        var allowed = 0
+        for (pkg in packages) {
+            try {
+                builder.addAllowedApplication(pkg)
+                allowed++
+            } catch (e: PackageManager.NameNotFoundException) {
+                AppLog.w("routed app is not installed: $pkg")
+            }
+        }
+        if (allowed == 0) {
+            // An empty allowed list would capture every app.
+            AppLog.w("no routable app left; stopping the VPN")
+            stopRouting(detach = true)
+            return
+        }
+        val networks = core.monitor.underlying()
+        if (networks.isNotEmpty()) builder.setUnderlyingNetworks(networks)
+        Notifications.openAppIntent(this)?.let { builder.setConfigureIntent(it) }
+
+        val start = SystemClock.elapsedRealtime()
+        val pfd = builder.establish()
+        if (pfd == null) {
+            AppLog.e("establish() returned null: the VPN permission is missing or revoked")
+            VpnState.set(false, emptyList())
+            return
+        }
+        val established = SystemClock.elapsedRealtime()
+        val fd = pfd.detachFd()
+        try {
+            core.engine.attachTun(fd, MTU)
+        } catch (e: Exception) {
+            AppLog.e("engine refused the tun: ${e.message}")
+            android.os.ParcelFileDescriptor.adoptFd(fd).close()
+            VpnState.set(false, emptyList())
+            return
+        }
+        AppLog.i(
+            "vpn up with $allowed app(s): establish ${established - start} ms, attach ${SystemClock.elapsedRealtime() - established} ms",
+        )
+        lastCount = allowed
+        VpnState.set(true, packages, otherVpn = false)
+        getSystemService(NotificationManager::class.java).notify(Notifications.ID_ROUTING, Notifications.routing(this, allowed))
+    }
+
+    /** Takes the VPN down and ends the service. `detach` also tells the engine its tun is gone. */
+    fun stopRouting(detach: Boolean) {
+        VpnState.set(false, emptyList())
+        lastCount = 0
+        if (detach) {
+            // Off the caller's thread: the engine may be inside a call that is waiting for us.
+            Thread({ runCatching { Core.get(this).engine.detachTun() } }, "intermux-detach").start()
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onRevoke() {
+        // Another VPN took over, or the user switched InterMux off in Settings.
+        AppLog.w("VPN revoked")
+        VpnState.set(false, emptyList(), otherVpn = true)
+        Thread({ runCatching { Core.get(this).engine.detachTun() } }, "intermux-detach").start()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        if (VpnState.active) VpnState.set(false, emptyList())
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_STOP = "io.github.rishibhati.intermux.STOP"
+        const val TUN_V4 = "10.111.0.2"
+        const val TUN_V6 = "fd00:696d::2"
+        const val DNS_V4 = "10.111.0.1"
+        const val DNS_V6 = "fd00:696d::1"
+        const val MTU = 1500
+        private const val NETWORK_WAIT_MS = 8000L
+
+        @Volatile var instance: IntermuxVpnService? = null
+        val ready = Object()
+    }
+}

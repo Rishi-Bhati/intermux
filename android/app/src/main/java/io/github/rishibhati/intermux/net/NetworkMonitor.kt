@@ -1,0 +1,283 @@
+package io.github.rishibhati.intermux.net
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import java.net.Inet4Address
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.annotation.TargetApi
+import android.telephony.TelephonyManager
+import android.net.TelephonyNetworkSpecifier
+import io.github.rishibhati.intermux.AppLog
+
+/**
+ * Watches every network that has INTERNET and is not a VPN, and pushes the full list (see
+ * [NetworksJson]) to a listener on every change. `hold` keeps one network of a kind up while a route
+ * uses it.
+ */
+class NetworkMonitor(private val context: Context) {
+    private val cm = context.getSystemService(ConnectivityManager::class.java)
+    private val main = Handler(Looper.getMainLooper())
+    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+    private val lock = java.lang.Object()
+
+    private class State(var lp: LinkProperties? = null, var caps: NetworkCapabilities? = null)
+
+    private val states = LinkedHashMap<Network, State>()
+    private var defaultHandle: Long = -1
+    private var started = false
+    private var listCallback: ConnectivityManager.NetworkCallback? = null
+    private var defaultCallback: ConnectivityManager.NetworkCallback? = null
+    private val holds = HashMap<String, ConnectivityManager.NetworkCallback>()
+    private val listeners = ArrayList<(String) -> Unit>()
+    private var pushPending = false
+
+    @Volatile
+    private var latestJson = "[]"
+
+    /** Called (on the main thread) with the networks JSON after every change. */
+    fun addListener(listener: (String) -> Unit) {
+        synchronized(lock) { listeners.add(listener) }
+        listener(latestJson)
+    }
+
+    fun latest(): String = latestJson
+
+    fun start() {
+        synchronized(lock) {
+            if (started) return
+            started = true
+        }
+        register()
+    }
+
+    fun stop() {
+        synchronized(lock) {
+            if (!started) return
+            started = false
+        }
+        unregister()
+        synchronized(lock) {
+            states.clear()
+            holds.values.forEach { runCatching { cm.unregisterNetworkCallback(it) } }
+            holds.clear()
+        }
+    }
+
+    /** Re-register the callbacks, so the Wi-Fi name shows up after location permission changes. */
+    fun refresh() {
+        if (!started) return
+        unregister()
+        synchronized(lock) { states.clear() }
+        register()
+    }
+
+    private fun register() {
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        val list = newCallback(object : Handlers {
+            override fun available(n: Network) = synchronized(lock) { states.getOrPut(n) { State() }; Unit }
+            override fun links(n: Network, lp: LinkProperties) = synchronized(lock) { states.getOrPut(n) { State() }.lp = lp }
+            override fun caps(n: Network, c: NetworkCapabilities) = synchronized(lock) { states.getOrPut(n) { State() }.caps = c }
+            override fun lost(n: Network) { synchronized(lock) { states.remove(n) } }
+        })
+        val def = newCallback(object : Handlers {
+            override fun available(n: Network) { defaultHandle = n.networkHandle }
+            override fun lost(n: Network) { if (defaultHandle == n.networkHandle) defaultHandle = -1 }
+        })
+        listCallback = list
+        defaultCallback = def
+        try {
+            cm.registerNetworkCallback(request, list, main)
+            cm.registerDefaultNetworkCallback(def, main)
+        } catch (e: SecurityException) {
+            AppLog.w("network callbacks refused: ${e.message}")
+        }
+    }
+
+    private fun unregister() {
+        listCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        defaultCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        listCallback = null
+        defaultCallback = null
+    }
+
+    private interface Handlers {
+        fun available(n: Network) {}
+        fun links(n: Network, lp: LinkProperties) {}
+        fun caps(n: Network, c: NetworkCapabilities) {}
+        fun lost(n: Network) {}
+    }
+
+    private fun newCallback(h: Handlers): ConnectivityManager.NetworkCallback =
+        // From Android 12 the callback must ask for location info, or the Wi-Fi name is withheld.
+        if (Build.VERSION.SDK_INT >= 31) Callback(h, true) else Callback(h)
+
+    private inner class Callback : ConnectivityManager.NetworkCallback {
+        private val h: Handlers
+
+        constructor(h: Handlers) : super() {
+            this.h = h
+        }
+
+        @TargetApi(31)
+        constructor(h: Handlers, @Suppress("UNUSED_PARAMETER") withLocation: Boolean) :
+            super(FLAG_INCLUDE_LOCATION_INFO) {
+            this.h = h
+        }
+
+        override fun onAvailable(network: Network) { h.available(network); push() }
+        override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) { h.links(network, lp); push() }
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { h.caps(network, caps); push() }
+        override fun onLost(network: Network) { h.lost(network); push() }
+    }
+
+    /** Coalesces bursts of callbacks into one push. */
+    private fun push() {
+        synchronized(lock) {
+            if (pushPending) return
+            pushPending = true
+        }
+        main.postDelayed({
+            val (json, copies) = synchronized(lock) {
+                pushPending = false
+                latestJson = NetworksJson.build(snapshot())
+                lock.notifyAll()
+                latestJson to ArrayList(listeners)
+            }
+            copies.forEach { runCatching { it(json) } }
+        }, 80)
+    }
+
+    private fun snapshot(): List<NetInfo> {
+        val out = ArrayList<NetInfo>()
+        for ((network, st) in states) {
+            val lp = st.lp ?: continue
+            val caps = st.caps ?: continue
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+            val iface = lp.interfaceName ?: continue
+            val transport = transportOf(caps)
+            out.add(
+                NetInfo(
+                    handle = network.networkHandle,
+                    transport = transport,
+                    iface = iface,
+                    ssid = if (transport == "wifi") ssidOf(caps) else null,
+                    carrier = if (transport == "cellular") carrierOf(caps) else null,
+                    addrs = lp.linkAddresses.filter { !it.address.isLinkLocalAddress }
+                        .map { NetworksJson.cidr(it.address.hostAddress ?: "", it.prefixLength) },
+                    dns = lp.dnsServers.mapNotNull { it.hostAddress?.substringBefore('%') },
+                    gateway = gatewayOf(lp),
+                    metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+                    validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                    isDefault = network.networkHandle == defaultHandle,
+                ),
+            )
+        }
+        return out
+    }
+
+    private fun transportOf(caps: NetworkCapabilities): String = when {
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+        else -> "other"
+    }
+
+    private fun gatewayOf(lp: LinkProperties): String? {
+        val gateways = lp.routes.filter { it.isDefaultRoute && it.gateway != null && !it.gateway!!.isAnyLocalAddress }
+        val chosen = gateways.firstOrNull { it.gateway is Inet4Address } ?: gateways.firstOrNull()
+        return chosen?.gateway?.hostAddress?.substringBefore('%')
+    }
+
+    private fun locationGranted(): Boolean =
+        context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    @Suppress("DEPRECATION")
+    private fun ssidOf(caps: NetworkCapabilities): String? {
+        if (!locationGranted()) return null
+        val info = caps.transportInfo
+        if (info is WifiInfo) NetworksJson.cleanSsid(info.ssid)?.let { return it }
+        if (Build.VERSION.SDK_INT < 31) {
+            val wm = context.applicationContext.getSystemService(WifiManager::class.java)
+            return NetworksJson.cleanSsid(wm?.connectionInfo?.ssid)
+        }
+        return null
+    }
+
+    private fun carrierOf(caps: NetworkCapabilities): String? {
+        return try {
+            var tm = context.getSystemService(TelephonyManager::class.java) ?: return null
+            val spec = caps.networkSpecifier
+            if (spec is TelephonyNetworkSpecifier) tm = tm.createForSubscriptionId(spec.subscriptionId)
+            tm.networkOperatorName?.takeIf { it.isNotBlank() }
+        } catch (e: RuntimeException) {
+            null
+        }
+    }
+
+    /** Networks the VPN rides on; the VPN's own reported networks. */
+    fun underlying(): Array<Network> = synchronized(lock) {
+        states.filter { (_, s) -> s.lp?.interfaceName != null && s.caps != null }.keys.toTypedArray()
+    }
+
+    /** Blocks until at least one network is known (or the time runs out). True when one is known. */
+    fun awaitAny(timeoutMs: Long): Boolean {
+        val end = System.currentTimeMillis() + timeoutMs
+        synchronized(lock) {
+            while (underlyingLocked().isEmpty()) {
+                val left = end - System.currentTimeMillis()
+                if (left <= 0) return false
+                lock.wait(left)
+            }
+            return true
+        }
+    }
+
+    private fun underlyingLocked() = states.filter { (_, s) -> s.lp?.interfaceName != null && s.caps != null }
+
+    /** Keep a network of this kind up while at least one route uses it. */
+    fun hold(transport: String, on: Boolean) {
+        val type = when (transport) {
+            "wifi" -> NetworkCapabilities.TRANSPORT_WIFI
+            "cellular" -> NetworkCapabilities.TRANSPORT_CELLULAR
+            "ethernet" -> NetworkCapabilities.TRANSPORT_ETHERNET
+            else -> return
+        }
+        synchronized(lock) {
+            val existing = holds[transport]
+            if (on && existing == null) {
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .addTransportType(type)
+                    .build()
+                val callback = object : ConnectivityManager.NetworkCallback() {}
+                try {
+                    cm.requestNetwork(request, callback, main)
+                    holds[transport] = callback
+                    AppLog.i("holding $transport")
+                } catch (e: RuntimeException) {
+                    AppLog.w("cannot hold $transport: ${e.message}")
+                }
+            } else if (!on && existing != null) {
+                holds.remove(transport)
+                runCatching { cm.unregisterNetworkCallback(existing) }
+                AppLog.i("released $transport")
+            }
+        }
+    }
+
+    fun isHeld(transport: String): Boolean = synchronized(lock) { holds.containsKey(transport) }
+}
