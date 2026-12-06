@@ -4,7 +4,7 @@ Living document. Update it at every milestone. Anything not known yet is marked 
 
 - Repo: `/home/rishi/Documents/Stuff/intermux`
 - Branch: `feat/windows-v3` (pushed to origin on 2026-12-06, including the status commit that last updated this file)
-- Last updated: 2026-12-06 10:00
+- Last updated: 2026-12-06 11:50
 
 ## Goal
 
@@ -49,6 +49,7 @@ Living document. Update it at every milestone. Anything not known yet is marked 
 | **Verified after all merges** | 7201d3c | Rust 128 tests pass. Go tests and Windows vet pass. Python 975 tests pass. Docker e2e `tests/e2e/restore-e2e.sh` ALL OK with 101 OK checks. Real window on Xvfb: a live move by drag (same pid, chooser), and a move back with the remembered choice (no chooser, same pid). |
 | **Windows CI passed for the first time** | Run 47606205638 on a98e09b | Build, all Go tests on windows-latest, and the install and uninstall smoke tests. |
 | **Final Windows test build 3.0.0-beta.2** | Windows partition | Built from 7201d3c. 63,154,367 bytes, sha256 `2371619d75a3f6a2591f84696356935fba63335d8a7189924408feafae7cd5f4`. Staged at `/run/media/rishi/1452477D5247629A/Users/Open/tests/InterMux-3.0.0-beta.2/` (that is `C:\Users\Open\tests\InterMux-3.0.0-beta.2\` on Windows). The earlier build is kept there as `InterMux-previous.exe`. |
+| **Released 3.0.0-beta.2** | b27d4f5 (tag `linux-v3.0.0-beta.2`, on feat/windows-v3; not merged to main) | 2026-12-06, about 11:50 IST. One GitHub pre-release covering both platforms, titled "InterMux 3.0.0 beta 2 (Linux and Windows)": https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0-beta.2. Assets: `intermux-linux-x86_64.tar.gz` (built by build_linux.yml; sha256 `59601f77…`); `InterMux.exe` (built with MSVC on windows-latest by build_windows.yml and smoke-tested there: setup, engine pipe, uninstall; 36,886,528 bytes; sha256 `89db44c1d2ae5f9171c4beb7792f26b3263b6097fc51ab74fde713ce379d9a76`); and a `.sha256` file for each. The Linux tarball passed `tests/e2e/installtest.sh` in ubuntu:22.04 and debian:12, including a real bind. 2.2.1 stays "Latest". The temporary `windows-v3.0.0-beta.2` release and tag were deleted after its exe was moved into this release. Changelog: CHANGELOG.md `[3.0.0-beta.2]` (b27d4f5). Note: the exe staged on the Windows partition for the owner (`InterMux-3.0.0-beta.2/InterMux.exe`, sha256 `2371619d…`) is the local mingw build of 7201d3c. It has the same code apart from the changelog commit. The released exe is the MSVC build. |
 
 ## Tester findings (2026-12-06)
 
@@ -101,8 +102,7 @@ No workers are running now.
 1. The owner tests the beta.2 exe on Windows, using the list in "Needs real Windows testing (owner)".
 2. Fix what the Windows test finds.
 3. W4: e2e tests on GitHub windows-latest, and docs.
-4. Linux release bundle (ubuntu:22.04 container; the root disk is nearly full, so put the build dirs on the data drive) and the release notes.
-5. Release tags when the owner approves.
+4. Packaging recipes (Arch PKGBUILD, Fedora spec) still point at the beta.1 tag; update them if beta.2 should be packaged.
 
 ## How to build and test
 
@@ -144,3 +144,4 @@ No workers are running now.
 - 2026-12-06 09:15: ux-ui merged (119 tests); beta.2 Windows exe built and staged; pushed c91dc25. UX-L waiting on the rate-limit resume.
 - 2026-12-06 09:40: ux-linux merged; Linux host + real-window test done (all features work; live-move gap found); UX-L2 and UX-U2 started; CI fix a98e09b pushed.
 - 2026-12-06 10:00: UX-L2 + UX-U2 merged; all checks + e2e (101 OK) pass; Windows CI green; final beta.2 exe staged (2371619d…); test setup undone; pushed.
+- 2026-12-06 11:50: released 3.0.0-beta.2 (Linux tarball + Windows exe in one pre-release, tag linux-v3.0.0-beta.2).
