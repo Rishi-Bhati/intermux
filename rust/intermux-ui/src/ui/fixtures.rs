@@ -24,6 +24,10 @@ pub const SCENES: &[Scene] = &[
     ("move-choice", move_choice),
     ("route-through", route_through),
     ("settings", settings),
+    ("settings-linux", super::settings::scene_linux),
+    ("settings-empty", super::settings::scene_empty),
+    ("settings-windows", super::settings::scene_windows),
+    ("settings-loading", super::settings::scene_loading),
     ("windows", windows),
 ];
 
@@ -730,10 +734,12 @@ mod tests {
         let sent = requests_of(&requests);
         let set = sent.iter().find(|r| r.op == "set_settings").expect("settings sent");
         assert_eq!(set.args, json!({"route_on_start": true}));
+        // Settings lists Recently removed newest first; the bridges keep the newest last.
+        let newest = runtime.state.snapshot.as_ref().unwrap().recently_removed.last().unwrap().app.clone();
         click(&mut runtime, "restore-removed-0");
         let sent = requests_of(&requests);
         let restore = sent.into_iter().find(|r| r.op == "restore_route").expect("restore sent");
-        assert_eq!(restore.args["app"], DEMO_APPS[5].1);
+        assert_eq!(restore.args["app"], newest.as_str());
         runtime.update(move |s, _| {
             s.receive(restore, Ok(json!({})));
         });

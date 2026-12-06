@@ -4,6 +4,7 @@ mod dialogs;
 mod fixtures;
 pub(crate) mod memory;
 mod pages;
+mod settings;
 
 use crate::model::{Page, State};
 use rune::{
@@ -473,7 +474,7 @@ pub fn view(state: &State, ctx: &mut Cx<State>) -> El {
         Page::Compose => pages::composer(state),
         Page::Queue => pages::queue(state),
         Page::Vpn => pages::vpn(state),
-        Page::Settings => pages::settings(state),
+        Page::Settings => settings::settings_page(state),
     };
     let mut body = col()
         .w_full()
