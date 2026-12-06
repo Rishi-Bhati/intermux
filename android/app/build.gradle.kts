@@ -41,19 +41,6 @@ android {
         }
     }
 
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            if (gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }) {
-                include("arm64-v8a")
-            } else {
-                include("arm64-v8a", "x86_64")
-            }
-            isUniversalApk = false
-        }
-    }
-
     signingConfigs {
         if (signingProps.containsKey("storeFile")) {
             create("release") {
@@ -66,7 +53,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            // The emulator is x86_64; phones are arm64.
+            ndk { abiFilters += setOf("arm64-v8a", "x86_64") }
+        }
         release {
+            ndk { abiFilters += setOf("arm64-v8a") }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -84,6 +76,10 @@ android {
     }
 
     packaging {
+        resources {
+            // Compiler metadata that the app never reads at run time.
+            excludes += setOf("kotlin/**", "**/*.kotlin_builtins", "DebugProbesKt.bin", "META-INF/*.kotlin_module", "META-INF/*.version")
+        }
         jniLibs {
             // Compressed native libraries keep the APK small.
             useLegacyPackaging = true
@@ -93,6 +89,8 @@ android {
     lint {
         abortOnError = true
         warningsAsErrors = false
+        // The debug screen is throwaway, and the app has no AndroidX, so @RequiresApi is not available.
+        disable += setOf("SetTextI18n", "UseRequiresApi", "NewerVersionAvailable", "GradleDependency")
         checkReleaseBuilds = true
     }
 

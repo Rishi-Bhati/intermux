@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Builds the InterMux Android app.
+#   scripts/build-android.sh             debug APK (arm64-v8a + x86_64, for the emulator)
+#   scripts/build-android.sh --release   release APK (arm64-v8a only)
+#   scripts/build-android.sh --no-engine skip the Go engine (the app then builds without engine.aar)
+# The engine aar is built by scripts/build-android-engine.sh when that script exists.
+# APKs and .sha256 files go to $AW/apk/<version>/. Build output stays out of the repo.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+AW="${INTERMUX_ANDROID_AW:-/run/media/rishi/1452477D5247629A/Users/Open/tests/intermux-android}"
+
+variant=Debug
+engine=yes
+for arg in "$@"; do
+  case "$arg" in
+    --release) variant=Release ;;
+    --no-engine) engine=no ;;
+    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+    *) echo "unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
+
+# shellcheck disable=SC1091
+source "$AW/env.sh"
+
+version="$(sed -n 's/^version *= *"\(.*\)".*/\1/p' "$root/rust/intermux-ui/Cargo.toml" | head -n1)"
+[ -n "$version" ] || { echo "cannot read the version from rust/intermux-ui/Cargo.toml" >&2; exit 1; }
+
+if [ "$engine" = yes ] && [ -x "$root/scripts/build-android-engine.sh" ]; then
+  nice -n 10 "$root/scripts/build-android-engine.sh"
+fi
+
+gradle_args=(--max-workers=4 "assemble$variant")
+if [ "$engine" = no ]; then gradle_args+=(-Pintermux.noEngine=true); fi
+(cd "$root/android" && nice -n 10 ./gradlew "${gradle_args[@]}")
+
+out="$AW/apk/$version"
+mkdir -p "$out"
+lower="$(echo "$variant" | tr '[:upper:]' '[:lower:]')"
+src="$root/android/app/build/outputs/apk/$lower/app-$lower.apk"
+[ -f "$src" ] || { echo "no APK at $src" >&2; exit 1; }
+name="intermux-android-$version-$lower.apk"
+cp "$src" "$out/$name"
+(cd "$out" && sha256sum "$name" > "$name.sha256")
+echo "built $out/$name ($(stat -c %s "$out/$name") bytes)"
+cat "$out/$name.sha256"

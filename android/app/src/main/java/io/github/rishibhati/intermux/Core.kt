@@ -1,5 +1,6 @@
 package io.github.rishibhati.intermux
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.InetAddresses
@@ -70,6 +71,7 @@ class Core private constructor(app: Context) {
     }
 
     companion object {
+        @SuppressLint("StaticFieldLeak") // holds the application context only
         @Volatile private var instance: Core? = null
 
         fun get(context: Context): Core =

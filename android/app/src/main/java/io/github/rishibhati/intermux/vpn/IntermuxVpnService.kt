@@ -39,12 +39,8 @@ class IntermuxVpnService : VpnService() {
     private fun startForegroundCompat(count: Int) {
         val notification = Notifications.routing(this, count)
         if (Build.VERSION.SDK_INT >= 34) {
-            try {
-                startForeground(Notifications.ID_ROUTING, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
-            } catch (e: RuntimeException) {
-                AppLog.w("systemExempted not allowed (${e.message}); using specialUse")
-                startForeground(Notifications.ID_ROUTING, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            }
+            // The manifest declares specialUse; systemExempted would need an exact-alarm permission.
+            startForeground(Notifications.ID_ROUTING, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(Notifications.ID_ROUTING, notification)
         }

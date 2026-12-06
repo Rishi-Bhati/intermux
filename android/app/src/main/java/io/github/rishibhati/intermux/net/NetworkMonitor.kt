@@ -219,8 +219,10 @@ class NetworkMonitor(private val context: Context) {
     private fun carrierOf(caps: NetworkCapabilities): String? {
         return try {
             var tm = context.getSystemService(TelephonyManager::class.java) ?: return null
-            val spec = caps.networkSpecifier
-            if (spec is TelephonyNetworkSpecifier) tm = tm.createForSubscriptionId(spec.subscriptionId)
+            if (Build.VERSION.SDK_INT >= 30) {
+                val spec = caps.networkSpecifier
+                if (spec is TelephonyNetworkSpecifier) tm = tm.createForSubscriptionId(spec.subscriptionId)
+            }
             tm.networkOperatorName?.takeIf { it.isNotBlank() }
         } catch (e: RuntimeException) {
             null
