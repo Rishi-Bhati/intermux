@@ -88,6 +88,9 @@ type Config struct {
 	MaxTCPInFlight int
 	MaxTCPDials    int
 	TCPDialTimeout time.Duration
+	// TrackFlows keeps a list of live flows so ResetFlows can end them (Android moves an app's
+	// flows to a new network that way). Off on Windows.
+	TrackFlows bool
 }
 
 // Stack wraps the gVisor TCP/IP stack, link endpoint, TCP/UDP/ICMP handlers, and NAT table.
@@ -103,6 +106,7 @@ type Stack struct {
 	icmpSem  chan struct{}
 	closeMu  sync.Once
 	reapWg   sync.WaitGroup
+	flows    flowRegistry
 }
 
 // New initializes and starts the gVisor userspace network stack on cfg.Device.
@@ -326,6 +330,7 @@ func (s *Stack) handleTCPRequest(req *tcp.ForwarderRequest) {
 		configureTCPEndpoint(ep)
 		client := gonet.NewTCPConn(&wq, ep)
 		defer client.Close()
+		defer s.trackFlow(dec, func() { ep.Abort(); _ = upConn.Close() })()
 
 		var flow *counters.FlowTracker
 		if s.cfg.Counters != nil {
@@ -371,6 +376,7 @@ func (s *Stack) handleTCPRequest(req *tcp.ForwarderRequest) {
 	configureTCPEndpoint(ep)
 	client := gonet.NewTCPConn(&wq, ep)
 	defer client.Close()
+	defer s.trackFlow(dec, func() { ep.Abort(); _ = remote.Close() })()
 
 	var flow *counters.FlowTracker
 	if s.cfg.Counters != nil {
@@ -583,8 +589,11 @@ func (s *Stack) initUDPSession(key NATKey, entry *NATEntry, invokingV6 []byte) {
 
 	dstAddr := &net.UDPAddr{IP: key.Dst.Addr().AsSlice(), Port: int(key.Dst.Port())}
 
+	untrack := s.trackFlow(dec, func() { s.nat.RemoveIfSame(key, entry) })
+
 	// TX goroutine: drains queued pending packets in order, then reads sendCh.
 	go func() {
+		defer untrack()
 		defer s.nat.RemoveIfSame(key, entry)
 		sendOne := func(pkt []byte) bool {
 			if upLim != nil {

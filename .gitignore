@@ -33,3 +33,7 @@ Thumbs.db
 # Rust build artifacts
 rust/target/
 rust/intermux-ui/target/
+
+# Android engine library (scripts/build-android-engine.sh)
+*.aar
+android/app/libs/engine-sources.jar
