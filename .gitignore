@@ -39,3 +39,4 @@ android/**/build/
 android/.gradle/
 android/local.properties
 *.aar
+android/app/libs/engine-sources.jar
