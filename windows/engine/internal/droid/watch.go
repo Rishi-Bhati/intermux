@@ -135,6 +135,14 @@ func (c *Core) watchLocked(t *txn) {
 			t.reset(moved.UID)
 
 		case routewatch.ActWait, routewatch.ActRemove:
+			// Not here yet is not gone: right after Init Android reports its networks one by
+			// one, so a route's network that has never been seen is given a startup grace.
+			if left := c.startupLeftLocked(now); left > 0 && !r.Waiting && !c.seenUp[r.Iface] {
+				if nextCheck == 0 || left < nextCheck {
+					nextCheck = left
+				}
+				continue
+			}
 			lost[r.App] = true
 			since, ok := c.missingSince[r.App]
 			if r.Waiting {
@@ -289,4 +297,13 @@ func (c *Core) carryLaneOptionsLocked(from, to string) {
 	}
 	c.store.Lanes[to] = lo
 	c.applyLaneOptions(to, lo)
+}
+
+// startupLeftLocked is how much of the startup grace is left (zero once it is over).
+func (c *Core) startupLeftLocked(now time.Time) time.Duration {
+	left := c.firstNetsAt.Add(StartupGraceSec * time.Second).Sub(now)
+	if left < 0 {
+		return 0
+	}
+	return left
 }

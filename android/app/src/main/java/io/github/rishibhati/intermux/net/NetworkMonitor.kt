@@ -44,6 +44,7 @@ class NetworkMonitor(
     private val holds = HashMap<String, ConnectivityManager.NetworkCallback>()
     private val listeners = ArrayList<(String) -> Unit>()
     private var pushPending = false
+    private var pushedOnce = false
     private var subsListener: SubscriptionManager.OnSubscriptionsChangedListener? = null
 
     @Volatile
@@ -51,8 +52,13 @@ class NetworkMonitor(
 
     /** Called (on the main thread) with the networks JSON after every change. */
     fun addListener(listener: (String) -> Unit) {
-        synchronized(lock) { listeners.add(listener) }
-        listener(latestJson)
+        val current = synchronized(lock) {
+            listeners.add(listener)
+            if (pushedOnce) latestJson else null
+        }
+        // Before the first real list there is nothing to say: an empty list would tell the engine
+        // that every network is gone, and it would post "gone" and "back" notices at start.
+        if (current != null) listener(current)
     }
 
     fun latest(): String = latestJson
@@ -63,6 +69,8 @@ class NetworkMonitor(
             started = true
         }
         register()
+        // A phone with no network at all never calls back: say so once the callbacks had time to.
+        main.postDelayed({ push() }, FIRST_LIST_MS)
     }
 
     fun stop() {
@@ -188,6 +196,7 @@ class NetworkMonitor(
         main.postDelayed({
             val (json, copies) = synchronized(lock) {
                 pushPending = false
+                pushedOnce = true
                 latestJson = NetworksJson.build(LaneBuilder.build(snapshot(), sims.read()))
                 lock.notifyAll()
                 latestJson to ArrayList(listeners)
@@ -329,4 +338,9 @@ class NetworkMonitor(
     }
 
     fun isHeld(transport: String): Boolean = synchronized(lock) { holds.containsKey(transport) }
+
+    private companion object {
+        /** How long after start a list is pushed even if no callback came (a phone with no network). */
+        const val FIRST_LIST_MS = 1500L
+    }
 }

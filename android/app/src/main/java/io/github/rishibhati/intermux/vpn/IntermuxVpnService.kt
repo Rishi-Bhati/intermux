@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.SystemClock
 import io.github.rishibhati.intermux.AppLog
 import io.github.rishibhati.intermux.Core
+import io.github.rishibhati.intermux.VpnReason
 import io.github.rishibhati.intermux.VpnState
 import org.json.JSONObject
 
@@ -28,12 +29,23 @@ class IntermuxVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundCompat(lastCount)
+        try {
+            startForegroundCompat(lastCount)
+        } catch (e: RuntimeException) {
+            // Android 12+ refuses a foreground service started from the background. Say so: the
+            // routes must not look active, and the notification offers a Turn on that is allowed.
+            AppLog.e("the VPN service may not run in the foreground now: ${e.message}")
+            VpnState.set(false, emptyList(), reason = VpnReason.START_BLOCKED)
+            Notifications.vpnOffSoon(this, VpnReason.START_BLOCKED)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_STOP -> Core.get(this).vpn.stopFromUser()
-            // The system starts the service itself for Always-on VPN and after a crash (null or the
-            // VpnService action): starting the engine is enough, it brings the saved routes back.
-            null, SERVICE_INTERFACE -> Core.get(this)
+            // The system starts the service itself after the process died (null), for Always-on
+            // VPN (the VpnService action) and when the user taps Turn on. The engine may have asked
+            // for the VPN before this service existed and given up: ask it to send the apps again.
+            null, SERVICE_INTERFACE, ACTION_TURN_ON -> Core.get(this).vpn.retryAsync()
         }
         return START_STICKY
     }
@@ -95,7 +107,7 @@ class IntermuxVpnService : VpnService() {
         val pfd = builder.establish()
         if (pfd == null) {
             AppLog.e("establish() returned null: the VPN permission is missing or revoked")
-            VpnState.set(false, emptyList())
+            VpnController.reportOff(this, if (VpnConsent.missing(this)) VpnReason.NO_CONSENT else VpnReason.FAILED)
             return
         }
         val established = SystemClock.elapsedRealtime()
@@ -105,7 +117,7 @@ class IntermuxVpnService : VpnService() {
         } catch (e: Exception) {
             // The engine closes a descriptor it refuses.
             AppLog.e("engine refused the tun: ${e.message}")
-            VpnState.set(false, emptyList())
+            VpnController.reportOff(this, VpnReason.FAILED)
             return
         }
         AppLog.i(
@@ -156,7 +168,8 @@ class IntermuxVpnService : VpnService() {
 
     /** Takes the VPN down and ends the service. `detach` also tells the engine its tun is gone. */
     fun stopRouting(detach: Boolean) {
-        VpnState.set(false, emptyList())
+        VpnState.set(false, emptyList(), reason = VpnReason.STOPPED)
+        Notifications.cancelVpnOff(this)
         lastCount = 0
         if (detach) {
             // Off the caller's thread: the engine may be inside a call that is waiting for us.
@@ -169,7 +182,9 @@ class IntermuxVpnService : VpnService() {
     override fun onRevoke() {
         // Another VPN took over, or the user switched InterMux off in Settings.
         AppLog.w("VPN revoked")
-        VpnState.set(false, emptyList(), otherVpn = true)
+        val hadRoutes = VpnState.routedApps.isNotEmpty()
+        VpnState.set(false, emptyList(), otherVpn = true, reason = VpnReason.REVOKED)
+        if (hadRoutes) Notifications.vpnOffSoon(this, VpnReason.REVOKED)
         Thread({ runCatching { Core.get(this).engine.detachTun() } }, "intermux-detach").start()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onRevoke()
@@ -183,6 +198,7 @@ class IntermuxVpnService : VpnService() {
 
     companion object {
         const val ACTION_STOP = "io.github.rishibhati.intermux.STOP"
+        const val ACTION_TURN_ON = "io.github.rishibhati.intermux.TURN_ON"
         const val TUN_V4 = "10.111.0.2"
         const val TUN_V6 = "fd00:696d::2"
         const val DNS_V4 = "10.111.0.1"

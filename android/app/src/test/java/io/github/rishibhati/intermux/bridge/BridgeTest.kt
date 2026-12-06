@@ -243,4 +243,61 @@ class BridgeTest {
         host.sim = "ok"
         assertEquals("ok", call("snapshot").getJSONObject("result").getString("sim_details"))
     }
+
+    private fun bindings(vararg status: String): JSONArray = JSONArray().also { rows ->
+        status.forEachIndexed { i, st ->
+            rows.put(
+                JSONObject().put("app", "org.app$i").put("iface", "wlan0").put("status", st)
+                    .put("running", st == "routed").put("error", JSONObject.NULL),
+            )
+        }
+    }
+
+    private fun rows(snapshot: JSONObject): List<JSONObject> {
+        val rows = snapshot.getJSONObject("result").getJSONArray("bindings")
+        return List(rows.length()) { rows.getJSONObject(it) }
+    }
+
+    @Test fun noRouteIsRoutedWhileTheVpnIsDown() {
+        // The engine's picture is a moment behind: it still says routed.
+        engine.reply = { _, _ -> Reply.ok(JSONObject().put("bindings", bindings("routed", "routed", "waiting", "not_running"))) }
+        host.vpnOn = false
+        val out = rows(call("snapshot"))
+        assertEquals(listOf("waiting", "waiting", "waiting", "not_running"), out.map { it.getString("status") })
+        assertFalse(out.any { it.getBoolean("running") })
+        assertEquals(Bridge.VPN_OFF_MESSAGE, out[0].getString("error"))
+        assertEquals("InterMux's VPN is off. Open InterMux to turn it back on.", out[1].getString("error"))
+        // A route that waits for another reason keeps its own state and gets no VPN message.
+        assertTrue(out[2].isNull("error"))
+    }
+
+    @Test fun routesAreRoutedAgainWhenTheVpnComesBack() {
+        engine.reply = { _, _ -> Reply.ok(JSONObject().put("bindings", bindings("routed"))) }
+        host.vpnOn = false
+        assertEquals("waiting", rows(call("snapshot"))[0].getString("status"))
+        host.vpnOn = true
+        val back = rows(call("snapshot"))[0]
+        assertEquals("routed", back.getString("status"))
+        assertTrue(back.getBoolean("running"))
+        assertTrue(back.isNull("error"))
+    }
+
+    @Test fun theEnginesOwnVpnOffMessageIsKept() {
+        engine.reply = { _, _ ->
+            Reply.ok(
+                JSONObject().put("bindings", bindings("routed"))
+                    .put("engine", JSONObject().put("vpn_message", "Another VPN took over.")),
+            )
+        }
+        assertEquals("Another VPN took over.", rows(call("snapshot"))[0].getString("error"))
+    }
+
+    @Test fun aVpnThatIsStartingShowsWaitingWithoutAnError() {
+        engine.reply = { _, _ ->
+            Reply.ok(JSONObject().put("bindings", bindings("routed")).put("engine", JSONObject().put("vpn_starting", true)))
+        }
+        val row = rows(call("snapshot"))[0]
+        assertEquals("waiting", row.getString("status"))
+        assertTrue(row.isNull("error"))
+    }
 }

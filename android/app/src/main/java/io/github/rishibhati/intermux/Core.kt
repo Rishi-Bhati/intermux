@@ -29,6 +29,9 @@ class Core private constructor(app: Context) {
     val vpn: VpnController
     val host: AndroidHost
     val bridge: Bridge
+    private val netWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "intermux-nets").apply { isDaemon = true }
+    }
     private val stateWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "intermux-state").apply { isDaemon = true }
     }
@@ -50,21 +53,49 @@ class Core private constructor(app: Context) {
         } catch (e: Exception) {
             AppLog.e("engine init failed: ${e.message}")
         }
-        VpnState.listen { pushPlatformState() }
+        VpnState.listen {
+            if (VpnState.active) Notifications.cancelVpnOff(context)
+            pushPlatformState()
+        }
         pushPlatformState()
+        watchForeground()
+        // Off the main thread: an engine call can end in a platform callback that waits for the main
+        // thread (the VPN service is created there).
         monitor.addListener { json ->
-            runCatching { engine.updateNetworks(json) }
-            refreshUnderlying()
+            netWorker.execute {
+                runCatching { engine.updateNetworks(json) }
+                refreshUnderlying()
+            }
         }
         monitor.start()
     }
 
-    /** Tells the engine what only Android knows: missing VPN consent and another VPN taking over. */
+    /**
+     * Android lets an app start its foreground service while one of its activities is in front. If
+     * the VPN is down although routes want it (a start from the background was refused), the first
+     * activity that comes to the front asks the engine to send its allowed apps again.
+     */
+    private fun watchForeground() {
+        val app = context as? android.app.Application ?: return
+        app.registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: android.app.Activity) = vpn.retryAsync()
+            override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {}
+            override fun onActivityResumed(activity: android.app.Activity) {}
+            override fun onActivityPaused(activity: android.app.Activity) {}
+            override fun onActivityStopped(activity: android.app.Activity) {}
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) {}
+            override fun onActivityDestroyed(activity: android.app.Activity) {}
+        })
+    }
+
+    /** Tells the engine what only Android knows: missing VPN consent, another VPN, whether the VPN is up. */
     fun pushPlatformState() {
         stateWorker.execute {
             val args = org.json.JSONObject()
                 .put("needs_setup", io.github.rishibhati.intermux.vpn.VpnConsent.missing(context))
                 .put("other_vpn", VpnState.otherVpn)
+                .put("vpn_active", VpnState.active)
+                .put("vpn_reason", VpnState.reason)
                 .put("sim_details", sims.read().details)
             runCatching { engine.call(org.json.JSONObject().put("op", "platform_state").put("args", args).toString()) }
         }

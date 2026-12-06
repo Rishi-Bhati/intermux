@@ -86,7 +86,8 @@ type lane struct {
 
 // Snapshot is the "snapshot" reply: the same shape as the desktop editions plus the Android flags.
 func (c *Core) Snapshot() map[string]any {
-	vpnActive := c.tunAttached()
+	vpnDown, vpnReason, vpnStarting := c.vpnOff()
+	vpnActive := c.tunAttached() && !vpnDown
 	cs := c.counters.Snapshot()
 	now := c.opt.Now()
 
@@ -127,11 +128,28 @@ func (c *Core) Snapshot() map[string]any {
 			"version":        Version,
 			"needs_setup":    c.needsSetup,
 			"vpn_active":     vpnActive,
+			"vpn_reason":     vpnReasonJSON(vpnDown, vpnReason),
+			"vpn_message":    vpnMessageJSON(vpnDown, vpnReason),
+			"vpn_starting":   vpnDown && vpnStarting,
 			"other_vpn":      c.otherVPN,
 			"networks_known": c.netsKnown,
 			"stats":          c.statsJSON(),
 		},
 	}
+}
+
+func vpnReasonJSON(down bool, reason string) any {
+	if !down {
+		return nil
+	}
+	return reason
+}
+
+func vpnMessageJSON(down bool, reason string) any {
+	if !down {
+		return nil
+	}
+	return vpnOffMessage(reason)
 }
 
 // simDetailsJSON: whether Android lets the app read the SIM list ("ok", "needs_permission",
@@ -223,12 +241,13 @@ func (c *Core) laneRowLocked(l lane) map[string]any {
 	usable := l.net != nil && l.net.Usable()
 	unavailable := l.net != nil && l.net.Unavailable()
 	waiting, savedWaiting := false, false
+	vpnDown, _, _ := c.vpnOff()
 	for _, r := range c.store.Routes {
 		if r.Iface != l.name {
 			continue
 		}
-		if r.Active && r.Waiting {
-			waiting = true
+		if r.Active && (r.Waiting || vpnDown) {
+			waiting = true // with the VPN down the route waits for it
 		}
 		if !usable && c.store.effectiveRestore(r) {
 			savedWaiting = true
@@ -315,13 +334,23 @@ func (c *Core) laneRowLocked(l lane) map[string]any {
 }
 
 func (c *Core) bindingRowsLocked(now time.Time) []any {
+	vpnDown, vpnReason, starting := c.vpnOff()
 	rows := make([]any, 0, len(c.store.Routes))
 	for _, r := range c.store.Routes {
 		_, usable := c.laneUsableLocked(r)
 		status := "not_running"
+		routeErr := r.Error
 		switch {
 		case r.Active && (r.Waiting || !usable):
 			status = "waiting"
+		case r.Active && vpnDown:
+			// The route is registered but Android's VPN is not up: the app's traffic is not
+			// going through InterMux, so it is never "routed".
+			status = "waiting"
+			if !starting {
+				msg := vpnOffMessage(vpnReason)
+				routeErr = &msg
+			}
 		case r.Active:
 			status = "routed"
 		case r.Error != nil:
@@ -332,7 +361,7 @@ func (c *Core) bindingRowsLocked(now time.Time) []any {
 			"iface": r.Iface, "app": r.App, "name": r.DisplayName(),
 			"kind": "bound", "id": nil, "running": running, "pids": []int{}, "log_path": nil,
 			"status": status, "restore": r.Restore, "network": r.Network,
-			"running_choice": r.RunningChoice, "error": r.Error, "saved": true,
+			"running_choice": r.RunningChoice, "error": routeErr, "saved": true,
 			"uid": r.UID, "active": r.Active, "live_move": true,
 			"rates": c.rates.rate("route/" + r.App),
 		})
