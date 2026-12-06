@@ -29,6 +29,9 @@ class Core private constructor(app: Context) {
     val vpn: VpnController
     val host: AndroidHost
     val bridge: Bridge
+    private val netWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "intermux-nets").apply { isDaemon = true }
+    }
     private val stateWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "intermux-state").apply { isDaemon = true }
     }
@@ -56,9 +59,13 @@ class Core private constructor(app: Context) {
         }
         pushPlatformState()
         watchForeground()
+        // Off the main thread: an engine call can end in a platform callback that waits for the main
+        // thread (the VPN service is created there).
         monitor.addListener { json ->
-            runCatching { engine.updateNetworks(json) }
-            refreshUnderlying()
+            netWorker.execute {
+                runCatching { engine.updateNetworks(json) }
+                refreshUnderlying()
+            }
         }
         monitor.start()
     }

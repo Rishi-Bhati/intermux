@@ -2,6 +2,7 @@ package io.github.rishibhati.intermux.vpn
 
 import android.content.Context
 import android.content.Intent
+import android.os.Looper
 import io.github.rishibhati.intermux.AppLog
 import io.github.rishibhati.intermux.Core
 import io.github.rishibhati.intermux.VpnReason
@@ -12,9 +13,18 @@ import org.json.JSONObject
 /** Starts and stops the VPN service for the engine, the tile, the boot receiver and the notification. */
 class VpnController(private val context: Context, private val core: Core) {
     private val applyLock = Any()
+    private val mainHandoff = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "intermux-apply").apply { isDaemon = true }
+    }
 
     /** Engine callback `ApplyRoutedApps`: runs on the engine's thread and returns when the tun is attached. */
     fun apply(packagesJson: String) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            // The service is created on the main thread: waiting for it here would block it for
+            // the whole wait and the service would "not start". Hand the work to another thread.
+            mainHandoff.execute { apply(packagesJson) }
+            return
+        }
         val packages = try {
             val array = JSONArray(packagesJson)
             List(array.length()) { array.getString(it) }.distinct()
