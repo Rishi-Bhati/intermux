@@ -17,6 +17,7 @@ import android.os.Looper
 import android.annotation.TargetApi
 import android.telephony.TelephonyManager
 import android.net.TelephonyNetworkSpecifier
+import android.telephony.SubscriptionManager
 import io.github.rishibhati.intermux.AppLog
 
 /**
@@ -24,7 +25,10 @@ import io.github.rishibhati.intermux.AppLog
  * [NetworksJson]) to a listener on every change. `hold` keeps one network of a kind up while a route
  * uses it.
  */
-class NetworkMonitor(private val context: Context) {
+class NetworkMonitor(
+    private val context: Context,
+    private val sims: SimSource = AndroidSimSource(context),
+) {
     private val cm = context.getSystemService(ConnectivityManager::class.java)
     private val main = Handler(Looper.getMainLooper())
     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
@@ -40,6 +44,7 @@ class NetworkMonitor(private val context: Context) {
     private val holds = HashMap<String, ConnectivityManager.NetworkCallback>()
     private val listeners = ArrayList<(String) -> Unit>()
     private var pushPending = false
+    private var subsListener: SubscriptionManager.OnSubscriptionsChangedListener? = null
 
     @Volatile
     private var latestJson = "[]"
@@ -81,6 +86,13 @@ class NetworkMonitor(private val context: Context) {
         register()
     }
 
+    /** Builds and pushes the list again without touching the callbacks (the SIM permission changed). */
+    fun repush() {
+        if (!started) return
+        registerSubscriptions()
+        push()
+    }
+
     private fun register() {
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -98,6 +110,7 @@ class NetworkMonitor(private val context: Context) {
         })
         listCallback = list
         defaultCallback = def
+        registerSubscriptions()
         try {
             cm.registerNetworkCallback(request, list, main)
             cm.registerDefaultNetworkCallback(def, main)
@@ -106,7 +119,30 @@ class NetworkMonitor(private val context: Context) {
         }
     }
 
+    /** A SIM added, removed or switched changes the lanes; needs the phone permission, so only then. */
+    private fun registerSubscriptions() {
+        unregisterSubscriptions()
+        if (Build.VERSION.SDK_INT < 30 || context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return
+        try {
+            val sm = context.getSystemService(SubscriptionManager::class.java) ?: return
+            val listener = object : SubscriptionManager.OnSubscriptionsChangedListener() {
+                override fun onSubscriptionsChanged() = push()
+            }
+            sm.addOnSubscriptionsChangedListener(context.mainExecutor, listener)
+            subsListener = listener
+        } catch (e: RuntimeException) {
+            AppLog.w("subscription listener refused: ${e.message}")
+        }
+    }
+
+    private fun unregisterSubscriptions() {
+        val l = subsListener ?: return
+        subsListener = null
+        runCatching { context.getSystemService(SubscriptionManager::class.java)?.removeOnSubscriptionsChangedListener(l) }
+    }
+
     private fun unregister() {
+        unregisterSubscriptions()
         listCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
         defaultCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
         listCallback = null
@@ -152,7 +188,7 @@ class NetworkMonitor(private val context: Context) {
         main.postDelayed({
             val (json, copies) = synchronized(lock) {
                 pushPending = false
-                latestJson = NetworksJson.build(snapshot())
+                latestJson = NetworksJson.build(LaneBuilder.build(snapshot(), sims.read()))
                 lock.notifyAll()
                 latestJson to ArrayList(listeners)
             }
@@ -175,6 +211,7 @@ class NetworkMonitor(private val context: Context) {
                     iface = iface,
                     ssid = if (transport == "wifi") ssidOf(caps) else null,
                     carrier = if (transport == "cellular") carrierOf(caps) else null,
+                    subId = if (transport == "cellular") subIdOf(caps) else null,
                     addrs = lp.linkAddresses.filter { !it.address.isLinkLocalAddress }
                         .map { NetworksJson.cidr(it.address.hostAddress ?: "", it.prefixLength) },
                     dns = lp.dnsServers.mapNotNull { it.hostAddress?.substringBefore('%') },
@@ -192,6 +229,7 @@ class NetworkMonitor(private val context: Context) {
         caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
         caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
         caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+        Build.VERSION.SDK_INT >= 31 && caps.hasTransport(NetworkCapabilities.TRANSPORT_USB) -> "usb"
         else -> "other"
     }
 
@@ -216,13 +254,17 @@ class NetworkMonitor(private val context: Context) {
         return null
     }
 
+    /** The SIM this mobile data network belongs to, when Android says (no permission needed). */
+    private fun subIdOf(caps: NetworkCapabilities): Int? {
+        if (Build.VERSION.SDK_INT < 30) return null // the default data SIM stands in (see LaneBuilder)
+        val spec = caps.networkSpecifier
+        return if (spec is TelephonyNetworkSpecifier) spec.subscriptionId.takeIf { it >= 0 } else null
+    }
+
     private fun carrierOf(caps: NetworkCapabilities): String? {
         return try {
             var tm = context.getSystemService(TelephonyManager::class.java) ?: return null
-            if (Build.VERSION.SDK_INT >= 30) {
-                val spec = caps.networkSpecifier
-                if (spec is TelephonyNetworkSpecifier) tm = tm.createForSubscriptionId(spec.subscriptionId)
-            }
+            subIdOf(caps)?.let { tm = tm.createForSubscriptionId(it) }
             tm.networkOperatorName?.takeIf { it.isNotBlank() }
         } catch (e: RuntimeException) {
             null

@@ -43,6 +43,15 @@ class BridgeTest {
         override fun saveReport(snapshotJson: String): String = "/tmp/intermux-report-1.zip".also { reportPath = it }
         override fun shareReport(path: String?) = shareOk
         override fun shareLog() = logOk
+        var sim = "needs_permission"
+        var simAnswer: Boolean? = true
+        override fun simDetails() = sim
+        override fun requestSimDetails(done: (Boolean) -> Unit): Boolean {
+            val a = simAnswer ?: return false
+            if (a) sim = "ok"
+            done(a)
+            return true
+        }
         override fun vpnActive() = vpnOn
         override fun otherVpn() = other
     }
@@ -59,7 +68,7 @@ class BridgeTest {
     }
 
     @Test fun kotlinOpsNeverReachTheEngine() {
-        for (op in listOf("apps", "resolve_app", "running_apps", "passwordless", "vpn_list", "vpn_connect", "vpn_disconnect", "vpn_import", "open_report", "open_report_folder", "open_log", "setup_engine")) {
+        for (op in listOf("apps", "resolve_app", "running_apps", "passwordless", "vpn_list", "vpn_connect", "vpn_disconnect", "vpn_import", "open_report", "open_report_folder", "open_log", "setup_engine", "request_sim_details")) {
             call(op, JSONObject().put("path", "org.mozilla.firefox"))
         }
         assertTrue("engine got ${engine.calls}", engine.calls.isEmpty())
@@ -204,5 +213,34 @@ class BridgeTest {
         assertEquals("not_found", call("open_report").getString("code"))
         host.logOk = false
         assertEquals("not_found", call("open_log").getString("code"))
+    }
+
+    @Test fun requestSimDetailsAsksOnlyWhenCalledAndNeverReachesTheEngine() {
+        val ok = call("request_sim_details")
+        assertTrue(ok.getBoolean("ok"))
+        assertEquals("ok", ok.getJSONObject("result").getString("sim_details"))
+        // Already allowed: answers at once.
+        assertTrue(call("request_sim_details").getBoolean("ok"))
+        assertTrue(engine.calls.isEmpty())
+
+        host.sim = "needs_permission"
+        host.simAnswer = false
+        val denied = call("request_sim_details")
+        assertFalse(denied.getBoolean("ok"))
+        assertEquals("denied", denied.getString("code"))
+
+        host.simAnswer = null
+        assertEquals("setup_failed", call("request_sim_details").getString("code"))
+
+        host.sim = "unsupported"
+        assertEquals("unsupported", call("request_sim_details").getString("code"))
+    }
+
+    @Test fun snapshotCarriesSimDetailsFromKotlin() {
+        engine.reply = { _, _ -> Reply.ok(JSONObject().put("interfaces", JSONArray())) }
+        host.sim = "needs_permission"
+        assertEquals("needs_permission", call("snapshot").getJSONObject("result").getString("sim_details"))
+        host.sim = "ok"
+        assertEquals("ok", call("snapshot").getJSONObject("result").getString("sim_details"))
     }
 }

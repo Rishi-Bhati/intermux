@@ -39,6 +39,10 @@ class Bridge(
             deliver(Runnable { setup(done) })
             return
         }
+        if (op == "request_sim_details") {
+            deliver(Runnable { requestSimDetails(done) })
+            return
+        }
         worker.execute {
             val reply = try {
                 handle(op, args)
@@ -101,6 +105,25 @@ class Bridge(
         if (!shown) done(Reply.error("setup_failed", "Open InterMux to allow the VPN permission."))
     }
 
+    /** Asks for the phone permission once the UI wants the SIM lanes; never at start. */
+    private fun requestSimDetails(done: (String) -> Unit) {
+        if (host.simDetails() == "ok") {
+            done(Reply.ok(JSONObject().put("sim_details", "ok")))
+            return
+        }
+        if (host.simDetails() == "unsupported") {
+            done(Reply.error("unsupported", "This device has no SIM support."))
+            return
+        }
+        val shown = host.requestSimDetails { granted ->
+            done(
+                if (granted) Reply.ok(JSONObject().put("sim_details", host.simDetails()))
+                else Reply.error("denied", "Without the phone permission InterMux shows one Mobile data lane."),
+            )
+        }
+        if (!shown) done(Reply.error("setup_failed", "Open InterMux to allow the phone permission."))
+    }
+
     private fun saveReport(): String {
         val snapshot = engine.call(request("snapshot", JSONObject()))
         return try {
@@ -129,6 +152,7 @@ class Bridge(
         state.put("needs_setup", host.needsSetup())
         state.put("vpn_active", host.vpnActive())
         state.put("other_vpn", host.otherVpn())
+        snap.put("sim_details", host.simDetails())
         defaults(snap)
         return parsed.toString()
     }
@@ -201,7 +225,7 @@ class Bridge(
             "apps", "resolve_app", "running_apps", "passwordless",
             "vpn_list", "vpn_connect", "vpn_disconnect", "vpn_import",
             "save_report", "open_report", "open_report_folder", "open_log",
-            "setup_engine",
+            "setup_engine", "request_sim_details",
         )
 
         /** Ops the contract names as forwarded (the engine may add more; unknown ops forward too). */

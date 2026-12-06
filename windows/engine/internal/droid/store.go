@@ -129,6 +129,8 @@ type Store struct {
 	NextNoticeID    uint64                 `json:"next_notice_id"`
 	Adapters        map[string]AdapterMemo `json:"adapters"`
 	Lanes           map[string]LaneOptions `json:"lanes"`
+	// Sims is what each SIM identity ("sim:<subId>") was last called, for notices.
+	Sims map[string]string `json:"sims"`
 	// BootEpoch is when the phone last booted (Unix seconds), to tell a reboot from an engine restart.
 	BootEpoch int64 `json:"boot_epoch"`
 }
@@ -140,6 +142,7 @@ func NewStore() *Store {
 		NextNoticeID: 1,
 		Adapters:     map[string]AdapterMemo{},
 		Lanes:        map[string]LaneOptions{},
+		Sims:         map[string]string{},
 	}
 }
 
@@ -220,6 +223,9 @@ func (s *Store) clean() {
 	}
 	if s.Lanes == nil {
 		s.Lanes = map[string]LaneOptions{}
+	}
+	if s.Sims == nil {
+		s.Sims = map[string]string{}
 	}
 }
 
@@ -327,9 +333,11 @@ func (s *Store) pushNotice(text string, undo any) uint64 {
 	return id
 }
 
-// effectiveRestore is the route's own restore flag and the global setting.
+// effectiveRestore is the route's own restore flag and the global setting. A route tied to a
+// SIM always waits for it: which SIM carries mobile data is the user's choice in Android settings
+// and not a network that went away, so such a route is never dropped for that.
 func (s *Store) effectiveRestore(r SavedRoute) bool {
-	return r.Restore && s.Settings.AutoRestore
+	return (r.Restore && s.Settings.AutoRestore) || (r.Network != nil && isSimIdentity(*r.Network))
 }
 
 // rememberAdapter records what a network looks like now; true when the memo changed.

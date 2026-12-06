@@ -17,8 +17,22 @@ const (
 	TransportWiFi     = "wifi"
 	TransportCellular = "cellular"
 	TransportEthernet = "ethernet"
+	TransportUSB      = "usb"
 	TransportOther    = "other"
 )
+
+// StateUnavailable marks a lane Kotlin lists without a network behind it (a SIM that is not
+// the default data SIM). It has no handle, so nothing can be pinned to it.
+const StateUnavailable = "unavailable"
+
+// SimPrefix starts the identity of a SIM ("sim:<subId>"); SimLanePrefix starts the interface
+// name Kotlin gives a SIM lane that has no network ("sim<subId>").
+const (
+	SimPrefix     = "sim:"
+	SimLanePrefix = "sim"
+)
+
+func isSimIdentity(s string) bool { return strings.HasPrefix(s, SimPrefix) }
 
 // handleValue is Network.getNetworkHandle(): a 64-bit number, sent as a JSON number or a
 // decimal string.
@@ -53,6 +67,12 @@ type Network struct {
 	Metered   bool        `json:"metered"`
 	Validated bool        `json:"validated"`
 	Default   bool        `json:"default"`
+	// Mobile data per SIM (all optional). SubID is the Android subscription id, SimSlot is
+	// 1-based. State is "unavailable" for a SIM lane without a network, with Reason saying why.
+	SubID   *int   `json:"sub_id"`
+	SimSlot *int   `json:"sim_slot"`
+	State   string `json:"state"`
+	Reason  string `json:"reason"`
 
 	index    uint32         // dialer index, stable per handle
 	prefixes []netip.Prefix // parsed Addrs
@@ -74,9 +94,23 @@ func ParseNetworks(text string) ([]Network, error) {
 		}
 		seen[n.Iface] = true
 		switch n.Transport {
-		case TransportWiFi, TransportCellular, TransportEthernet:
+		case TransportWiFi, TransportCellular, TransportEthernet, TransportUSB:
 		default:
 			n.Transport = TransportOther
+		}
+		if n.State != StateUnavailable {
+			n.State, n.Reason = "", ""
+		} else {
+			n.Handle = 0 // nothing to pin to
+		}
+		if n.SubID != nil && *n.SubID < 0 {
+			n.SubID = nil
+		}
+		if n.SimSlot != nil && *n.SimSlot < 1 {
+			n.SimSlot = nil
+		}
+		if n.Transport != TransportCellular {
+			n.SubID, n.SimSlot = nil, nil
 		}
 		if n.SSID != nil && strings.TrimSpace(*n.SSID) == "" {
 			n.SSID = nil
@@ -97,18 +131,27 @@ func ParseNetworks(text string) ([]Network, error) {
 	return out, nil
 }
 
-// Identity is what makes a network "the same one" when it comes back: the SSID for Wi-Fi and
-// the carrier for mobile data. Ethernet and other networks, and a Wi-Fi whose name Android
-// does not give (no location permission), have none: their routes are tied to the interface.
+// Identity is what makes a network "the same one" when it comes back: the SSID for Wi-Fi, the
+// SIM ("sim:<subId>", stable even when both SIMs have one carrier) for mobile data, or the
+// carrier when Android did not give the SIM. Ethernet and other networks, and a Wi-Fi whose name
+// Android does not give (no location permission), have none: their routes are tied to the
+// interface.
 func (n Network) Identity() *string {
 	switch n.Transport {
 	case TransportWiFi:
 		return n.SSID
 	case TransportCellular:
+		if n.SubID != nil {
+			id := SimPrefix + strconv.Itoa(*n.SubID)
+			return &id
+		}
 		return n.Carrier
 	}
 	return nil
 }
+
+// Unavailable reports a lane without a network behind it (a SIM that is not the default data SIM).
+func (n Network) Unavailable() bool { return n.State == StateUnavailable }
 
 // Kind is the lane kind the UI knows (same words as the desktop editions).
 func (n Network) Kind() string { return kindOf(n.Transport) }
@@ -121,6 +164,8 @@ func kindOf(transport string) string {
 		return "mobile"
 	case TransportEthernet:
 		return "ethernet"
+	case TransportUSB:
+		return "usb"
 	}
 	return "other"
 }
@@ -134,6 +179,8 @@ func transportOfKind(kind string) string {
 		return TransportCellular
 	case "ethernet":
 		return TransportEthernet
+	case "usb":
+		return TransportUSB
 	}
 	return TransportOther
 }

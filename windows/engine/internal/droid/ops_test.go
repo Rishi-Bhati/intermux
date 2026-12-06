@@ -88,18 +88,19 @@ func TestPlatformCallbacksMayCallBackIn(t *testing.T) {
 
 func TestSnapshotGolden(t *testing.T) {
 	e := newEnv(t)
-	e.nets(wifi("wlan0", "mist", 100), cell("rmnet0", "Jio", 200),
+	e.nets(wifi("wlan0", "mist", 100), simCell("rmnet0", "Jio", 200, 3, 1, "SIM 1 · Jio"), simLane(4, 2, "Airtel"),
 		map[string]any{"iface": "eth0", "handle": 300, "transport": "ethernet", "addrs": []string{"10.0.0.9/24"}, "dns": []string{"10.0.0.1"}})
 	e.route("rmnet0", "maps", 10300)
+	e.route("sim4", "video", 10600)
 	e.route("wlan0", "browser", 10400)
 	e.route("eth0", "chat", 10500)
 	e.call("set_route_options", map[string]any{"iface": "wlan0", "app": "browser", "running_choice": "adopt"})
 	e.call("set_dns", map[string]any{"iface": "wlan0", "dns": []string{"1.1.1.1", "1.0.0.1"}})
 	e.call("set_limit", map[string]any{"iface": "rmnet0", "down": 10, "up": 2})
 	e.call("remove_route", map[string]any{"iface": "eth0", "app": "chat"})
-	e.call("platform_state", map[string]any{"needs_setup": false, "other_vpn": false})
+	e.call("platform_state", map[string]any{"needs_setup": false, "other_vpn": false, "sim_details": "ok"})
 	// Mobile data goes away for good: maps waits and a notice is posted.
-	e.nets(wifi("wlan0", "mist", 100), map[string]any{"iface": "eth0", "handle": 300, "transport": "ethernet", "addrs": []string{"10.0.0.9/24"}})
+	e.nets(wifi("wlan0", "mist", 100), simLane(4, 2, "Airtel"), map[string]any{"iface": "eth0", "handle": 300, "transport": "ethernet", "addrs": []string{"10.0.0.9/24"}})
 	e.clk.fire(t)
 	e.core.Snapshot() // the first snapshot only primes the rate tracker
 	e.clk.advance(time.Second)
