@@ -14,7 +14,6 @@ const APPLICATIONS: &str = "applications:";
 
 /// `paths` dropped on the window, mapped for `resolve_app`, in order and without repeats. An
 /// `applications:` link to an app that isn't installed is left out.
-#[allow(dead_code)] // The UI's file drop calls it.
 pub fn app_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
     let var = |name: &str| {
         std::env::var_os(name)

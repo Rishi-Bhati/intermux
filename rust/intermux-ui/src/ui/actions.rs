@@ -560,7 +560,8 @@ pub(super) fn drop_files(state: &mut State, iface: Option<&str>, files: &[std::p
     if state.page != Page::Routes && iface.is_none() && state.page != Page::Compose {
         state.change_page(Page::Routes);
     }
-    for file in files {
+    // KDE's `applications:` links and desktop icons become the installed .desktop file.
+    for file in crate::dropped::app_paths(files) {
         state.route_file(file.to_string_lossy().into_owned(), iface);
     }
 }
