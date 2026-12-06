@@ -83,9 +83,9 @@ Settings → group box **Saved routes**:
 | other files | a lane | rejected, "Not an application" |
 
 Drop feedback: the lane under the pointer gets a 2 px accent border and its header reads "Drop to
-move Firefox here". Esc cancels. File drops use Rune `on_drop_files` (works on Windows and X11; on
-Wayland winit has no file drops, so Add app… stays the way there). In-app drags are built in the app
-from `on_drag` + lane rects from `on_layout_tx`.
+move Firefox here". Esc cancels. File drops use Rune `on_drop_files` (Windows, X11 and Wayland; the
+Wayland drop target is in the vendored winit, see "Decisions by UX-DND"). In-app drags are built in the
+app from `on_drag` + lane rects from `on_layout_tx`.
 
 ### 2.5 Other memory
 - Recent apps (max 5) at the top of the Add app popup; "Add Firefox to mist again" shortcut.
@@ -332,3 +332,25 @@ something simpler, but the visible behaviour should match.
   removes. On Linux without passwordless mode, when the window had focus at the click and lost it while the
   change ran (the authorization prompt), the window asks for focus back when the reply arrives. On Wayland
   the compositor may only mark the window as wanting attention.
+
+## Decisions by UX-DND (dragging apps in from the desktop)
+
+- **Wayland file drops** come from a drop target added to winit, which is now vendored at
+  `rust/vendor/winit-rune` (Rune's copy at rev 21e5342 plus the change described in its
+  `INTERMUX-PATCH.md`). The UI sees the same `on_drop_files`, `on_drop_hover`, `on_drop_move` and
+  `Tx::drop_point` as on X11 and Windows; hovering follows the pointer and the drop lands where it is made.
+- **What a drag carries** (checked on Plasma 6.8 under KWin): the app menu (Kickoff) and Dolphin give
+  `file:///usr/share/applications/<app>.desktop`; a desktop icon is a `.desktop` file in `~/Desktop`; a
+  task manager button gives `file:///…/<app>.desktop` through its own type. A Plasma `applications:<id>`
+  link arrives as a path that reads `applications:<id>.desktop`. Windows gives `.lnk`/`.exe` paths from
+  Explorer, the desktop and the Start menu (Rune's OLE target, `CF_HDROP`); UWP Start tiles carry no file
+  and are not taken.
+- **Map before `resolve_app`.** The UI passes the dropped paths through `dropped::app_paths`
+  (`rust/intermux-ui/src/dropped.rs`): `applications:` links and desktop icons become the installed
+  `.desktop` file that the app list knows (same directories as `desktop_entries.desktop_dirs`), other
+  paths pass through, repeats go. `accepts_files` can stay "extension `.desktop` / `.exe` / `.lnk`, or
+  the execute bit", since an `applications:` path ends in `.desktop`.
+- **Copy only.** The drop target accepts the `Copy` action only, so a source never deletes what it
+  dragged. Non-file links (web pages, network shares) are skipped; a drag with nothing else shows the
+  no-drop pointer.
+
