@@ -296,3 +296,24 @@ something simpler, but the visible behaviour should match.
   waits (`waiting` / `not_running`) and does not raise `network_missing`. `start_app` does raise it.
 - **Names of Wi-Fi networks** come from `iw dev`, then `nmcli`; no name is not an error (the route then matches any
   network on its adapter). Root can read test names from `/run/intermux/ssids.json` (root-only directory).
+
+## Decisions by UX-U2 (UI fixes from the Linux host test)
+
+- **Error codes reach the UI.** A failed reply keeps its `code`, `message` and `data`. Errors the window makes
+  itself (disconnected, request too large) have an empty code. Messages read as before.
+- **`needs_restart` on `move_app`** is a question, not a failure: the row says "<app> must restart to move"
+  (amber, no "Failed:") and its first button is **Close and reopen**, which sends the same move with
+  `running_policy: "close"`. Nothing is remembered: the move's "Remember" choice is only saved after a
+  successful move, and the Close and reopen retry saves none. An add (`bind`/`batch` item) that gets
+  `needs_restart` shows "<app> must restart to be routed" and the same button; its retry uses `close` and
+  drops its "Remember".
+- **`live_move: false`** hides "Move without restarting" in the move chooser (drag and drop, Move ▾, Ctrl+1…9
+  all go through it) and in the "When already running" menu, except when it is the route's remembered choice,
+  so the menu still shows a check on what is set. A remembered `adopt` moves with `close`; an `adopt` that
+  reaches `move_app` anyway is sent as `close`. With no remembered choice the chooser still opens, offering
+  only Close and reopen, because the app will be closed.
+- **Focus after a row button.** The table keeps keyboard focus: the clicked row (or its lane, when the row goes
+  away, as with Remove route or Dismiss) takes focus, instead of the button that its own change disables or
+  removes. On Linux without passwordless mode, when the window had focus at the click and lost it while the
+  change ran (the authorization prompt), the window asks for focus back when the reply arrives. On Wayland
+  the compositor may only mark the window as wanting attention.
