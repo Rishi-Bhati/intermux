@@ -177,7 +177,7 @@ Recipes exist in the repository, but they are starting points that have not been
 | Debian / Ubuntu | `packaging/debian/` | Standard `debian/` directory (control, rules, postinst). |
 | Fedora | `packaging/fedora/intermux.spec` | Needs `python3-pyinstaller` at build time, so it is only buildable from a COPR or private repository that provides it. |
 
-Every recipe builds Rune by default through `packaging/linux/build-ui.sh`, with the same build requirements as above. If Rune can't be built (for example, the distribution's Rust is older than 1.100), the package still builds and uses the Tk interface. Set `INTERMUX_BUILD_RUNE=0` for `makepkg` or `dpkg-buildpackage` (or use `rpmbuild --without rune`) to build without Rune, or `INTERMUX_BUILD_RUNE=1` to make a failed Rune build fatal. The Arch and Fedora recipes still point at the 3.0.0-beta.1 tag, which has no `rust/intermux-ui`, so they produce Tk-only packages until the next tag. For an offline build, prepare a local Cargo cache or vendor the locked dependencies before entering the build environment.
+Every recipe builds Rune by default through `packaging/linux/build-ui.sh`, with the same build requirements as above. If Rune can't be built (for example, the distribution's Rust is older than 1.100), the package still builds and uses the Tk interface. Set `INTERMUX_BUILD_RUNE=0` for `makepkg` or `dpkg-buildpackage` (or use `rpmbuild --without rune`) to build without Rune, or `INTERMUX_BUILD_RUNE=1` to make a failed Rune build fatal. The Arch and Fedora recipes point at the 3.0.0-beta.2 tag, which has `rust/intermux-ui`, so they build Rune from source. For an offline build, prepare a local Cargo cache or vendor the locked dependencies before entering the build environment.
 
 ### Uninstall
 

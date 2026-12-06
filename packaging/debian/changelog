@@ -1,3 +1,13 @@
+intermux (3.0.0~beta2) unstable; urgency=medium
+
+  * 3.0.0 beta 2 (pre-release): saved routes with auto-restore when a
+    network comes back, Remove route with Undo, drag and drop, and moving
+    running apps without a restart.
+  * A single routes table with row actions.
+  * The Rune interface is built from source.
+
+ -- Rishi-Bhati <bhatirishi5@gmail.com>  Sun, 06 Dec 2026 12:00:00 +0530
+
 intermux (3.0.0~beta1) unstable; urgency=medium
 
   * 3.0.0 beta 1 (pre-release): background daemon intermuxd, started
