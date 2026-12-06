@@ -7,6 +7,30 @@ Earlier releases are described in [release_notes.md](release_notes.md).
 
 ## [Unreleased]
 
+## [3.0.0-beta.2.1] — 2026-12-06
+
+This is a small follow-up to 3.0.0-beta.2, for testing. 2.2.1 remains the stable release. Linux and Windows have the same features. Everything in 3.0.0-beta.2 still applies.
+
+### Changed
+
+- **The window is back to its original design.** Network cards hold their apps, with a Details panel and "+ Route an app". The Launch queue and VPN pages are back too. The features of beta.2 now sit inside this design:
+  - Each app shows its status on its card: Routed, Not running, "Waiting for <network>" with Restore now, or Failed with Retry.
+  - Details has Remove route, Start/Restart, Stop, Move…, Open log and Force quit, and the "Restore automatically" and "When already running" choices.
+  - Undo is in the status line at the bottom of the window.
+  - Drag an app from one network card to another, or onto the "Default network" zone that appears while you drag.
+- **File drops work on Wayland.** This was tested on KDE Plasma. The beta.2 limitation no longer applies.
+
+### Added
+
+- **Settings page.** It has these sections:
+  - **Saved routes**, with two switches: restore routes automatically, and route saved apps even when they are started outside InterMux.
+  - **Recently removed**, with Restore and Forget.
+  - **Passwordless** (Linux).
+  - **Recovery**, with Re-apply saved routes and Reset everything.
+  - **Diagnostics**, with the last report.
+  - **About**, with the version and platform. On Windows it also shows whether the engine runs.
+- **Drag an app icon onto InterMux to route it.** On Linux, drag from the application menu, the task manager, the desktop or the file manager. On Windows, drag from Explorer, the desktop or the Start menu. Drop it on a network card to route the app through that network, or anywhere else in the window to choose the network.
+
 ## [3.0.0-beta.2] — 2026-12-06
 
 This is a pre-release for testing. 2.2.1 remains the stable release. It is also the first Windows test build of InterMux 3 (`InterMux.exe`). Linux and Windows have the same features.
