@@ -78,6 +78,17 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // A preview or headless run starts from defaults and never writes ui.json.
+    let remembered = !headless && !preview;
+    let size = if remembered {
+        ui::memory::default_path()
+            .map(|path| ui::memory::load(&path))
+            .and_then(|memory| memory.window)
+            .map_or(DEFAULT_SIZE, |[w, h]| (w.max(MIN_SIZE.0), h.max(MIN_SIZE.1)))
+    } else {
+        DEFAULT_SIZE
+    };
+    let init: fn() -> State = if remembered { State::restored } else { State::default };
     let spec = AppSpec {
         min_size: Some(MIN_SIZE),
         scenes: ui::SCENES,
@@ -88,7 +99,8 @@ fn main() -> ExitCode {
         families: ("Schibsted Grotesk", "JetBrains Mono"),
         setup: Some(State::set_up_images),
         on_key: Some(ui::on_key),
-        ..AppSpec::new("InterMux", DEFAULT_SIZE, State::default, ui::view)
+        poll: Some(ui::poll),
+        ..AppSpec::new("InterMux", size, init, ui::view)
     };
     let app = App::new(spec);
     if headless || preview {
