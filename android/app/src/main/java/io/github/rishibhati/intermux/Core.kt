@@ -11,6 +11,7 @@ import io.github.rishibhati.intermux.bridge.Engine
 import io.github.rishibhati.intermux.bridge.EngineFactory
 import io.github.rishibhati.intermux.bridge.Platform
 import io.github.rishibhati.intermux.bridge.Reports
+import io.github.rishibhati.intermux.net.AndroidSimSource
 import io.github.rishibhati.intermux.net.NetworkMonitor
 import io.github.rishibhati.intermux.vpn.Notifications
 import io.github.rishibhati.intermux.vpn.VpnController
@@ -22,6 +23,7 @@ class Core private constructor(app: Context) {
     val context: Context = app.applicationContext
     val engine: Engine
     val monitor: NetworkMonitor
+    val sims: AndroidSimSource
     val catalog: AppCatalog
     val reports: Reports
     val vpn: VpnController
@@ -35,7 +37,8 @@ class Core private constructor(app: Context) {
         AppLog.init(File(context.filesDir, "logs"))
         AppLog.i("start ${BuildInfo.describe(context)}")
         engine = EngineFactory.create(context)
-        monitor = NetworkMonitor(context)
+        sims = AndroidSimSource(context)
+        monitor = NetworkMonitor(context, sims)
         catalog = AppCatalog(context)
         reports = Reports(context)
         vpn = VpnController(context, this)
@@ -62,8 +65,15 @@ class Core private constructor(app: Context) {
             val args = org.json.JSONObject()
                 .put("needs_setup", io.github.rishibhati.intermux.vpn.VpnConsent.missing(context))
                 .put("other_vpn", VpnState.otherVpn)
+                .put("sim_details", sims.read().details)
             runCatching { engine.call(org.json.JSONObject().put("op", "platform_state").put("args", args).toString()) }
         }
+    }
+
+    /** The phone permission was granted or refused: rebuild the lanes and tell the engine. */
+    fun onSimPermissionChanged() {
+        monitor.repush()
+        pushPlatformState()
     }
 
     /**

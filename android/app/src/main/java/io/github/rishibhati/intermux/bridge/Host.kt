@@ -33,6 +33,15 @@ interface Host {
     /** Opens the share sheet for the app log. False when there is no log yet. */
     fun shareLog(): Boolean
 
+    /** `ok`, `needs_permission` or `unsupported`: can the app read the SIM list. */
+    fun simDetails(): String
+
+    /**
+     * Asks for the phone permission (SIM list and names). `done(true)` when granted. Returns false
+     * when there is no visible activity to show the system dialog (then `done` is not called).
+     */
+    fun requestSimDetails(done: (granted: Boolean) -> Unit): Boolean
+
     fun vpnActive(): Boolean
 
     fun otherVpn(): Boolean
