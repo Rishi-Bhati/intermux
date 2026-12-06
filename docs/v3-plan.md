@@ -38,7 +38,8 @@ Rules:
   A CI lane on the oldest supported Python (3.9, the minimum in `pyproject.toml`).
 - **3.1**. Flatpak apps and IPv6.
 - **Not planned**: porting the helper, the watcher or the window to Rust; moving a live app into another
-  namespace; a Windows edition (the Windows edition stays in the 2.x line).
+  namespace. (A Windows edition ships with 3.0 as a single `InterMux.exe`: the same Rune UI plus a Go
+  Wintun/gVisor engine; see `docs/windows-v3-plan.md`.)
 
 ## Decisions
 

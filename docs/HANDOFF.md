@@ -53,7 +53,9 @@ Other directories:
 - `get/`: the one-line installers (`install.sh` for Linux, `install.ps1` for Windows).
 - `.github/workflows/`: `ci.yml` (unit tests on Python 3.9 and 3.12, the netns integration test, a Rust job with
   `cargo test` and clippy, packaging lint), `build_linux.yml` (builds the bundle and attaches it to a published release), `build_windows.yml`.
-- `windows/`: the Windows edition, a separate code base. It stays in the 2.x line.
+- `windows/`: the Windows edition's Go engine (Wintun + gVisor) and its service. From 3.0 it ships inside the same
+  `InterMux.exe` as the Rune UI, so it is no longer a separate Python edition and is no longer in the 2.x line.
+  `windows/README.md` covers the Windows build.
 - `docs/`: `daemon-protocol.md`, `state-format.md`, `v3-plan.md`, `HANDOFF.md`, `fork-feature-parity.md`, and
   `media/` (the demo video).
 - `website/`: the project website. It is not part of the Linux code.
@@ -222,24 +224,20 @@ rules. Tag the release `linux-v3.0.0-beta.1` in all cases.
 
 ## Current work
 
-- The plan, decisions and the 3.0.0-beta.1 checklist: `docs/v3-plan.md` (Status section).
+- The plan, decisions and status: `docs/v3-plan.md` and `docs/windows-v3-plan.md` (for Windows).
 - The daemon contract, which all v3 code follows: `docs/daemon-protocol.md`.
 - The state file reference: `docs/state-format.md`.
-- Branches. `feat/v3-beta` is the 3.0.0-beta.1 integration branch. It contains these feature branches, each merged
-  into it: `feat/v3-daemon` (`intermuxd` and `rust/intermux-common`, as specified in `docs/daemon-protocol.md`),
-  `feat/v3-client` (the Python daemon client in `intermux/daemon_client.py`, `intermux events`, and the window as a
-  daemon client), `feat/v3-tray` (`rust/intermux-tray`), `feat/v3-pkg` (user units, packaging and CI), and
-  `feat/v3-docs` (the v3 plan, the state format reference and this handoff guide).
-- `feat/v3-release` is `feat/v3-beta` plus the installer rule that skips pre-releases unless `--version` names one,
-  and the release commit that sets the 3.0.0-beta.1 versions, notes and checklist. It is the branch the release
-  steps above use, as `feat/2.2` was for 2.2.0.
-- 3.0.0-beta.1 is published as a GitHub pre-release: https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0-beta.1
-  The post-release checks passed: the tarball checksum, the install test on Ubuntu 22.04 and Debian 12, the systemd
-  daemon and tray test, the one-line installer (default 2.2.0, `--version` the beta), and the Arch package built from
-  the tag tarball in a clean container.
+- Branches. `feat/windows-v3` is the current integration branch (released as 3.0.0-beta.2.1). It carries the v3
+  daemon, client, tray, packaging and docs branches, plus the Windows work: the Go engine (Wintun + gVisor) and a
+  LocalSystem service, and the Rust side (bridge, setup, uninstall) inside the one `InterMux.exe`.
+- 3.0.0-beta.2.1 is published as a single GitHub pre-release for Linux and Windows:
+  https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0-beta.2.1
+  It carries `intermux-linux-x86_64.tar.gz` and `InterMux.exe` (sha256 `e62c4abf…`, 36,897,280 bytes). The Windows
+  exe is unsigned, so SmartScreen warns. Windows test builds go to testers; the next step is their findings.
 - Next is 3.0.0 (`docs/v3-plan.md`, Releases): saved setups (an app, an interface, DNS and a speed limit, started at
   sign-in), the queue preview (namespace, subnet, new or reused), speed limits kept after "Remove stopped",
-  `intermux status --watch`, and a CI lane on the oldest supported Python (3.9).
+  `intermux status --watch`, and a CI lane on the oldest supported Python (3.9). For Windows: code signing, then the
+  stable release.
 - Before 3.0.0, the state loader range checks in `docs/state-format.md` are open: the loader does not range-check
   `mark`, `table`, `priority` or `uid`, and does not check `app` as an absolute path. Consumers must check again.
 
