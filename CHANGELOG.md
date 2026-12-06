@@ -7,6 +7,44 @@ Earlier releases are described in [release_notes.md](release_notes.md).
 
 ## [Unreleased]
 
+## [3.0.0-beta.2] — 2026-12-06
+
+This is a pre-release for testing. 2.2.1 remains the stable release. It is also the first Windows test build of InterMux 3 (`InterMux.exe`). Linux and Windows have the same features.
+
+### Added
+
+- **Saved routes.** Routes are remembered across closing the window, restarts and reboots. A saved route whose app is not running stays listed as "Not running", with a Start button.
+- **Auto-restore.** Settings → Saved routes → "Restore routes automatically when their network comes back" is on by default. While a route's network is away, the app's traffic is paused. It is never sent through another network, and the network is shown as "Waiting for <network>". When the same network comes back, the route is re-applied within a few seconds and a notice says so. When the same Wi-Fi network appears on a renamed or replaced adapter, the route moves there. With the setting off, routes are removed when their network goes away, and the apps use the default network.
+- **Route saved apps when they start.** Off by default. With "Route saved apps when they start, even if started outside InterMux" on, a saved app is routed when it starts, even if you started it outside InterMux.
+- **Remove route.** One click removes a route. The app keeps running and goes back to the default network. Undo is offered for 8 seconds, or with Ctrl+Z. Settings has a "Recently removed" list of the last 20 routes, with Restore and Forget.
+- **Drag and drop.** Drag an app onto another network to move it, or onto "Default network" to remove its route. Drop an app file from the file manager onto a network to route it: `.exe` or `.lnk` on Windows, `.desktop` or an executable on Linux under X11. File drops do not work on Wayland.
+- **Move without restarting.** A running app can be moved to another network without restarting it. On Linux this works for an app that is alone in its route. Otherwise InterMux offers Close and reopen.
+- **Fewer clicks.**
+  - One routes table, with buttons on every row: Start/Restart, Close, Move and Remove route. Each network has an "Add app" popup.
+  - The Launch queue page is gone.
+  - Confirmations are kept only for Force quit, Reset everything, and removing all routes on a network with running apps.
+  - Each row has a ⋯ menu.
+  - Keyboard shortcuts: Delete removes a route, Ctrl+R restarts, Ctrl+W closes the app, Ctrl+1 to Ctrl+9 moves the app to network N, Ctrl+N opens Add app, F5 refreshes, and Ctrl+Z undoes.
+- **Remembered choice.** The "already running" question can be remembered per app.
+- **Network names.** Networks are titled by their Wi-Fi name (SSID) where there is one.
+- **Window memory.** The window remembers its size, page and layout.
+
+### Fixed
+
+Found in the first Windows test:
+
+- A routed app whose launcher exits at once, such as Firefox, showed "Stopped" and "0 routed".
+- The Windows engine log was always empty.
+- Edit DNS and Speed limit could never be used on Windows.
+- After a System Restore removed InterMux's files, setup was not offered again.
+
+### Known limitations
+
+- File drops do not work on Wayland.
+- On Linux, "Move without restarting" works only when the app is alone in its route. Otherwise use Close and reopen.
+- The Windows exe is not code-signed yet, so SmartScreen warns. Choose More info → Run anyway.
+- On Windows, apps that resolve names through the Windows DNS Client service use the default network's DNS, even when routed. Apps with their own DNS (for example a browser with secure DNS) use the routed network.
+
 ## [3.0.0-beta.1] — 2026-11-18
 
 This is a pre-release for testing. 2.2.1 remains the stable release.
