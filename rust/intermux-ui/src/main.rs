@@ -2,6 +2,7 @@
 
 mod bridge;
 mod cli;
+mod dropped;
 mod model;
 mod ui;
 mod wincore;
