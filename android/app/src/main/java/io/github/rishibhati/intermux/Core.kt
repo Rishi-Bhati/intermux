@@ -49,7 +49,10 @@ class Core private constructor(app: Context) {
         }
         VpnState.listen { pushPlatformState() }
         pushPlatformState()
-        monitor.addListener { json -> runCatching { engine.updateNetworks(json) } }
+        monitor.addListener { json ->
+            runCatching { engine.updateNetworks(json) }
+            refreshUnderlying()
+        }
         monitor.start()
     }
 
@@ -60,6 +63,22 @@ class Core private constructor(app: Context) {
                 .put("needs_setup", io.github.rishibhati.intermux.vpn.VpnConsent.missing(context))
                 .put("other_vpn", VpnState.otherVpn)
             runCatching { engine.call(org.json.JSONObject().put("op", "platform_state").put("args", args).toString()) }
+        }
+    }
+
+    /**
+     * A move between networks changes which networks the VPN rides on, but not the allowed apps, so the
+     * engine does not rebuild the VPN. Keep `setUnderlyingNetworks` in step with `vpn_config`.
+     */
+    fun refreshUnderlying() {
+        stateWorker.execute {
+            val service = io.github.rishibhati.intermux.vpn.IntermuxVpnService.instance ?: return@execute
+            if (!VpnState.active) return@execute
+            runCatching {
+                val reply = org.json.JSONObject(engine.call("""{"op":"vpn_config","args":{}}"""))
+                val handles = reply.optJSONObject("result")?.optJSONArray("underlying") ?: return@runCatching
+                service.updateUnderlying(List(handles.length()) { handles.optLong(it) })
+            }
         }
     }
 
@@ -76,11 +95,31 @@ class Core private constructor(app: Context) {
             -1
         }
 
-        override fun applyRoutedApps(packagesJson: String) = vpn.apply(packagesJson)
+        // An exception thrown into Go aborts the process, so nothing may escape from these callbacks.
+        override fun applyRoutedApps(packagesJson: String) {
+            try {
+                vpn.apply(packagesJson)
+            } catch (e: Exception) {
+                AppLog.e("applyRoutedApps failed: $e")
+            }
+        }
 
-        override fun holdNetwork(transport: String, hold: Boolean) = monitor.hold(transport, hold)
+        override fun holdNetwork(transport: String, hold: Boolean) {
+            try {
+                monitor.hold(transport, hold)
+                refreshUnderlying()
+            } catch (e: Exception) {
+                AppLog.e("holdNetwork failed: $e")
+            }
+        }
 
-        override fun notify(json: String) = Notifications.notice(context, json)
+        override fun notify(json: String) {
+            try {
+                Notifications.notice(context, json)
+            } catch (e: Exception) {
+                AppLog.e("notify failed: $e")
+            }
+        }
 
         override fun log(level: Int, msg: String) = AppLog.write(level, "[engine] $msg")
     }

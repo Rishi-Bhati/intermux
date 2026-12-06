@@ -18,6 +18,7 @@ import org.json.JSONObject
  */
 class IntermuxVpnService : VpnService() {
     @Volatile private var lastCount = 0
+    @Volatile private var lastUnderlying: List<Long> = emptyList()
 
     override fun onCreate() {
         super.onCreate()
@@ -60,8 +61,6 @@ class IntermuxVpnService : VpnService() {
         val config = awaitConfig(core)
         val builder = Builder()
             .setSession("InterMux")
-            .addAddress(config.optString("tun_v4", TUN_V4), 32)
-            .addAddress(config.optString("tun_v6", TUN_V6), 128)
             .addRoute("0.0.0.0", 0)
             .addRoute("::", 0)
             .addDnsServer(config.optString("dns_v4", DNS_V4))
@@ -69,6 +68,8 @@ class IntermuxVpnService : VpnService() {
             .setMtu(config.optInt("mtu", MTU))
             .setMetered(config.optBoolean("metered", false))
             .setBlocking(false)
+        addPrefix(builder, config.optString("tun_v4"), TUN_V4, 32)
+        addPrefix(builder, config.optString("tun_v6"), TUN_V6, 128)
         var allowed = 0
         for (pkg in packages) {
             try {
@@ -87,6 +88,7 @@ class IntermuxVpnService : VpnService() {
         val handles = config.optJSONArray("underlying")
         val networks = core.monitor.byHandles(List(handles?.length() ?: 0) { handles!!.optLong(it) })
         if (networks.isNotEmpty()) builder.setUnderlyingNetworks(networks)
+        lastUnderlying = networks.map { it.networkHandle }.sorted()
         Notifications.openAppIntent(this)?.let { builder.setConfigureIntent(it) }
 
         val start = SystemClock.elapsedRealtime()
@@ -114,6 +116,15 @@ class IntermuxVpnService : VpnService() {
         getSystemService(NotificationManager::class.java).notify(Notifications.ID_ROUTING, Notifications.routing(this, allowed))
     }
 
+    /** The engine sends tun addresses as prefixes ("10.111.0.2/32"); the constants are the fallback. */
+    private fun addPrefix(builder: Builder, value: String, fallback: String, defaultLen: Int) {
+        val text = value.ifEmpty { fallback }
+        val slash = text.indexOf('/')
+        val address = if (slash >= 0) text.substring(0, slash) else text
+        val length = if (slash >= 0) text.substring(slash + 1).toIntOrNull() ?: defaultLen else defaultLen
+        builder.addAddress(address, length)
+    }
+
     /** `vpn_config` from the engine, waiting until it says `ready` (a route network is known). */
     private fun awaitConfig(core: Core): JSONObject {
         val end = SystemClock.elapsedRealtime() + NETWORK_WAIT_MS
@@ -130,6 +141,17 @@ class IntermuxVpnService : VpnService() {
             }
             Thread.sleep(250)
         }
+    }
+
+    /** Points the VPN at the networks the routes use now, without rebuilding the interface. */
+    fun updateUnderlying(handles: List<Long>) {
+        val networks = Core.get(this).monitor.byHandles(handles)
+        if (networks.isEmpty()) return
+        val key = networks.map { it.networkHandle }.sorted()
+        if (key == lastUnderlying) return
+        lastUnderlying = key
+        setUnderlyingNetworks(networks)
+        AppLog.i("underlying networks now $key")
     }
 
     /** Takes the VPN down and ends the service. `detach` also tells the engine its tun is gone. */
