@@ -1,22 +1,30 @@
 use crate::model::{
-    Anchor, App, Binding, JobPhase, DragSource, DragState, DropTarget, Interface, Offer, Page, Popover, Rate,
-    Removed, RouteOptions, Selection, Settings, Snapshot, State, Vpn, route_key,
+    App, Binding, Dialog, DragSource, DragState, DropTarget, Interface, Offer, Page, Rate, Removed,
+    Selection, Settings, Snapshot, State, Vpn, route_key,
 };
 use std::time::{Duration, Instant};
 
 type Scene = (&'static str, fn(&mut State));
 
 pub const SCENES: &[Scene] = &[
+    // The PR #9 scenes, unchanged at rest.
     ("dashboard", dashboard),
-    ("add-app", add_app),
+    ("composer", composer),
+    ("vpn", vpn),
+    ("queue", queue),
+    ("empty", empty),
+    ("running-choice", running_choice),
+    // The saved-route features in the same design.
+    ("app-details", app_details),
+    ("waiting", waiting),
+    ("not-running", not_running),
+    ("failed", failed),
+    ("undo", undo),
     ("drag", drag),
     ("move-choice", move_choice),
-    ("app-menu", app_menu),
-    ("running-choice", running_choice),
+    ("route-through", route_through),
     ("settings", settings),
-    ("old-peer", old_peer),
-    ("vpn", vpn),
-    ("empty", empty),
+    ("windows", windows),
 ];
 
 const DEMO_APPS: &[(&str, &str, &str, &[u8])] = &[
@@ -79,19 +87,10 @@ fn rate(down: f64, up: f64) -> Option<Rate> {
     })
 }
 
-fn unix_now() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64())
-}
-
-/// Routed, not running, a waiting lane, a failed route with Retry, an add in progress and an
-/// Undo notice.
 fn dashboard(s: &mut State) {
     s.demo = true;
     s.apps_loaded = true;
     s.apps_only = true;
-    s.details_open = true;
     s.apps = DEMO_APPS
         .iter()
         .map(|&(name, path, description, _)| App {
@@ -99,12 +98,7 @@ fn dashboard(s: &mut State) {
             path: path.into(),
             description: description.into(),
             bindable: true,
-            recent: matches!(name, "Firefox" | "qBittorrent" | "Spotify"),
-            recent_iface: match name {
-                "Firefox" => Some("wlan0".into()),
-                "Spotify" => Some("enp3s0".into()),
-                _ => None,
-            },
+            recent: matches!(name, "Firefox" | "qBittorrent"),
             ..App::default()
         })
         .collect();
@@ -115,9 +109,8 @@ fn dashboard(s: &mut State) {
         bindable: true,
         ipv4: vec![ipv4.into()],
         rates: rate(down, up),
-        can_set_dns: Some(true),
-        can_set_limit: Some(true),
-        can_check_ip: Some(true),
+        namespace_rates: rate(down * 0.92, up * 0.85),
+        has_namespace: true,
         ..Interface::default()
     };
     let mut ethernet = make_iface(
@@ -128,71 +121,30 @@ fn dashboard(s: &mut State) {
         740_000.0,
     );
     ethernet.dns = vec!["1.1.1.1".into()];
-    ethernet.gateway = Some("192.168.0.1".into());
-    let mut wifi = make_iface("wlan0", "wifi", "192.168.1.42/24", 2_170_000.0, 298_000.0);
-    wifi.ssid = Some("gnx64".into());
-    wifi.title = Some("gnx64".into());
-    let mut away = make_iface("wlan1", "wifi", "", 0.0, 0.0);
-    away.state = "missing".into();
-    away.ipv4.clear();
-    away.rates = None;
-    away.ssid = Some("mist".into());
-    away.title = Some("mist".into());
-    away.waiting = true;
+    let wifi = make_iface("wlan0", "wifi", "192.168.1.42/24", 2_170_000.0, 298_000.0);
     let usb = make_iface("usb0", "usb", "172.20.10.4/28", 682_000.0, 384_000.0);
-    let app = |index: usize| (DEMO_APPS[index].1.to_string(), DEMO_APPS[index].0.to_string());
-    let binding = |iface: &str, index: usize, status: &str, pid: Option<u32>| {
-        let (path, name) = app(index);
-        Binding {
-            iface: iface.into(),
-            app: path,
-            name,
-            kind: "bound".into(),
-            running: pid.is_some(),
-            pids: pid.into_iter().collect(),
-            log_path: Some(format!("/home/demo/.local/state/intermux/logs/{iface}.log")),
-            status: status.into(),
-            saved: true,
-            ..Binding::default()
-        }
+    let binding = |iface: &str, index: usize, pid| Binding {
+        iface: iface.into(),
+        app: s.apps[index].path.clone(),
+        name: s.apps[index].name.clone(),
+        kind: "bound".into(),
+        running: true,
+        pids: vec![pid],
+        log_path: Some(format!("/home/demo/.local/state/intermux/logs/{iface}.log")),
+        ..Binding::default()
     };
-    let mut firefox = binding("wlan0", 0, "routed", Some(48377));
+    let mut firefox = binding("wlan0", 0, 48377);
     firefox.running_choice = "adopt".into();
-    firefox.network = Some("gnx64".into());
-    let mut zoom = binding("wlan1", 2, "waiting", None);
-    zoom.network = Some("mist".into());
-    let mut code = binding("usb0", 3, "failed", None);
-    code.error = Some("usb0 has no default gateway".into());
-    let mut spotify = binding("wlan0", 4, "not_running", None);
-    spotify.restore = false;
     s.snapshot = Some(Snapshot {
-        interfaces: vec![ethernet, wifi, away, usb],
+        interfaces: vec![ethernet, wifi, usb],
         bindings: vec![
-            binding("enp3s0", 1, "routed", Some(48211)),
+            binding("enp3s0", 1, 48211),
             firefox,
-            spotify,
-            zoom,
-            code,
+            binding("usb0", 2, 48502),
         ],
         daemon_connected: true,
         vpn_available: true,
         settings: Some(Settings::default()),
-        recently_removed: vec![
-            Removed {
-                app: DEMO_APPS[6].1.into(),
-                name: "Steam".into(),
-                iface: "enp3s0".into(),
-                network: None,
-                removed_at: unix_now() - 240.0,
-            },
-            Removed {
-                app: DEMO_APPS[5].1.into(),
-                name: "VLC".into(),
-                iface: "wlan0".into(),
-                network: Some("gnx64".into()),
-                removed_at: unix_now() - 7300.0,
-            },
-        ],
         ..Snapshot::default()
     });
     s.selection = Some(Selection::Interface("enp3s0".into()));
@@ -207,143 +159,17 @@ fn dashboard(s: &mut State) {
         .map(|value| value * 1_000_000.0)
         .collect(),
     );
-    s.histories.insert(
-        "wlan0".into(),
-        (0..42)
-            .map(|i| (1.2 + ((i as f64) * 0.7).sin().abs() * 1.4) * 1_000_000.0)
-            .collect(),
-    );
     s.public_ips.insert("enp3s0".into(), "198.51.100.24".into());
-    // An add on its way: VLC through the USB tether.
-    let _ = s.route_app(
-        App {
-            name: "VLC".into(),
-            path: DEMO_APPS[5].1.into(),
-            bindable: true,
-            ..App::default()
-        },
-        "usb0",
-        RouteOptions::default(),
-        Instant::now(),
-    );
-    // Hold it at "Starting…": demo mode answers a sent batch at once.
-    for job in &mut s.jobs {
-        job.phase = JobPhase::Sending;
-    }
-    s.selection = Some(Selection::Interface("enp3s0".into()));
-    s.offer = Some(Offer {
-        text: "mist is back. Zoom is routed through it again.".into(),
-        undo: vec![(
-            "remove_route".into(),
-            serde_json::json!({"iface": "wlan1", "app": DEMO_APPS[2].1}),
-        )],
-        until: Instant::now() + Duration::from_secs(3600),
-    });
 }
 
-fn add_app(s: &mut State) {
+fn composer(s: &mut State) {
     dashboard(s);
-    s.offer = None;
-    s.open_picker("enp3s0", "add:enp3s0".into());
-    if let Some(picker) = s.picker.as_mut() {
-        picker.chosen = Some(DEMO_APPS[5].1.into());
-    }
-}
-
-fn drag(s: &mut State) {
-    dashboard(s);
-    s.offer = None;
-    s.drag = Some(DragState {
-        source: DragSource::Route(route_key("wlan0", DEMO_APPS[0].1)),
-        name: "Firefox".into(),
-        at: [560.0, 262.0],
-        active: true,
-        target: Some(DropTarget::Lane("enp3s0".into())),
-    });
-}
-
-fn move_choice(s: &mut State) {
-    dashboard(s);
-    s.offer = None;
-    let key = route_key("enp3s0", DEMO_APPS[1].1);
-    s.remember = true;
-    s.popover = Some(Popover::MoveChoice {
-        key,
-        to: "wlan0".into(),
-        anchor: Anchor::Point(640.0, 330.0),
-    });
-}
-
-fn app_menu(s: &mut State) {
-    dashboard(s);
-    s.offer = None;
-    let key = route_key("wlan0", DEMO_APPS[0].1);
-    s.selection = Some(Selection::App(key.clone()));
-    s.popover = Some(Popover::AppMenu {
-        key: key.clone(),
-        anchor: Anchor::Key(format!("more:{key}")),
-    });
-}
-
-fn running_choice(s: &mut State) {
-    dashboard(s);
-    s.offer = None;
-    s.jobs.clear();
-    let _ = s.route_app(
-        App {
-            name: "Firefox".into(),
-            path: "/usr/lib/firefox/firefox-esr".into(),
-            bindable: true,
-            ..App::default()
-        },
-        "enp3s0",
-        RouteOptions::default(),
-        Instant::now(),
-    );
-    if let Some(job) = s.jobs.first() {
-        s.remember = true;
-        s.dialog = Some(crate::model::Dialog::Running {
-            id: job.id,
-            count: 2,
-        });
-    }
-}
-
-fn settings(s: &mut State) {
-    dashboard(s);
-    s.offer = None;
-    s.page = Page::Settings;
-}
-
-/// A bridge from before saved routes: no status, settings or notices.
-fn old_peer(s: &mut State) {
-    dashboard(s);
-    s.offer = None;
-    s.jobs.clear();
-    let snapshot = s.snapshot.as_mut().unwrap();
-    snapshot.settings = None;
-    snapshot.recently_removed.clear();
-    snapshot.interfaces.retain(|i| i.state == "up");
-    for iface in &mut snapshot.interfaces {
-        iface.title = None;
-        iface.ssid = None;
-        iface.can_set_dns = None;
-        iface.can_set_limit = None;
-        iface.can_check_ip = None;
-        iface.has_namespace = iface.name == "enp3s0";
-    }
-    snapshot.bindings.retain(|b| b.iface != "wlan1");
-    for b in &mut snapshot.bindings {
-        b.status.clear();
-        b.running_choice.clear();
-        b.error = None;
-        b.restore = true;
-    }
+    s.compose(Some("wlan0".into()));
+    s.composer.app = s.apps.first().cloned();
 }
 
 fn vpn(s: &mut State) {
     dashboard(s);
-    s.offer = None;
     s.page = Page::Vpn;
     s.vpn_loaded = true;
     s.vpns = vec![
@@ -364,6 +190,168 @@ fn vpn(s: &mut State) {
     ];
 }
 
+fn queue(s: &mut State) {
+    dashboard(s);
+    for (app, iface) in [(3, "wlan0"), (4, "usb0")] {
+        s.compose(Some(iface.into()));
+        s.composer.app = Some(s.apps[app].clone());
+        s.submit(false);
+    }
+}
+
+fn running_choice(s: &mut State) {
+    queue(s);
+    if let Some(job) = s.jobs.first() {
+        s.remember = true;
+        s.dialog = Some(crate::model::Dialog::Running {
+            id: job.id,
+            count: 2,
+        });
+    }
+}
+
+fn unix_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+fn snapshot(s: &mut State) -> &mut Snapshot {
+    s.snapshot.as_mut().expect("the dashboard scene has a snapshot")
+}
+
+/// An app's Details: Remove route beside the PR #9 buttons, and its remembered choices.
+fn app_details(s: &mut State) {
+    dashboard(s);
+    s.selection = Some(Selection::App(route_key("wlan0", DEMO_APPS[0].1)));
+}
+
+/// Wi-Fi "mist" is gone: Firefox waits for it, its traffic paused.
+fn waiting(s: &mut State) {
+    dashboard(s);
+    let snap = snapshot(s);
+    let wifi = &mut snap.interfaces[1];
+    wifi.state = "down".into();
+    wifi.ssid = Some("mist".into());
+    wifi.title = Some("mist".into());
+    wifi.waiting = true;
+    wifi.rates = None;
+    wifi.namespace_rates = None;
+    let firefox = &mut snap.bindings[1];
+    firefox.status = "waiting".into();
+    firefox.network = Some("mist".into());
+    s.histories.remove("wlan0");
+    s.selection = Some(Selection::App(route_key("wlan0", DEMO_APPS[0].1)));
+}
+
+/// Saved routes whose apps are closed: Not running, with Start.
+fn not_running(s: &mut State) {
+    dashboard(s);
+    let snap = snapshot(s);
+    let mut spotify = Binding {
+        iface: "wlan0".into(),
+        app: DEMO_APPS[4].1.into(),
+        name: DEMO_APPS[4].0.into(),
+        kind: "bound".into(),
+        status: "not_running".into(),
+        saved: true,
+        ..Binding::default()
+    };
+    spotify.running_choice = "close".into();
+    snap.bindings.push(spotify);
+    let zoom = &mut snap.bindings[2];
+    zoom.running = false;
+    zoom.pids.clear();
+    zoom.status = "not_running".into();
+    s.selection = Some(Selection::App(route_key("wlan0", DEMO_APPS[4].1)));
+}
+
+/// A route that could not be applied: Failed, with Retry on its row.
+fn failed(s: &mut State) {
+    dashboard(s);
+    let zoom = &mut snapshot(s).bindings[2];
+    zoom.running = false;
+    zoom.pids.clear();
+    zoom.status = "failed".into();
+    zoom.error = Some("usb0 has no gateway".into());
+    s.selection = Some(Selection::App(route_key("usb0", DEMO_APPS[2].1)));
+}
+
+/// A change that can be undone, in the status line.
+fn undo(s: &mut State) {
+    dashboard(s);
+    s.offer = Some(Offer {
+        text: "Firefox moved to Ethernet.".into(),
+        undo: vec![(
+            "move_app".into(),
+            serde_json::json!({"iface": "enp3s0", "app": DEMO_APPS[0].1, "to": "wlan0"}),
+        )],
+        until: Instant::now() + Duration::from_secs(3600),
+    });
+}
+
+/// Firefox dragged from its card onto USB tether.
+fn drag(s: &mut State) {
+    dashboard(s);
+    s.drag = Some(DragState {
+        source: DragSource::Route(route_key("wlan0", DEMO_APPS[0].1)),
+        name: "Firefox".into(),
+        at: [560.0, 420.0],
+        active: true,
+        target: Some(DropTarget::Lane("usb0".into())),
+    });
+}
+
+/// A running app with no remembered choice, moved: Close and reopen or Move without restarting.
+fn move_choice(s: &mut State) {
+    dashboard(s);
+    let key = route_key("enp3s0", DEMO_APPS[1].1);
+    s.selection = Some(Selection::App(key.clone()));
+    s.remember = true;
+    s.dialog = Some(Dialog::MoveChoice {
+        key,
+        to: "wlan0".into(),
+    });
+}
+
+/// An app dropped from the desktop outside the network cards.
+fn route_through(s: &mut State) {
+    dashboard(s);
+    s.dialog = Some(Dialog::RouteThrough(s.apps[5].clone()));
+}
+
+/// Settings with saved routes and two recently removed routes.
+fn settings(s: &mut State) {
+    dashboard(s);
+    s.page = Page::Settings;
+    let now = unix_now();
+    let snap = snapshot(s);
+    snap.recently_removed = vec![
+        Removed {
+            app: DEMO_APPS[5].1.into(),
+            name: DEMO_APPS[5].0.into(),
+            iface: "wlan0".into(),
+            network: Some("mist".into()),
+            removed_at: now - 180.0,
+        },
+        Removed {
+            app: DEMO_APPS[6].1.into(),
+            name: DEMO_APPS[6].0.into(),
+            iface: "enp3s0".into(),
+            network: None,
+            removed_at: now - 7_200.0,
+        },
+    ];
+}
+
+/// The same dashboard on Windows: no VPN page, Remove all routes here.
+fn windows(s: &mut State) {
+    dashboard(s);
+    let snap = snapshot(s);
+    snap.platform = "windows".into();
+    snap.vpn_available = false;
+}
+
 fn empty(s: &mut State) {
     s.demo = true;
     s.snapshot = Some(Snapshot::default());
@@ -373,7 +361,7 @@ fn empty(s: &mut State) {
 mod tests {
     use super::*;
     use crate::bridge::Input;
-    use crate::model::{Dialog, Request};
+    use crate::model::{JobPhase, Request};
     use rune::{Env, Runtime};
     use serde_json::json;
     use std::sync::mpsc;
@@ -399,8 +387,6 @@ mod tests {
         let mut state = State::default();
         dashboard(&mut state);
         state.demo = false;
-        state.offer = None;
-        state.jobs.clear();
         let (send, requests) = mpsc::channel();
         state.attach(send);
         (runtime(state), requests)
@@ -415,18 +401,11 @@ mod tests {
             .collect()
     }
 
-    fn click(runtime: &mut Runtime<State>, key: &str) {
-        let (x, y) = runtime
-            .find(key)
-            .unwrap_or_else(|| panic!("no element {key}"));
-        assert!(
-            runtime.element_at(x, y).is_some(),
-            "{key} is offscreen at {x},{y}"
-        );
-        runtime.pointer_move(x, y);
-        runtime.pointer_down(x, y);
-        runtime.frame(1.0 / 60.0);
-        runtime.pointer_up(x, y);
+    fn press_key(runtime: &mut Runtime<State>, key: rune::Key) {
+        runtime.key(rune::KeyEvent {
+            key,
+            mods: rune::Mods::default(),
+        });
         runtime.frame(1.0 / 60.0);
     }
 
@@ -442,76 +421,133 @@ mod tests {
     }
 
     #[test]
-    fn add_app_popup_routes_and_stays_on_routes() {
+    fn route_button_and_queue_actions_use_the_real_view() {
+        let mut state = State::default();
+        dashboard(&mut state);
+        let mut runtime = runtime(state);
+        click(&mut runtime, "route-app");
+        assert!(matches!(runtime.state.page, Page::Compose));
+        // Firefox is routed through Wi-Fi already; queue Visual Studio Code.
+        click(&mut runtime, "choose-app-3");
+        click(&mut runtime, "compose-interface-wlan0");
+        click(&mut runtime, "queue-app");
+        assert!(matches!(runtime.state.page, Page::Queue));
+        assert_eq!(runtime.state.jobs[0].iface, "wlan0");
+        click(&mut runtime, "start-queue");
+        assert_eq!(runtime.state.jobs[0].outcome.as_deref(), Some("Started"));
+    }
+
+    #[test]
+    fn route_now_stays_on_routes_with_the_new_app_selected() {
         let (mut runtime, requests) = live();
-        click(&mut runtime, "add:enp3s0");
-        assert_eq!(runtime.state.picker.as_ref().map(|p| p.iface.as_str()), Some("enp3s0"));
+        click(&mut runtime, "iface:usb0");
+        click(&mut runtime, "route-app");
+        assert_eq!(runtime.state.composer.iface, "usb0");
         let vlc = runtime.state.apps.iter().position(|a| a.name == "VLC").unwrap();
-        click(&mut runtime, &format!("pick-{vlc}"));
-        click(&mut runtime, "picker-route");
-        assert!(runtime.state.picker.is_none());
+        click(&mut runtime, &format!("choose-app-{vlc}"));
+        click(&mut runtime, "start-app");
         assert_eq!(runtime.state.page, Page::Routes);
-        let job = runtime.state.jobs.first().expect("queued").clone();
-        assert_eq!((job.iface.as_str(), job.phase), ("enp3s0", JobPhase::Queued));
-        // The row shows under its lane at once.
+        let job = runtime.state.jobs.first().expect("on its way").clone();
+        assert_eq!((job.iface.as_str(), job.phase), ("usb0", JobPhase::Queued));
+        assert_eq!(runtime.state.selection, Some(Selection::App(job.key())));
+        // It shows on its card at once, and goes out with the adds of the next second.
         assert!(runtime.find(&job.key()).is_some());
         runtime.update(|s, _| {
             s.flush_routes(Instant::now() + Duration::from_secs(2));
         });
-        let sent = requests_of(&requests);
-        assert!(sent.iter().any(|r| r.op == "running_apps"));
+        assert!(requests_of(&requests).iter().any(|r| r.op == "running_apps"));
     }
 
     #[test]
-    fn row_buttons_act_at_once_and_remove_offers_undo() {
+    fn remove_route_needs_no_confirmation_and_the_status_line_offers_undo() {
         let (mut runtime, requests) = live();
-        let firefox = route_key("wlan0", DEMO_APPS[0].1);
-        click(&mut runtime, &format!("remove:{firefox}"));
-        let sent = requests_of(&requests);
-        let remove = sent.into_iter().find(|r| r.op == "remove_route").expect("remove sent");
-        assert_eq!(remove.args, json!({"iface": "wlan0", "app": DEMO_APPS[0].1}));
+        click(&mut runtime, &route_key("wlan0", DEMO_APPS[0].1));
+        click(&mut runtime, "remove-route");
         assert!(runtime.state.dialog.is_none());
+        let remove = requests_of(&requests)
+            .into_iter()
+            .find(|r| r.op == "remove_route")
+            .expect("remove sent");
+        assert_eq!(remove.args, json!({"iface": "wlan0", "app": DEMO_APPS[0].1}));
         runtime.update(move |s, _| {
             s.receive(remove, Ok(json!({})));
         });
         runtime.frame(1.0 / 60.0);
-        assert!(runtime.find("undo").is_some());
+        let text = runtime.a11y_json();
+        assert!(text.contains("Removed the route for Firefox"), "{text}");
         click(&mut runtime, "undo");
-        let sent = requests_of(&requests);
-        assert!(sent.iter().any(|r| r.op == "restore_route"));
-        // Close keeps the route; Start on a saved route uses start_app.
-        let spotify = route_key("wlan0", DEMO_APPS[4].1);
-        click(&mut runtime, &format!("start:{spotify}"));
-        assert!(requests_of(&requests).iter().any(|r| r.op == "start_app"));
+        assert!(requests_of(&requests).iter().any(|r| r.op == "restore_route"));
     }
 
     #[test]
-    fn ctrl_z_works_right_after_a_row_button() {
+    fn ctrl_z_works_right_after_a_details_button() {
         let (mut runtime, requests) = live();
         let firefox = route_key("wlan0", DEMO_APPS[0].1);
-        click(&mut runtime, &format!("remove:{firefox}"));
-        let remove = requests_of(&requests).into_iter().find(|r| r.op == "remove_route").unwrap();
+        click(&mut runtime, &firefox);
+        click(&mut runtime, "remove-route");
+        let remove = requests_of(&requests)
+            .into_iter()
+            .find(|r| r.op == "remove_route")
+            .unwrap();
         runtime.update(move |s, _| {
             s.receive(remove, Ok(json!({})));
-            // The row leaves the table with its route.
             if let Some(snapshot) = s.snapshot.as_mut() {
                 snapshot.bindings.retain(|b| b.key() != route_key("wlan0", DEMO_APPS[0].1));
             }
         });
         runtime.frame(1.0 / 60.0);
         runtime.frame(1.0 / 60.0);
-        runtime.update(|_, tx| assert_eq!(tx.focused(), Some("lane:wlan0")));
+        runtime.update(|_, tx| assert_eq!(tx.focused(), Some("iface:wlan0")));
         runtime.key(rune::KeyEvent {
             key: rune::Key::Command('z'),
-            mods: rune::Mods { ctrl: true, ..rune::Mods::default() },
+            mods: rune::Mods {
+                ctrl: true,
+                ..rune::Mods::default()
+            },
         });
         runtime.frame(1.0 / 60.0);
         assert!(requests_of(&requests).iter().any(|r| r.op == "restore_route"));
-        // A button that stays keeps focus on its row.
-        let spotify = route_key("wlan0", DEMO_APPS[4].1);
-        click(&mut runtime, &format!("start:{spotify}"));
+    }
+
+    #[test]
+    fn start_replaces_restart_for_a_saved_route_that_is_not_running() {
+        let mut state = State::default();
+        not_running(&mut state);
+        state.demo = false;
+        let (send, requests) = mpsc::channel();
+        state.attach(send);
+        let mut runtime = runtime(state);
+        let text = runtime.a11y_json();
+        assert!(text.contains("Spotify, Not running"), "{text}");
+        click(&mut runtime, "restart-app");
+        assert!(requests_of(&requests).iter().any(|r| r.op == "start_app"));
+        // Double-click a row that is not running starts it (and never restarts a running one).
+        let zoom = route_key("usb0", DEMO_APPS[2].1);
+        let (x, y) = runtime.find(&zoom).unwrap();
+        for _ in 0..2 {
+            runtime.pointer_move(x, y);
+            runtime.pointer_down(x, y);
+            runtime.pointer_up(x, y);
+        }
         runtime.frame(1.0 / 60.0);
-        runtime.update(move |_, tx| assert_eq!(tx.focused(), Some(spotify.as_str())));
+        assert!(requests_of(&requests).iter().any(|r| r.op == "start_app" && r.args["iface"] == "usb0"));
+    }
+
+    #[test]
+    fn a_waiting_card_says_so_in_amber_and_offers_restore_now() {
+        let mut state = State::default();
+        waiting(&mut state);
+        state.demo = false;
+        let (send, requests) = mpsc::channel();
+        state.attach(send);
+        let mut runtime = runtime(state);
+        let text = runtime.a11y_json();
+        assert!(text.contains("\"t\":\"Waiting for mist\""), "{text}");
+        let key = route_key("wlan0", DEMO_APPS[0].1);
+        click(&mut runtime, &format!("restore-now:{key}"));
+        let sent = requests_of(&requests);
+        let restore = sent.iter().find(|r| r.op == "restore_now").expect("restore_now");
+        assert_eq!(restore.args, json!({"iface": "wlan0"}));
     }
 
     #[test]
@@ -520,153 +556,217 @@ mod tests {
         let firefox = route_key("wlan0", DEMO_APPS[0].1);
         let key = firefox.clone();
         runtime.update(move |s, _| s.move_route(&key, "enp3s0", "adopt", false));
-        let mv = requests_of(&requests).into_iter().find(|r| r.op == "move_app").unwrap();
+        let mv = requests_of(&requests)
+            .into_iter()
+            .find(|r| r.op == "move_app")
+            .unwrap();
         runtime.update(move |s, _| {
-            s.receive(mv, Err(crate::model::Failure {
-                code: "needs_restart".into(),
-                message: "cannot move without restarting".into(),
-                ..Default::default()
-            }));
+            s.receive(
+                mv,
+                Err(crate::model::Failure {
+                    code: "needs_restart".into(),
+                    message: "cannot move without restarting".into(),
+                    ..Default::default()
+                }),
+            );
         });
         runtime.frame(1.0 / 60.0);
         let text = runtime.a11y_json();
         assert!(text.contains("Firefox must restart to move"), "{text}");
-        assert!(text.contains("Close and reopen"));
         click(&mut runtime, &format!("retry:{firefox}"));
-        let again = requests_of(&requests).into_iter().find(|r| r.op == "move_app").unwrap();
+        let again = requests_of(&requests)
+            .into_iter()
+            .find(|r| r.op == "move_app")
+            .unwrap();
         assert_eq!(again.args["running_policy"], "close");
     }
 
     #[test]
-    fn without_live_move_the_move_chooser_offers_only_close_and_reopen() {
+    fn without_live_move_the_move_choice_offers_only_close_and_reopen() {
         let mut state = State::default();
         move_choice(&mut state);
         let mut runtime = runtime(state);
-        assert!(runtime.find("choice-adopt").is_some());
+        assert!(runtime.find("move-adopt").is_some());
         runtime.update(|s, _| {
             for b in &mut s.snapshot.as_mut().unwrap().bindings {
                 b.live_move = false;
             }
         });
         runtime.frame(1.0 / 60.0);
-        assert!(runtime.find("choice-adopt").is_none());
-        assert!(runtime.find("choice-close").is_some());
-        let key = route_key("enp3s0", DEMO_APPS[1].1);
-        let b = runtime.state.binding(&key).unwrap().clone();
-        assert!(!super::super::actions::shows_choice(&b, "adopt", false));
-        assert!(super::super::actions::shows_choice(&b, "close", false));
+        assert!(runtime.find("move-adopt").is_none());
+        assert!(runtime.find("move-close").is_some());
     }
 
     #[test]
-    fn dragging_a_row_onto_another_lane_moves_it() {
+    fn the_move_dialog_lists_other_networks_and_a_remembered_choice_moves_at_once() {
         let (mut runtime, requests) = live();
-        let firefox = route_key("wlan0", DEMO_APPS[0].1);
-        let (x, y) = runtime.find(&firefox).unwrap();
-        let (_, ty) = runtime.find("lane:enp3s0").unwrap();
-        runtime.pointer_move(x - 200.0, y);
-        runtime.pointer_down(x - 200.0, y);
-        runtime.frame(1.0 / 60.0);
-        for step in 1..=6 {
-            let py = y + (ty - y) * step as f32 / 6.0;
-            runtime.pointer_move(x - 200.0, py);
-            runtime.frame(1.0 / 60.0);
-        }
-        let drag = runtime.state.drag.clone().expect("dragging");
-        assert!(drag.active);
-        assert_eq!(drag.target, Some(DropTarget::Lane("enp3s0".into())));
-        assert!(runtime.find("drag-ghost").is_some());
-        runtime.pointer_up(x - 200.0, ty);
-        runtime.frame(1.0 / 60.0);
-        assert!(runtime.state.drag.is_none());
+        click(&mut runtime, &route_key("wlan0", DEMO_APPS[0].1));
+        click(&mut runtime, "move-app");
+        assert!(matches!(runtime.state.dialog, Some(Dialog::Move(_))));
+        assert!(runtime.find("move-to-wlan0").is_none());
+        click(&mut runtime, "move-to-usb0");
+        assert!(runtime.state.dialog.is_none());
         let moved = requests_of(&requests)
             .into_iter()
             .find(|r| r.op == "move_app")
             .expect("move sent");
         // Firefox remembers "move without restarting".
+        assert_eq!(moved.args["running_policy"], "adopt");
+        assert_eq!(moved.args["to"], "usb0");
+    }
+
+    fn drag_to(runtime: &mut Runtime<State>, from: (f32, f32), to: (f32, f32)) {
+        let ((x, y), (tx, ty)) = (from, to);
+        runtime.pointer_move(x, y);
+        runtime.pointer_down(x, y);
+        runtime.frame(1.0 / 60.0);
+        for step in 1..=6 {
+            let t = step as f32 / 6.0;
+            runtime.pointer_move(x + (tx - x) * t, y + (ty - y) * t);
+            runtime.frame(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn dragging_an_app_onto_another_card_moves_it() {
+        let (mut runtime, requests) = live();
+        let firefox = route_key("wlan0", DEMO_APPS[0].1);
+        let from = runtime.find(&firefox).unwrap();
+        let to = runtime.find("iface:enp3s0").unwrap();
+        drag_to(&mut runtime, (from.0 - 200.0, from.1), (to.0 - 200.0, to.1));
+        let drag = runtime.state.drag.clone().expect("dragging");
+        assert!(drag.active);
+        assert_eq!(drag.target, Some(DropTarget::Lane("enp3s0".into())));
+        assert!(runtime.find("drag-ghost").is_some());
+        assert!(runtime.find("drop:default").is_some());
+        assert_eq!(
+            runtime.state.drop_hint(&DropTarget::Lane("enp3s0".into())),
+            Some(("Drop to move Firefox here".into(), true))
+        );
+        runtime.pointer_up(to.0 - 200.0, to.1);
+        runtime.frame(1.0 / 60.0);
+        assert!(runtime.state.drag.is_none());
+        assert!(runtime.find("drop:default").is_none(), "the zone shows only while dragging");
+        let moved = requests_of(&requests)
+            .into_iter()
+            .find(|r| r.op == "move_app")
+            .expect("move sent");
         assert_eq!(moved.args["to"], "enp3s0");
         assert_eq!(moved.args["running_policy"], "adopt");
     }
 
     #[test]
-    fn dropping_on_the_default_network_removes_the_route() {
+    fn dropping_an_app_on_the_default_network_zone_removes_its_route() {
         let (mut runtime, requests) = live();
         let qbit = route_key("enp3s0", DEMO_APPS[1].1);
-        let (x, y) = runtime.find(&qbit).unwrap();
-        let (_, ty) = runtime.find("default-network").unwrap();
-        runtime.pointer_move(x - 200.0, y);
-        runtime.pointer_down(x - 200.0, y);
-        runtime.frame(1.0 / 60.0);
-        runtime.pointer_move(x - 200.0, (y + ty) / 2.0);
-        runtime.frame(1.0 / 60.0);
-        runtime.pointer_move(x - 200.0, ty);
-        runtime.frame(1.0 / 60.0);
-        assert_eq!(runtime.state.drag.as_ref().unwrap().target, Some(DropTarget::Default));
-        runtime.pointer_up(x - 200.0, ty);
+        let from = runtime.find(&qbit).unwrap();
+        // The zone sits along the bottom of the window while a drag lasts.
+        drag_to(&mut runtime, (from.0 - 200.0, from.1), (from.0 - 200.0, 740.0));
+        assert_eq!(
+            runtime.state.drag.as_ref().unwrap().target,
+            Some(DropTarget::Default)
+        );
+        runtime.pointer_up(from.0 - 200.0, 740.0);
         runtime.frame(1.0 / 60.0);
         assert!(requests_of(&requests).iter().any(|r| r.op == "remove_route"));
+        assert!(runtime.state.dialog.is_none());
     }
 
     #[test]
-    fn linux_more_menu_reaches_force_quit_with_a_confirmation() {
+    fn esc_cancels_a_drag() {
         let (mut runtime, requests) = live();
         let firefox = route_key("wlan0", DEMO_APPS[0].1);
-        click(&mut runtime, &format!("more:{firefox}"));
-        if rune::popup_menu_supported() {
-            return;
-        }
-        assert!(matches!(runtime.state.popover, Some(Popover::AppMenu { .. })));
-        click(&mut runtime, "menu-kill");
+        let from = runtime.find(&firefox).unwrap();
+        let to = runtime.find("iface:enp3s0").unwrap();
+        drag_to(&mut runtime, (from.0 - 200.0, from.1), (to.0 - 200.0, to.1));
+        press_key(&mut runtime, rune::Key::Escape);
+        runtime.pointer_up(to.0 - 200.0, to.1);
+        runtime.frame(1.0 / 60.0);
+        assert!(!requests_of(&requests).iter().any(|r| r.op == "move_app"));
+    }
+
+    #[test]
+    fn route_through_routes_a_dropped_app_through_the_chosen_network() {
+        let mut state = State::default();
+        route_through(&mut state);
+        let mut runtime = runtime(state);
+        assert!(runtime.find("route-through-usb0").is_some());
+        click(&mut runtime, "route-through-usb0");
+        assert!(runtime.state.dialog.is_none());
+        assert!(runtime.state.jobs.iter().any(|j| j.iface == "usb0" && j.app.name == "VLC"));
+    }
+
+    #[test]
+    fn force_quit_asks_first() {
+        let (mut runtime, requests) = live();
+        click(&mut runtime, &route_key("wlan0", DEMO_APPS[0].1));
+        click(&mut runtime, "force-quit");
         assert!(matches!(runtime.state.dialog, Some(Dialog::Confirm { .. })));
         click(&mut runtime, "dialog-apply");
         assert!(requests_of(&requests).iter().any(|r| r.op == "kill_app"));
     }
 
     #[test]
-    fn settings_toggles_saved_route_options_and_restores_removed_routes() {
+    fn details_change_the_remembered_choices() {
         let (mut runtime, requests) = live();
-        click(&mut runtime, "nav-settings");
+        click(&mut runtime, &route_key("wlan0", DEMO_APPS[0].1));
+        click(&mut runtime, "route-restore");
+        click(&mut runtime, "choice-close");
+        let sent = requests_of(&requests);
+        let options: Vec<_> = sent.iter().filter(|r| r.op == "set_route_options").collect();
+        assert_eq!(options[0].args["restore"], false);
+        assert_eq!(options[1].args["running_choice"], "close");
+    }
+
+    #[test]
+    fn settings_toggles_saved_route_options_and_restores_removed_routes() {
+        let mut state = State::default();
+        settings(&mut state);
+        state.demo = false;
+        let (send, requests) = mpsc::channel();
+        state.attach(send);
+        let mut runtime = runtime(state);
         click(&mut runtime, "setting-route-on-start");
         let sent = requests_of(&requests);
         let set = sent.iter().find(|r| r.op == "set_settings").expect("settings sent");
         assert_eq!(set.args, json!({"route_on_start": true}));
         click(&mut runtime, "restore-removed-0");
         let sent = requests_of(&requests);
-        let restore = sent.iter().find(|r| r.op == "restore_route").expect("restore sent");
+        let restore = sent.into_iter().find(|r| r.op == "restore_route").expect("restore sent");
         assert_eq!(restore.args["app"], DEMO_APPS[5].1);
-        click(&mut runtime, "reset-routes");
-        assert!(matches!(runtime.state.dialog, Some(Dialog::Confirm { .. })));
-        runtime.key(rune::KeyEvent {
-            key: rune::Key::Escape,
-            mods: rune::Mods::default(),
+        runtime.update(move |s, _| {
+            s.receive(restore, Ok(json!({})));
         });
         runtime.frame(1.0 / 60.0);
-        assert!(runtime.state.dialog.is_none());
+        click(&mut runtime, "forget-removed-1");
+        assert!(requests_of(&requests).iter().any(|r| r.op == "forget_route"));
     }
 
     #[test]
-    fn no_namespace_wording_is_left_in_the_ui() {
-        for (name, scene) in SCENES {
-            let mut state = State::default();
-            scene(&mut state);
-            let runtime = runtime(state);
-            for element in runtime.elements() {
-                let text = format!("{:?} {:?}", element.label, element.text).to_lowercase();
-                for word in ["namespace", "shifted", "shift current", "launch queue", "release session"] {
-                    assert!(!text.contains(word), "scene {name} says {word}: {text}");
-                }
-            }
-        }
+    fn vpn_navigation_and_settings_are_accessible_controls() {
+        let mut state = State::default();
+        dashboard(&mut state);
+        let mut runtime = runtime(state);
+        click(&mut runtime, "nav-vpn");
+        assert!(matches!(runtime.state.page, Page::Vpn));
+        click(&mut runtime, "nav-settings");
+        click(&mut runtime, "reset-routes");
+        assert!(matches!(
+            runtime.state.dialog,
+            Some(Dialog::Confirm {
+                action: crate::model::ConfirmAction::Reset,
+                ..
+            })
+        ));
+        press_key(&mut runtime, rune::Key::Escape);
+        assert!(runtime.state.dialog.is_none());
     }
 
     fn windows_runtime(needs_setup: bool) -> Runtime<State> {
         let mut state = State::default();
-        dashboard(&mut state);
+        windows(&mut state);
         state.demo = false;
-        state.offer = None;
-        let snapshot = state.snapshot.as_mut().unwrap();
-        snapshot.platform = "windows".into();
-        snapshot.vpn_available = false;
-        snapshot.engine.needs_setup = needs_setup;
+        state.snapshot.as_mut().unwrap().engine.needs_setup = needs_setup;
         runtime(state)
     }
 
@@ -676,7 +776,7 @@ mod tests {
         let (send, requests) = mpsc::channel();
         runtime.state.attach(send);
         click(&mut runtime, "setup-engine");
-        let Input::Request(request) = requests.try_recv().unwrap() else {
+        let crate::bridge::Input::Request(request) = requests.try_recv().unwrap() else {
             panic!("expected a request");
         };
         assert_eq!(request.op, "setup_engine");
@@ -686,26 +786,81 @@ mod tests {
     fn windows_hides_the_vpn_page_and_the_passwordless_switch() {
         let mut runtime = windows_runtime(false);
         assert!(runtime.find("nav-vpn").is_none());
-        // DNS and limits follow the capability fields, not a namespace.
-        assert!(runtime.find("dns:wlan0").is_some());
         click(&mut runtime, "nav-settings");
         assert!(runtime.find("change-passwordless").is_none());
         assert!(runtime.find("save-report").is_some());
     }
 
     #[test]
+    fn windows_says_remove_all_routes_and_lets_dns_and_limits_change() {
+        let mut state = State::default();
+        windows(&mut state);
+        for iface in &mut state.snapshot.as_mut().unwrap().interfaces {
+            iface.has_namespace = false;
+            iface.can_set_dns = Some(true);
+            iface.can_set_limit = Some(true);
+        }
+        let runtime = runtime(state);
+        let text = runtime.a11y_json();
+        assert!(text.contains("Remove all routes here"), "{text}");
+        assert!(!text.contains("Remove namespace"));
+        assert!(runtime.find("interface-dns").is_some());
+        assert!(!runtime.state.interfaces()[0].has_namespace);
+        assert!(runtime.state.interfaces()[0].dns_editable());
+    }
+
+    #[test]
+    fn queue_keeps_order_and_failed_items_after_an_already_running_choice() {
+        let mut state = State::default();
+        queue(&mut state);
+        state.demo = false;
+        let (send, requests) = mpsc::channel();
+        state.attach(send);
+        let ids = state.queue_pending();
+        let app = state.jobs[0].app.path.clone();
+        state.start_queue(&ids, Instant::now());
+        state.flush_routes(Instant::now());
+        let crate::bridge::Input::Request(check) = requests.try_recv().unwrap() else {
+            panic!("expected a request");
+        };
+        assert_eq!(check.op, "running_apps");
+        state.receive(check, Ok(json!({(app.clone()): 1})));
+        assert!(
+            matches!(state.dialog, Some(Dialog::Running { id, count: 1 }) if id == ids[0])
+        );
+        state.running_choice(ids[0], Some("adopt"));
+        let crate::bridge::Input::Request(batch) = requests.try_recv().unwrap() else {
+            panic!("expected a request");
+        };
+        // An old peer (no saved routes) gets the old adopt op.
+        state.snapshot.as_mut().unwrap().settings = None;
+        assert_eq!(batch.args["ops"][0]["running_policy"], "adopt");
+        assert_eq!(batch.args["ops"][0]["app"], app);
+        assert_eq!(batch.args["ops"][1]["op"], "bind");
+        state.receive(
+            batch,
+            Ok(json!([
+                {"ok": true, "data": {}},
+                {"ok": false, "error": {"code": "failed", "message": "Interface disappeared"}}
+            ])),
+        );
+        assert_eq!(state.jobs[0].outcome.as_deref(), Some("Moved without restarting"));
+        assert_eq!(state.jobs[1].error.as_deref(), Some("Interface disappeared"));
+        assert_eq!(state.jobs[1].outcome, None);
+    }
+
+    #[test]
     fn status_message_keeps_route_controls_in_place() {
         let mut state = State::default();
         dashboard(&mut state);
-        state.offer = None;
         let mut runtime = runtime(state);
-        let route = runtime.find("lane:wlan0").expect("Wi-Fi row");
+        let route = runtime.find("iface:wlan0").expect("Wi-Fi row");
         runtime.update(|state, _| {
             state.status = Some(("The route was updated.".into(), false));
         });
         runtime.frame(1.0 / 60.0);
         assert!(runtime.find("dismiss-status").is_some());
-        assert_eq!(runtime.find("lane:wlan0"), Some(route));
+        assert_eq!(runtime.find("iface:wlan0"), Some(route));
     }
 
     #[test]
@@ -757,5 +912,20 @@ mod tests {
             &mut state,
             json!({"bogus": "not a snapshot", "interfaces": 3})
         ));
+    }
+
+    fn click(runtime: &mut Runtime<State>, key: &str) {
+        let (x, y) = runtime
+            .find(key)
+            .unwrap_or_else(|| panic!("no element {key}"));
+        assert!(
+            runtime.element_at(x, y).is_some(),
+            "{key} is offscreen at {x},{y}"
+        );
+        runtime.pointer_move(x, y);
+        runtime.pointer_down(x, y);
+        runtime.frame(1.0 / 60.0);
+        runtime.pointer_up(x, y);
+        runtime.frame(1.0 / 60.0);
     }
 }
