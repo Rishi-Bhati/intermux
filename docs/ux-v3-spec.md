@@ -154,3 +154,58 @@ Errors use the existing `{"code","message"}` form. Codes added: `not_saved`, `ne
   restart of the helper/watcher, route_on_start.
 - Windows: builds, unit tests for all pure logic in `wincore/` and the Go engine, manual test by the owner.
 - `cargo test`, Python `pytest`, and Go tests all pass.
+
+## Decisions by UX-U (shared Rust UI)
+
+Gaps in the contract, filled the simplest way consistent with it. Bridges can rely on these.
+
+- **Old peers.** A snapshot without `settings` comes from a bridge older than saved routes. The UI
+  then sends no new ops or arguments: no `restore`/`running_policy: "adopt"` in `bind` (a "move
+  without restarting" add is sent as the old `{"op": "adopt"}` batch item), no `running_policy` in
+  `move_app`, Start uses `restart_app`, and Remove route works only for sessions moved without
+  restarting (`release_adoption`). DNS…/Limit… fall back to `has_namespace`, Check public IP to
+  "a running routed app on the lane". The Restore column and the Saved routes settings are hidden
+  or disabled with a note.
+- **`bind` never carries `restore`.** New routes take the bridge's default (on); the Restore
+  checkbox changes it afterwards with `set_route_options`.
+- **Remembered running choice.** Looked up across all saved routes of the same app path (the first
+  non-`ask` one). After a successful add with "Remember" checked the UI sends
+  `set_route_options {iface, app, running_choice}`; after a move, it sends it for the new lane.
+  For moves only `close` and `adopt` apply; a remembered `separate` (or `ask`) shows the chooser.
+  In the "already running" dialog, "Ask" is what you get by unchecking Remember; the dialog's
+  fourth button is "Don't route it", which drops the add.
+- **Separate profile** is offered when `App.profiles` (new, optional) is true, or, when absent,
+  for browsers recognised by path/name (Firefox, Chrome/Chromium, Edge, Brave, Vivaldi, Opera,
+  LibreWolf, Waterfox, Floorp, Zen, Thorium).
+- **Undo.** `remove_route` uses the reply's `undo`, else `restore_route {iface, app}`. `move_app`
+  uses the reply's `undo`, else the inverse move with the same `running_policy`. A successful add
+  offers `remove_route`; Close (`stop_app`, saved routes only) offers `start_app`. Ctrl+Z repeats
+  the last undo even after its 8 s offer has gone.
+- **Notices.** The newest id shown is kept in `ui.json` (`last_notice`), so each notice shows once
+  across windows. The first window ever opened treats notices already present as history. If the
+  newest id in a snapshot is below the last seen one, the peer restarted its counter and the UI
+  starts again from 0. Several new notices at once are joined into one status line; only the
+  newest one's `undo` is offered.
+- **Remove all routes on a lane** sends one `remove_route` per route on that lane (old peers:
+  `remove_namespace`). It asks first only when an app on the lane is running.
+- **Retry** on a row re-sends the op that failed on it; on a route the bridge reports as `failed`
+  it sends `restore_route`. A failed add stays as its own row with Retry and Dismiss.
+- **Linux batching.** The first add starts a 1 s window; adds in it join the same `running_apps`
+  check and `batch`. Adds made while a batch is running go out right after it. Windows
+  (`platform == "windows"`) sends each add at once.
+- **Lane order** is the order lanes were first seen, kept in `ui.json` (`lane_order`); "Move lane
+  up/down" in the lane's ⋯ menu changes it. Lanes the UI hasn't seen go last.
+- **DNS presets.** The last custom DNS (a list of addresses) is kept in `ui.json` (`last_dns`) and
+  offered next to Automatic/Cloudflare/Google/Quad9.
+- **More menu.** Rows have a ⋯ button. Where `popup_menu_supported()` it opens the native menu
+  (the same one right-click opens); elsewhere it opens an in-app menu with the same items, so
+  every context-menu item is reachable by a visible button on Linux.
+- **File drops.** Windows: `.exe`/`.lnk`. Other platforms: `.desktop` files or files with an
+  execute bit. Each accepted file goes through `resolve_app` and is then routed. The file type
+  check follows `platform`; only the execute-bit test is per OS.
+- **`ui.json` location** is per OS (it has to exist before any snapshot): `%LOCALAPPDATA%\InterMux`
+  on Windows, `$XDG_CONFIG_HOME/intermux` (or `~/.config/intermux`) elsewhere. Preview
+  (`--scene`) and headless runs neither read nor write it.
+- **Confirmations.** Only Force quit, Reset everything and Remove all routes on a lane with running
+  apps. The passwordless switch no longer asks first; the administrator prompt it triggers is the
+  confirmation.
