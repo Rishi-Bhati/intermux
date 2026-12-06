@@ -13,18 +13,28 @@ import org.json.JSONObject
 /** Starts and stops the VPN service for the engine, the tile, the boot receiver and the notification. */
 class VpnController(private val context: Context, private val core: Core) {
     private val applyLock = Any()
+    private val inFlight = java.util.concurrent.atomic.AtomicInteger()
     private val mainHandoff = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "intermux-apply").apply { isDaemon = true }
     }
 
     /** Engine callback `ApplyRoutedApps`: runs on the engine's thread and returns when the tun is attached. */
     fun apply(packagesJson: String) {
+        inFlight.incrementAndGet()
         if (Looper.myLooper() == Looper.getMainLooper()) {
             // The service is created on the main thread: waiting for it here would block it for
             // the whole wait and the service would "not start". Hand the work to another thread.
-            mainHandoff.execute { apply(packagesJson) }
+            mainHandoff.execute { try { applyNow(packagesJson) } finally { inFlight.decrementAndGet() } }
             return
         }
+        try {
+            applyNow(packagesJson)
+        } finally {
+            inFlight.decrementAndGet()
+        }
+    }
+
+    private fun applyNow(packagesJson: String) {
         val packages = try {
             val array = JSONArray(packagesJson)
             List(array.length()) { array.getString(it) }.distinct()
@@ -75,7 +85,8 @@ class VpnController(private val context: Context, private val core: Core) {
 
     /** Asks the engine to send its allowed apps again. A no-op while the VPN is up. */
     fun retryAsync() {
-        if (VpnState.active || VpnConsent.missing(context)) return
+        // An apply under way (the engine's own start) is what a retry would only repeat.
+        if (VpnState.active || inFlight.get() > 0 || VpnConsent.missing(context)) return
         Thread({ runCatching { core.engine.call(RETRY_REQUEST) } }, "intermux-retry").start()
     }
 
