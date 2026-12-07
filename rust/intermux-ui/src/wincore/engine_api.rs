@@ -134,6 +134,12 @@ pub struct EngineLimit {
     pub up: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct EngineSettings {
+    pub reconnect_on_move: bool,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct EngineStatus {
@@ -148,6 +154,8 @@ pub struct EngineStatus {
     pub dns: HashMap<String, Vec<String>>,
     #[serde(deserialize_with = "null_default")]
     pub limits: HashMap<String, EngineLimit>,
+    /// Persisted engine settings; older engines omit this (`None`).
+    pub settings: Option<EngineSettings>,
     /// The engine's run id and newest event id, so the bridge asks for events only when there are new ones.
     pub events_boot: String,
     pub events_last: u64,
@@ -218,11 +226,16 @@ pub fn bind_register_params(iface: &str, app: &str, pid: u32, dns: &Value, limit
     params
 }
 
-/// Adds the per-route flags to `bind_register` / `adopt_pids` params.
+/// Adds the per-route flags to `bind_register` / `adopt_pids` / `move_route` params.
 pub fn with_route_flags(mut params: Value, restore: bool, network: Option<&str>) -> Value {
     params["restore"] = json!(restore);
     params["network"] = json!(network);
     params
+}
+
+/// The `move_route` params for moving a live route to `iface` in one step.
+pub fn move_route_params(id: &str, iface: &str, pids: &[u32], restore: bool, network: Option<&str>) -> Value {
+    with_route_flags(json!({"id": id, "iface": iface, "pids": pids}), restore, network)
 }
 
 #[cfg(test)]
@@ -319,6 +332,13 @@ mod tests {
         assert!(parse_events(&Value::Null).1.is_empty());
         let params = with_route_flags(json!({"iface": "Wi-Fi"}), true, Some("mist"));
         assert_eq!((params["restore"].clone(), params["network"].clone()), (json!(true), json!("mist")));
+        let move_params = move_route_params("b1", "Cellular", &[10, 20], false, None);
+        assert_eq!(
+            move_params,
+            json!({"id": "b1", "iface": "Cellular", "pids": [10, 20], "restore": false, "network": null})
+        );
+        let with_settings = parse_status(&json!({"settings": {"reconnect_on_move": false}}));
+        assert_eq!(with_settings.settings, Some(EngineSettings { reconnect_on_move: false }));
     }
 
     #[test]
