@@ -19,6 +19,11 @@ import android.telephony.SubscriptionManager
 
 /** Network board: status (2x1), strip (4x1), lanes (4x2), lanes with apps (4x3 and up). */
 class BoardWidget : AppWidgetProvider() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (Widgets.redrawAllForDebug(context, intent, BoardWidget::class.java)) return
+        super.onReceive(context, intent)
+    }
+
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) =
         Widgets.update(context, BoardWidget::class.java, ids)
 
@@ -32,11 +37,23 @@ class BoardWidget : AppWidgetProvider() {
     override fun onDeleted(context: Context, ids: IntArray) = WidgetRates.sync(context)
 
     override fun onDisabled(context: Context) = WidgetRates.sync(context)
+
+    companion object {
+        fun supported(context: Context): Boolean = AppSwitchWidget.supported(context)
+
+        /** Settings > Home-screen widgets > "Add to home screen": the launcher asks where. */
+        fun pin(context: Context): Boolean = runCatching {
+            val manager = AppWidgetManager.getInstance(context)
+            manager.isRequestPinAppWidgetSupported &&
+                manager.requestPinAppWidget(ComponentName(context, BoardWidget::class.java), null, null)
+        }.getOrDefault(false)
+    }
 }
 
 /** App switch: one app, 1x1 (opens Move to…) or 2x1 to 4x1 (one-tap lane buttons). */
 class AppSwitchWidget : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (Widgets.redrawAllForDebug(context, intent, AppSwitchWidget::class.java)) return
         if (intent.action == ACTION_PINNED) {
             // The pin request from an app's Details finished: this widget is for that app.
             val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
@@ -95,6 +112,11 @@ class AppSwitchWidget : AppWidgetProvider() {
  * the widget picker; [enableIfDualSim] turns it on once two SIMs show up.
  */
 class DataSimWidget : AppWidgetProvider() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (Widgets.redrawAllForDebug(context, intent, DataSimWidget::class.java)) return
+        super.onReceive(context, intent)
+    }
+
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) =
         Widgets.update(context, DataSimWidget::class.java, ids)
 

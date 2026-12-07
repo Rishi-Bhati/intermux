@@ -88,6 +88,19 @@ object Widgets {
         for (id in simIds(c)) runCatching { mgr.updateAppWidget(id, r.sim(mgr, id)) }
     }
 
+    /**
+     * Debug builds only: an `APPWIDGET_UPDATE` broadcast without widget ids (as `adb shell am
+     * broadcast` sends it) redraws every widget of that provider, so a tester can see the
+     * dead-process ("Last known") drawing on demand. True when it handled the intent.
+     */
+    fun redrawAllForDebug(c: Context, intent: Intent, which: Class<*>): Boolean {
+        if (intent.action != AppWidgetManager.ACTION_APPWIDGET_UPDATE) return false
+        if (intent.hasExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS)) return false
+        if (c.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return false
+        update(c, which, ids(c, which))
+        return true
+    }
+
     /** A provider callback: draw these widgets now, and let a running engine refresh them. */
     fun update(c: Context, which: Class<*>, ids: IntArray) {
         val mgr = AppWidgetManager.getInstance(c)
