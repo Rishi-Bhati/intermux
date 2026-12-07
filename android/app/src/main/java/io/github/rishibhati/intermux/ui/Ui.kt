@@ -260,10 +260,16 @@ class Ui(val context: Context, val p: Palette) {
             // Filled for the main action, tonal for the rest, error colours for danger.
             val style = when (kind) {
                 ButtonKind.PRIMARY -> M.materialButtonStyle
-                ButtonKind.DANGER -> R.attr.imDangerButtonStyle
-                ButtonKind.QUIET -> R.attr.imTonalButtonStyle
+                ButtonKind.DANGER, ButtonKind.QUIET -> R.attr.imTonalButtonStyle
             }
-            return materialButton(label, style, enabled, onClick)
+            return materialButton(label, style, enabled, onClick).apply {
+                // Compact sides so a row keeps room for the app name.
+                setPaddingRelative(dp(18), paddingTop, dp(18), paddingBottom)
+                if (kind == ButtonKind.DANGER && enabled) {
+                    backgroundTintList = ColorStateList.valueOf(p.dangerFill)
+                    setTextColor(p.onDanger)
+                }
+            }
         }
         val (fill, edge, color, hover) = when {
             !enabled -> listOf(p.panel, p.line, p.faint, p.panel)

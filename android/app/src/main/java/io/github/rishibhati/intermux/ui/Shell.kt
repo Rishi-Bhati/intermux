@@ -135,8 +135,9 @@ object Shell {
                     setNavigationOnClickListener { a.back() }
                 } else {
                     title = "InterMux"
-                    setLogo(R.drawable.ic_mark)
-                    titleMarginStart = ui.dp(16)
+                    // The brand mark with a gap before the title.
+                    logo = android.graphics.drawable.InsetDrawable(a.getDrawable(R.drawable.ic_mark), 0, 0, ui.dp(12), 0)
+                    logoDescription = null
                     val (word, tone) = liveness(a)
                     if (tone != Tone.GREEN) {
                         subtitle = word

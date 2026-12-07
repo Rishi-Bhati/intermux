@@ -489,6 +489,7 @@ class MainActivity : Activity() {
                 })
                 behavior.state = BottomSheetBehavior.STATE_EXPANDED
                 behavior.skipCollapsed = true
+                window?.navigationBarColor = ui.p.sheet
             }
         } else {
             card.setPadding(card.paddingLeft, ui.dp(24), card.paddingRight, card.paddingBottom)

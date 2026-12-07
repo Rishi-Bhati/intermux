@@ -6,17 +6,6 @@
     -->
     <style name="Theme.InterMux.Material" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="imTonalButtonStyle">@style/Widget.Material3.Button.TonalButton</item>
-        <item name="imDangerButtonStyle">@style/Widget.InterMux.Button.Danger</item>
         <item name="imChipStyle">@style/Widget.Material3.Chip.Suggestion</item>
-    </style>
-
-    <!-- A filled button in the error container colours, for Reset and the like. -->
-    <style name="Widget.InterMux.Button.Danger" parent="Widget.Material3.Button">
-        <item name="materialThemeOverlay">@style/ThemeOverlay.InterMux.Danger</item>
-    </style>
-
-    <style name="ThemeOverlay.InterMux.Danger" parent="">
-        <item name="colorPrimary">?attr/colorErrorContainer</item>
-        <item name="colorOnPrimary">?attr/colorOnErrorContainer</item>
     </style>
 </resources>

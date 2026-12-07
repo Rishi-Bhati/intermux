@@ -49,6 +49,10 @@ class Palette private constructor(
     val scrim: Int,
     /** Material You only: dialogs, sheets and menus sit on this. */
     val raised: Int = panel,
+    /** Material You only: text on [dangerFill]. */
+    val onDanger: Int = tones[Tone.RED.ordinal],
+    /** Material You only: the bottom sheet surface. */
+    val sheet: Int = panel,
 ) {
     operator fun get(tone: Tone): Int = tones[tone.ordinal]
 
@@ -116,6 +120,8 @@ class Palette private constructor(
                 dangerFill = role(M.colorErrorContainer), dangerEdge = role(M.colorErrorContainer),
                 scrim = Color.argb(82, 0, 0, 0),
                 raised = role(M.colorSurfaceContainerHigh),
+                onDanger = role(M.colorOnErrorContainer),
+                sheet = role(M.colorSurfaceContainerLow),
             )
         }
 
