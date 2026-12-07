@@ -345,7 +345,11 @@ fn spec(op: &str) -> &'static [(&'static str, Param, bool)] {
         "stop_app" | "remove_route" | "restore_route" | "forget_route" | "start_app" => {
             &[("iface", Param::Iface, REQUIRED), ("app", Param::App, REQUIRED)]
         }
-        "set_settings" => &[("auto_restore", Param::OptBool, false), ("route_on_start", Param::OptBool, false)],
+        "set_settings" => &[
+            ("auto_restore", Param::OptBool, false),
+            ("route_on_start", Param::OptBool, false),
+            ("reconnect_on_move", Param::OptBool, false),
+        ],
         "set_route_options" => &[
             ("iface", Param::Iface, REQUIRED),
             ("app", Param::App, REQUIRED),
@@ -836,6 +840,11 @@ mod tests {
         // set_settings: optional booleans, nothing filled in that was not sent.
         assert_eq!(request("set_settings", json!({"auto_restore": false})).unwrap().args, json!({"auto_restore": false}));
         assert_eq!(request("set_settings", json!({})).unwrap().args, json!({}));
+        assert_eq!(
+            request("set_settings", json!({"reconnect_on_move": false})).unwrap().args,
+            json!({"reconnect_on_move": false})
+        );
+        assert!(request("set_settings", json!({"reconnect_on_move": 0})).is_err());
         assert!(request("set_settings", json!({"auto_restore": "no"})).is_err());
         assert!(request("set_settings", json!({"other": true})).is_err());
         // set_route_options

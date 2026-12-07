@@ -601,6 +601,31 @@ mod tests {
         assert!(runtime.find("move-close").is_some());
     }
 
+    fn dialog_text(runtime: &Runtime<State>) -> String {
+        runtime
+            .elements()
+            .iter()
+            .filter_map(|e| e.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_move_dialogs_say_what_happens_to_open_connections() {
+        for scene in [move_choice as fn(&mut State), running_choice] {
+            let mut state = State::default();
+            scene(&mut state);
+            let mut runtime = runtime(state);
+            let on = "ends its open connections, so it reconnects on the new network";
+            let off = "keeps its open connections on the old network until they close";
+            assert!(dialog_text(&runtime).contains(on), "on by default");
+            runtime.update(|s, _| s.snapshot.as_mut().unwrap().settings.as_mut().unwrap().reconnect_on_move = false);
+            runtime.frame(1.0 / 60.0);
+            let text = dialog_text(&runtime);
+            assert!(text.contains(off) && !text.contains(on), "off: {text}");
+        }
+    }
+
     #[test]
     fn the_move_dialog_lists_other_networks_and_a_remembered_choice_moves_at_once() {
         let (mut runtime, requests) = live();

@@ -93,11 +93,13 @@ pub struct Settings {
     pub auto_restore: bool,
     #[serde(default)]
     pub route_on_start: bool,
+    #[serde(default = "yes")]
+    pub reconnect_on_move: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { auto_restore: true, route_on_start: false }
+        Self { auto_restore: true, route_on_start: false, reconnect_on_move: true }
     }
 }
 
@@ -306,7 +308,11 @@ impl Store {
     }
 
     pub fn settings_json(&self) -> Value {
-        json!({"auto_restore": self.settings.auto_restore, "route_on_start": self.settings.route_on_start})
+        json!({
+            "auto_restore": self.settings.auto_restore,
+            "route_on_start": self.settings.route_on_start,
+            "reconnect_on_move": self.settings.reconnect_on_move,
+        })
     }
 }
 
@@ -609,6 +615,12 @@ mod tests {
         assert!(store.routes[0].restore);
         assert_eq!(store.routes[0].dns, json!("keep"));
         assert_eq!(store.settings, Settings::default());
+        // A store written before the setting existed reconnects on move (the default is on).
+        let old = Store::parse(r#"{"settings":{"auto_restore":false,"route_on_start":true}}"#).unwrap();
+        assert_eq!(old.settings, Settings { auto_restore: false, route_on_start: true, reconnect_on_move: true });
+        let off = Store::parse(r#"{"settings":{"reconnect_on_move":false}}"#).unwrap();
+        assert!(!off.settings.reconnect_on_move);
+        assert_eq!(off.settings_json()["reconnect_on_move"], false);
     }
 
     #[test]
