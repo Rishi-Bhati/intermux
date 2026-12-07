@@ -28,13 +28,15 @@ Architecture: any
 Depends: ${misc:Depends},
          iproute2,
          iptables,
+         nftables,
          pkexec | policykit-1,
          util-linux (>= 2.36),
          procps,
          xdg-utils,
          python3-tk,
          libc6
-Recommends: libvulkan1,
+Recommends: conntrack,
+            libvulkan1,
             mesa-vulkan-drivers,
             libxkbcommon0,
             libwayland-client0

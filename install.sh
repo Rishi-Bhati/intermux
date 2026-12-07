@@ -79,17 +79,17 @@ distro_family() {
 install_hint() {
     case "$(distro_family)" in
         arch)
-            echo "sudo pacman -S --needed iproute2 iptables procps-ng util-linux polkit xdg-utils" ;;
+            echo "sudo pacman -S --needed iproute2 iptables nftables procps-ng util-linux polkit xdg-utils" ;;
         debian)
-            echo "sudo apt install iproute2 iptables procps util-linux policykit-1 xdg-utils" ;;
+            echo "sudo apt install iproute2 iptables nftables procps util-linux policykit-1 xdg-utils" ;;
         fedora)
-            echo "sudo dnf install iproute iptables-nft procps-ng util-linux polkit xdg-utils" ;;
+            echo "sudo dnf install iproute iptables-nft nftables procps-ng util-linux polkit xdg-utils" ;;
         suse)
-            echo "sudo zypper install iproute2 iptables procps util-linux polkit xdg-utils" ;;
+            echo "sudo zypper install iproute2 iptables nftables procps util-linux polkit xdg-utils" ;;
         alpine)
-            echo "sudo apk add iproute2 iptables procps-ng util-linux-login polkit xdg-utils" ;;
+            echo "sudo apk add iproute2 iptables nftables procps-ng util-linux-login polkit xdg-utils" ;;
         *)
-            echo "install iproute2, iptables, procps (sysctl), util-linux (runuser) and polkit (package names vary by distro)" ;;
+            echo "install iproute2, iptables, nftables, procps (sysctl), util-linux (runuser) and polkit (package names vary by distro)" ;;
     esac
 }
 

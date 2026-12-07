@@ -44,12 +44,13 @@ Recommends:     libwayland-client
 %endif
 Requires:       iproute
 Requires:       iptables-nft
+Requires:       nftables
 Requires:       polkit
 Requires:       util-linux
 Requires:       procps-ng
 Requires:       xdg-utils
 Requires:       hicolor-icon-theme
-Recommends:     nftables
+Recommends:     conntrack-tools
 Recommends:     curl
 Provides:       bundled(python3)
 
