@@ -232,6 +232,7 @@ func (e *Engine) removePin(id string) {
 		return
 	}
 	e.rules.UnregisterBinding(id)
+	e.resetBindingFlows(id)
 	e.counters.RemoveBinding(id)
 	e.cleanupUnusedVPNRoutes()
 	e.teardownTUNIfIdle()
@@ -360,6 +361,7 @@ func (e *Engine) applyWatchAction(act WatchAction, byName map[string]nics.NICInf
 		ref.flags.Waiting = true
 		iface := *ref.iface
 		e.mu.Unlock()
+		e.resetBindingFlows(ref.id)
 		e.addEvent(ActWait, ref, network, iface, "")
 
 	case ActResume:
@@ -379,6 +381,7 @@ func (e *Engine) applyWatchAction(act WatchAction, byName map[string]nics.NICInf
 		ref.flags.Waiting = false
 		e.mu.Unlock()
 		e.rules.RetargetBinding(ref.id, nic.Name)
+		e.resetBindingFlows(ref.id)
 		e.counters.EnsureInterface(nic.Name)
 		_ = e.ensureVPNRoutesForNIC(nic)
 		e.addEvent(ActMove, ref, network, nic.Name, from)
