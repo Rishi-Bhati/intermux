@@ -215,7 +215,7 @@ object RoutesView {
         if (a.rowErrors.containsKey(r.key)) return ui.button("Retry", enabled = idle) { a.retry(r) }
         val engine = a.snap?.engine
         if (engine?.vpnMessage != null && Words.routeStatus(r) == "waiting") {
-            val label = if (engine.vpnReason == "no_consent") "Allow" else "Turn on"
+            val label = if (a.snap?.let { a.noConsent(it) } == true) "Allow" else "Turn on"
             return if (engine.vpnStarting) null else ui.button(label, enabled = idle) { a.turnOnVpn() }
         }
         return when (Words.routeStatus(r)) {

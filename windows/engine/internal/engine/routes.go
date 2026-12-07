@@ -129,6 +129,140 @@ func (e *Engine) RemoveRoute(id, callerSID string) (map[string]any, error) {
 	return map[string]any{"removed": true, "id": id, "kind": ref.kind}, nil
 }
 
+// MoveRoute retargets an existing binding, adoption or pin to iface in a single step, keeping
+// Wintun up even when it is the only active route, and resets open flows when reconnect_on_move is on.
+func (e *Engine) MoveRoute(id, iface string, pids []uint32, callerSID string, restore *bool, setNetwork bool, network *string) (map[string]any, error) {
+	nic, err := e.nicProvider.GetByName(e.ctx, iface)
+	if err != nil {
+		return nil, fmt.Errorf("not_found: %w", err)
+	}
+	if !nic.Up || !nic.Bindable {
+		return nil, fmt.Errorf("not_bindable: interface %s is not up or bindable", iface)
+	}
+
+	e.mu.RLock()
+	ref, ok := e.findRouteLocked(id)
+	var app, owner, kind string
+	if ok {
+		if !e.callerOwns(ref.owner, callerSID) {
+			e.mu.RUnlock()
+			return nil, errors.New("permission_denied: route belongs to another user")
+		}
+		app, owner, kind = ref.app, ref.owner, ref.kind
+	}
+	e.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("not_found: route %s not found", id)
+	}
+
+	ruleOwner := owner
+	if ruleOwner == "" {
+		ruleOwner = callerSID
+	}
+	pidSIDs := make(map[uint32]string, len(pids))
+	for _, pid := range pids {
+		if pid == 0 || pid == 4 {
+			return nil, fmt.Errorf("invalid_request: invalid system PID %d", pid)
+		}
+		if e.enforceSID {
+			info, found := e.pidLookup.InspectPID(pid)
+			if !found {
+				return nil, fmt.Errorf("not_found: PID %d not found", pid)
+			}
+			if ruleOwner == "" || info.UserSID == "" || !strings.EqualFold(ruleOwner, info.UserSID) {
+				return nil, fmt.Errorf("permission_denied: cross-SID PID registration refused (pid=%d owner=%q proc=%q)", pid, ruleOwner, info.UserSID)
+			}
+			pidSIDs[pid] = info.UserSID
+		}
+	}
+
+	if err := e.ensureVPNRoutesForNIC(nic); err != nil {
+		return nil, err
+	}
+
+	e.mu.Lock()
+	ref, ok = e.findRouteLocked(id)
+	if !ok {
+		e.mu.Unlock()
+		e.cleanupUnusedVPNRoutes()
+		return nil, fmt.Errorf("not_found: route %s not found", id)
+	}
+	if !e.callerOwns(ref.owner, callerSID) {
+		e.mu.Unlock()
+		e.cleanupUnusedVPNRoutes()
+		return nil, errors.New("permission_denied: route belongs to another user")
+	}
+	*ref.iface = nic.Name
+	ref.flags.Waiting = false
+	if restore != nil {
+		ref.flags.Restore = *restore
+	}
+	if setNetwork {
+		if network == nil || *network == "" {
+			ref.flags.Network = nil
+		} else {
+			v := *network
+			ref.flags.Network = &v
+		}
+	}
+	if len(pids) > 0 {
+		if b := e.bindings[id]; b != nil {
+			b.PIDs = liveMembers(b.PIDs, pids)
+		}
+		if a := e.adoptions[id]; a != nil {
+			a.PIDs = liveMembers(a.PIDs, pids)
+		}
+	}
+	movedPIDs := append([]uint32(nil), pids...)
+	if movedPIDs == nil {
+		movedPIDs = []uint32{}
+	}
+	out := map[string]any{
+		"id":         ref.id,
+		"kind":       ref.kind,
+		"iface":      *ref.iface,
+		"restore":    ref.flags.Restore,
+		"network":    copyNetwork(ref.flags.Network),
+		"waiting":    ref.flags.Waiting,
+		"moved_pids": movedPIDs,
+		"warnings":   []string{},
+	}
+	app, owner, kind = ref.app, ref.owner, ref.kind
+	e.mu.Unlock()
+
+	e.rules.RetargetBinding(id, nic.Name)
+	rule := pidmap.RouteRule{
+		BindingID: id,
+		Iface:     nic.Name,
+		AppPath:   app,
+		OwnerSID:  owner,
+		IsAdopt:   kind == "adoption",
+		IsPin:     kind == "pin",
+	}
+	for _, pid := range pids {
+		if err := e.rules.RegisterPID(pid, pidSIDs[pid], rule, e.enforceSID); err != nil {
+			return nil, err
+		}
+	}
+	e.counters.EnsureInterface(nic.Name)
+	e.counters.EnsureBinding(id)
+
+	if err := e.ensureTUNUp(); err != nil {
+		return nil, fmt.Errorf("capture adapter startup failed: %w", err)
+	}
+	if e.Mode() == "socks" {
+		if _, _, serr := e.ensureSocksForIface(nic, id); serr != nil {
+			return nil, serr
+		}
+	}
+
+	e.resetRouteAndAppFlows(id, pids, app, owner)
+	e.cleanupUnusedVPNRoutes()
+	dns.Flush()
+	e.saveState()
+	return out, nil
+}
+
 // PinExe adds or updates the caller's persistent rule for app. The adapter may be missing right
 // now: the pin is then created waiting, so the app is blocked rather than sent another way.
 func (e *Engine) PinExe(app, iface, callerSID string, flags RouteFlags) (map[string]any, error) {
@@ -159,6 +293,8 @@ func (e *Engine) PinExe(app, iface, callerSID string, flags RouteFlags) (map[str
 		}
 	}
 	created := false
+	oldIface := ""
+	oldWaiting := false
 	if rec == nil {
 		if count >= MaxPinsPerUser {
 			e.mu.Unlock()
@@ -173,6 +309,9 @@ func (e *Engine) PinExe(app, iface, callerSID string, flags RouteFlags) (map[str
 		}
 		e.pins[rec.ID] = rec
 		created = true
+	} else {
+		oldIface = rec.Iface
+		oldWaiting = rec.Waiting
 	}
 	rec.Iface = iface
 	rec.RouteFlags = flags
@@ -194,6 +333,9 @@ func (e *Engine) PinExe(app, iface, callerSID string, flags RouteFlags) (map[str
 			e.removePin(view.ID)
 		}
 		return nil, fmt.Errorf("capture adapter startup failed: %w", err)
+	}
+	if !created && (!strings.EqualFold(oldIface, iface) || (!oldWaiting && view.Waiting)) {
+		e.resetBindingFlows(view.ID)
 	}
 	e.cleanupUnusedVPNRoutes()
 	dns.Flush()
@@ -232,6 +374,7 @@ func (e *Engine) removePin(id string) {
 		return
 	}
 	e.rules.UnregisterBinding(id)
+	e.resetBindingFlows(id)
 	e.counters.RemoveBinding(id)
 	e.cleanupUnusedVPNRoutes()
 	e.teardownTUNIfIdle()
@@ -360,6 +503,7 @@ func (e *Engine) applyWatchAction(act WatchAction, byName map[string]nics.NICInf
 		ref.flags.Waiting = true
 		iface := *ref.iface
 		e.mu.Unlock()
+		e.resetBindingFlows(ref.id)
 		e.addEvent(ActWait, ref, network, iface, "")
 
 	case ActResume:
@@ -379,6 +523,7 @@ func (e *Engine) applyWatchAction(act WatchAction, byName map[string]nics.NICInf
 		ref.flags.Waiting = false
 		e.mu.Unlock()
 		e.rules.RetargetBinding(ref.id, nic.Name)
+		e.resetBindingFlows(ref.id)
 		e.counters.EnsureInterface(nic.Name)
 		_ = e.ensureVPNRoutesForNIC(nic)
 		e.addEvent(ActMove, ref, network, nic.Name, from)

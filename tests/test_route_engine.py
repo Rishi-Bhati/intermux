@@ -123,7 +123,8 @@ class HelperProtocolTests(unittest.TestCase):
             self.check("restore_now", {})
 
     def test_set_route_options(self):
-        self.assertEqual(self.check("set_route_options", {}), {"auto_restore": None, "route_on_start": None, "routes": None})
+        self.assertEqual(self.check("set_route_options", {}), {"auto_restore": None, "route_on_start": None, "reconnect_on_move": None,
+                                                           "routes": None})
         routes = [{"iface": "wlan0", "app": APP}, {"iface": "eth0", "app": APP, "restore": False, "network": "mist"}]
         clean = self.check("set_route_options", {"routes": routes, "route_on_start": True})
         self.assertEqual(clean["routes"][0], {"iface": "wlan0", "app": APP, "restore": True, "network": None})
@@ -175,8 +176,9 @@ class HelperDispatchTests(unittest.TestCase):
     def test_batch_adopt_passes_them_too(self):
         with mock.patch.object(server.engine, "adopt", return_value={}) as adopt:
             server._run_batch([{"op": "adopt", "iface": "wlan0", "app": APP, "restore": False, "network": "mist",
-                                "auto_restore": True}], USER)
-        self.assertEqual(adopt.call_args.kwargs, {"user": USER, "restore_flag": False, "network": "mist", "auto_restore": True})
+                                "auto_restore": True, "reconnect_on_move": False}], USER)
+        self.assertEqual(adopt.call_args.kwargs, {"user": USER, "restore_flag": False, "network": "mist",
+                                                  "auto_restore": True, "reconnect_on_move": False})
 
 
 class EngineRouteTests(unittest.TestCase):
@@ -263,7 +265,8 @@ class EngineRouteTests(unittest.TestCase):
         routes = [{"iface": "wlan0", "app": APP, "restore": False, "network": "mist"},
                   {"iface": "eth0", "app": APP, "restore": False, "network": None}]
         out = engine.set_route_options(user=USER, auto_restore=False, route_on_start=True, routes=routes)
-        self.assertEqual(out, {"settings": {"auto_restore": False, "route_on_start": True}, "routes": 2})
+        self.assertEqual(out, {"settings": {"auto_restore": False, "route_on_start": True, "reconnect_on_move": True},
+                               "routes": 2})
         self.assertEqual(sorted((r.uid, r.app) for r in self.st.saved_routes), [(1000, APP), (1000, APP), (2000, "/theirs")])
         self.assertEqual((self.st.bindings[0].restore, self.st.bindings[0].network), (False, "mist"))
         self.assertFalse(self.st.adoptions[0].restore)

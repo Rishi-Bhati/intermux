@@ -49,6 +49,21 @@ fn cancel() -> El {
     button("dialog-cancel", "Cancel", Button::Quiet, true, dismiss).autofocus()
 }
 
+/// What "Move without restarting" does to the connections the app has open, following the setting
+/// "Reconnect open connections when moving an app" (on until a snapshot says otherwise).
+fn move_note(state: &State) -> &'static str {
+    let reconnect = state
+        .snapshot
+        .as_ref()
+        .and_then(|s| s.settings.as_ref())
+        .is_none_or(|s| s.reconnect_on_move);
+    if reconnect {
+        "Move without restarting ends its open connections, so it reconnects on the new network."
+    } else {
+        "Move without restarting keeps its open connections on the old network until they close."
+    }
+}
+
 fn title(label: &str, detail: impl Into<String>) -> El {
     col()
         .gap(6.0)
@@ -155,7 +170,10 @@ pub(super) fn overlay(state: &State) -> El {
             let profiles = job.is_some_and(|job| job.app.supports_profiles());
             let plural = if *count == 1 { "process" } else { "processes" };
             card = card.label("Application already running")
-                .child(title("Application already running", format!("{name} has {count} running {plural}. Choose how it should use the new connection.")));
+                .child(title("Application already running", format!(
+                    "{name} has {count} running {plural}. Choose how it should use the new connection. {}",
+                    move_note(state)
+                )));
             let mut choices = vec![("running-close", "Close and reopen", "close")];
             if profiles {
                 choices.push(("running-separate", "Open separate profile", "separate"));
@@ -199,9 +217,14 @@ pub(super) fn overlay(state: &State) -> El {
             let binding = state.binding(key);
             let name = binding.map_or("The app", |b| b.name.as_str());
             let lane = state.lane_title(to);
+            let note = if binding.is_some_and(|b| b.offers("adopt")) {
+                format!(" {}", move_note(state))
+            } else {
+                String::new()
+            };
             let mut choice = card.label("Application running").child(title(
                 "Application running",
-                format!("{name} is running. Choose how it moves to {lane}."),
+                format!("{name} is running. Choose how it moves to {lane}.{note}"),
             ));
             let mut policies = vec![("move-close", "Close and reopen", "close")];
             if binding.is_some_and(|b| b.offers("adopt")) {

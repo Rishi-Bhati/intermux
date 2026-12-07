@@ -81,7 +81,7 @@ class CorruptFileTests(unittest.TestCase):
         data = routes.data_from_dict(raw)
         self.assertEqual([(r.app, r.running_choice, r.restore, r.network, r.limit) for r in data.routes],
                          [("/usr/bin/ok", "ask", True, "mist", {"down": 5.0, "up": None})])
-        self.assertEqual(data.settings, {"auto_restore": True, "route_on_start": True})
+        self.assertEqual(data.settings, {"auto_restore": True, "route_on_start": True, "reconnect_on_move": True})
         self.assertEqual((len(data.notices), data.last_notice_id), (1, 4))
 
 

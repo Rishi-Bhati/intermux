@@ -533,7 +533,8 @@ class MainActivity : Activity() {
 
     /** VPN consent first: the first route explains it in one line, then shows Android's dialog. */
     internal fun withSetup(then: () -> Unit) {
-        val needs = snap?.engine?.needsSetup ?: VpnConsent.missing(this)
+        // Android can withdraw the VPN permission behind the engine's back: always ask Android too.
+        val needs = snap?.engine?.needsSetup == true || VpnConsent.missing(this)
         if (!needs) return then()
         Overlays.setup(this) {
             busy = Words.busy("setup_engine", "", "", "")
@@ -638,8 +639,18 @@ class MainActivity : Activity() {
             core.vpn.retryAsync()
             say(TURNING_ON)
             main.postDelayed({ refreshNow() }, 1200)
+            // Never leave "Turning … on" up for good: say so when the VPN did not come up.
+            main.postDelayed({
+                if (status?.first == TURNING_ON) {
+                    status = null
+                    say("InterMux's VPN did not start. Try again, or check Android's VPN settings.", problem = true)
+                }
+            }, TURN_ON_TIMEOUT_MS)
         }
     }
+
+    /** The VPN permission is missing: from the engine's reason, or asked of Android directly. */
+    internal fun noConsent(s: Snap): Boolean = s.engine.vpnReason == "no_consent" || VpnConsent.missing(this)
 
     internal fun retry(route: Route) {
         withSetup {
@@ -717,6 +728,7 @@ class MainActivity : Activity() {
     companion object {
         const val POLL_MS = 2000L
         private const val TURNING_ON = "Turning InterMux's VPN on…"
+        private const val TURN_ON_TIMEOUT_MS = 10_000L
         const val OFFER_MS = 8000L
         const val WIDE_DP = 720
         private const val REQ_LOCATION = 7

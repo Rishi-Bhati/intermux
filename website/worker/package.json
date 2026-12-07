@@ -1,0 +1,20 @@
+{
+  "name": "intermux-newsletter-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --persist-to \"${IMX_DATA_DIR:-/run/media/rishi/1452477D5247629A/Users/Open/tests/intermux-newsletter/wrangler}\"",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "migrate:local": "wrangler d1 migrations apply intermux-newsletter --local --persist-to \"${IMX_DATA_DIR:-/run/media/rishi/1452477D5247629A/Users/Open/tests/intermux-newsletter/wrangler}\"",
+    "migrate:remote": "wrangler d1 migrations apply intermux-newsletter --remote",
+    "export:remote": "wrangler d1 export intermux-newsletter --remote --output \"${IMX_DATA_DIR:-/run/media/rishi/1452477D5247629A/Users/Open/tests/intermux-newsletter}/backups/intermux-$(date +%F).sql\"",
+    "hash-password": "node scripts/hash-password.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261205.1",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.171.1"
+  }
+}

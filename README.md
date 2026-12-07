@@ -56,6 +56,7 @@ InterMux includes both a desktop GUI and a full CLI. Version 2.2.1 is the stable
 - **Saved routes** survive closing the window, restarts and reboots. A saved app that is not running shows as Not running, with a **Start** button.
 - **Auto-restore** is a Settings switch, on by default. While a route's network is away, its apps' traffic is paused (it is never sent through another network) and the network shows "Waiting for <network>". When the same network comes back, the route is re-applied within seconds. The same Wi-Fi network on a renamed or replaced adapter takes the route over. With the switch off, routes are removed when their network goes away.
 - **Optional: route outside starts.** A switch routes saved apps even when they are started outside InterMux.
+- **Reconnect open connections when moving an app** is a Settings switch, on by default. When an app moves to another network, its open connections end and the app reconnects on the new network. Turn it off to keep downloads and SSH sessions going on the old network until they close.
 - **Remove route** in one click: the app keeps running on the default network. Undo or Ctrl+Z restores the route, and Settings has a Recently removed list.
 - **Drag and drop.** Drag an app onto another network card to move it, or onto the **Default network** zone to remove its route. Drag an app icon onto InterMux to route it: from the application menu, the task manager, the desktop or the file manager on Linux, or from Explorer, the desktop or the Start menu on Windows. Drop it on a network card to route it through that network, or anywhere else in the window to choose the network. This works on Wayland too (tested on KDE Plasma), as well as X11 and Windows.
 - **Move a running app without restarting it.** On Linux this works only when the app is alone in its route; otherwise use Close and reopen.
@@ -95,7 +96,8 @@ InterMux includes both a desktop GUI and a full CLI. Version 2.2.1 is the stable
 | `sysctl` | procps; DNS redirect inside namespaces | Yes |
 | `runuser` | util-linux; launches apps as your user | Yes |
 | `pkexec` | polkit; privilege prompt | Yes |
-| `nft` | nftables; routing a running app | Optional |
+| `nft` | nftables; routing a running app and ending open connections when an app moves | Yes |
+| `conntrack` | conntrack-tools; forgets the old connection entries when an app moves | Optional |
 | `curl` | public IP verification | Optional |
 | `tc` | iproute2 (`iproute-tc` on Fedora); bandwidth limits | Optional |
 | `xdg-open` | xdg-utils; opening links and folders | Optional |
@@ -108,10 +110,10 @@ Names are taken from the files in `packaging/` and from the hints printed by `in
 
 | Distribution | Runtime packages | Optional | Extra for building from source |
 |--------------|------------------|----------|--------------------------------|
-| Arch | `iproute2 iptables polkit util-linux procps-ng xdg-utils tk mpdecimal hicolor-icon-theme` | `nftables curl` | `pyinstaller` from the AUR for the PKGBUILD |
-| Debian / Ubuntu | `iproute2 iptables pkexec` (or `policykit-1`) `util-linux procps xdg-utils python3-tk` | `nftables curl` | `python3-tk python3-venv` |
-| Fedora | `iproute iptables-nft polkit util-linux procps-ng xdg-utils hicolor-icon-theme` | `nftables curl` | `python3-tkinter` |
-| openSUSE | `iproute2 iptables procps util-linux polkit xdg-utils` | `nftables curl` | `python3-tk` |
+| Arch | `iproute2 iptables nftables polkit util-linux procps-ng xdg-utils tk mpdecimal hicolor-icon-theme` | `curl conntrack-tools` | `pyinstaller` from the AUR for the PKGBUILD |
+| Debian / Ubuntu | `iproute2 iptables nftables pkexec` (or `policykit-1`) `util-linux procps xdg-utils python3-tk` | `curl conntrack` | `python3-tk python3-venv` |
+| Fedora | `iproute iptables-nft nftables polkit util-linux procps-ng xdg-utils hicolor-icon-theme` | `curl conntrack-tools` | `python3-tkinter` |
+| openSUSE | `iproute2 iptables nftables procps util-linux polkit xdg-utils` | `curl conntrack-tools` | `python3-tk` |
 
 There is no openSUSE package recipe in `packaging/`; the openSUSE names come from `install.sh`.
 
@@ -327,7 +329,7 @@ Passwordless mode is off by default. When it is on, any program running as you c
 
 - **Flatpak apps cannot be bound.** They run in their own sandbox; InterMux marks them as not bindable.
 - **Snap and Flatpak Firefox.** Opening a separate Firefox profile uses a profile directory that a Snap- or Flatpak-confined Firefox may not be able to read.
-- **Connections opened before a shift keep their old route.** "Shift current session" applies to connections the app opens afterwards; ones it already had open stay on the old route until they reconnect. Reload a page or reopen a tab to move it.
+- **Connections opened before a shift.** With **Reconnect open connections when moving an app** on (Settings, on by default), a shift, a move without restarting, a route taken off an app and the watcher's retarget or wait all end the app's open connections: TCP is reset (`ss -K`) and UDP/QUIC gets an ICMP port unreachable for a short window (2 minutes, only for the flows that were open), so the app reconnects on the new network. Turn the setting off to keep downloads and SSH sessions going on the old network until they close; they then stay on the old route until they reconnect.
 - **DNS in a routed running app.** Name lookups of an app routed with "Shift current session" use the system's normal route, not the chosen interface, so resolvers that only another link reaches keep working. The app's other traffic uses the chosen interface.
 - **Traffic is per interface namespace.** All apps bound to one interface share one namespace, so their DNS and bandwidth limit are shared too, and the speed on an app row is the namespace's speed. A shifted app has no counter of its own; its traffic is part of its interface's speed.
 - **A shifted app on an interface that went down.** Its new connections wait for a timeout instead of failing at once. Nothing leaks onto another interface.

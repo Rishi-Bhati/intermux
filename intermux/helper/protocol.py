@@ -184,6 +184,7 @@ _PARAM_SPECS: Dict[str, Dict[str, Tuple[Callable[[str, Any], Any], Any]]] = {
         "restore": (_v_bool, True),
         "network": (_v_network, None),
         "auto_restore": (_v_opt_bool, None),
+        "reconnect_on_move": (_v_opt_bool, None),
     },
     "stop_app": {
         "iface": (_v_iface, _REQUIRED),
@@ -206,6 +207,7 @@ _PARAM_SPECS: Dict[str, Dict[str, Tuple[Callable[[str, Any], Any], Any]]] = {
         "restore": (_v_bool, True),
         "network": (_v_network, None),
         "auto_restore": (_v_opt_bool, None),
+        "reconnect_on_move": (_v_opt_bool, None),
     },
     "release_adoption": {
         "id": (_v_adopt_id, _REQUIRED),
@@ -248,6 +250,7 @@ _PARAM_SPECS: Dict[str, Dict[str, Tuple[Callable[[str, Any], Any], Any]]] = {
     "set_route_options": {
         "auto_restore": (_v_opt_bool, None),
         "route_on_start": (_v_opt_bool, None),
+        "reconnect_on_move": (_v_opt_bool, None),
         "routes": (_v_route_list, None),
     },
     "restore_now": {

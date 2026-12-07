@@ -171,7 +171,7 @@ class SnapshotCompositionTests(unittest.TestCase):
             self.assertFalse(lanes["wlp9s0"]["can_set_dns"])
             statuses = {row["app"]: row["status"] for row in snap["bindings"]}
             self.assertEqual(statuses, {APP: "not_running", "/usr/bin/vlc": "not_running"})
-            self.assertEqual(snap["settings"], {"auto_restore": True, "route_on_start": False})
+            self.assertEqual(snap["settings"], {"auto_restore": True, "route_on_start": False, "reconnect_on_move": True})
             self.assertEqual((snap["recently_removed"], snap["notices"]), ([], []))
 
 
@@ -302,7 +302,7 @@ class OperationTests(unittest.TestCase):
         self.service.run("batch", gui_bridge._validate_args("batch", {"ops": [
             {"op": "bind", "iface": "wlan0", "app": APP, "running_policy": "adopt", "dns": ["1.1.1.1"]}]}))
         sent = self.calls[0][1][0]
-        self.assertEqual((sent["op"], sorted(sent)), ("adopt", ["app", "auto_restore", "iface", "network", "op", "restore"]))
+        self.assertEqual((sent["op"], sorted(sent)), ("adopt", ["app", "auto_restore", "iface", "network", "op", "reconnect_on_move", "restore"]))
 
     def test_a_failed_bind_leaves_an_error_on_the_row_but_a_question_does_not(self):
         self.batch_results = [{"ok": False, "error": {"code": "launch_failed", "message": "exited at once"}}]
@@ -412,7 +412,7 @@ class OperationTests(unittest.TestCase):
 
     def test_settings_are_saved_and_synced_only_when_root_has_something_to_hold(self):
         reply = self.service.run("set_settings", {"auto_restore": False})
-        self.assertEqual((reply["settings"], reply["synced"]), ({"auto_restore": False, "route_on_start": False}, False))
+        self.assertEqual((reply["settings"], reply["synced"]), ({"auto_restore": False, "route_on_start": False, "reconnect_on_move": True}, False))
         self.assertEqual(self.calls, [])
         reply = self.service.run("set_settings", {"route_on_start": True})
         self.assertTrue(reply["synced"])

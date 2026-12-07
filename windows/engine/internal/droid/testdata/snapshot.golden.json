@@ -247,6 +247,7 @@
   "running_by_flows": true,
   "settings": {
     "auto_restore": true,
+    "reconnect_on_move": true,
     "route_on_start": false
   },
   "sim_details": "ok",

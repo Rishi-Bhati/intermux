@@ -1,0 +1,37 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "intermux-newsletter",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "account_id": "1a03d3cc2ce43f055e1019c46aa677cf",
+  "workers_dev": true,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "intermux-newsletter",
+      "database_id": "141945d8-3152-40d2-bab4-3bf83e4978be",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
+  "vars": {
+    "MAIL_MODE": "outbox",
+    "MAIL_FROM": "InterMux <news@intermux.me>",
+    "MAIL_REPLY_TO": "hello@intermux.me",
+    "MAIL_FOOTER_ADDRESS": "InterMux, India",
+    "DAILY_SEND_LIMIT": "90",
+    "PUBLIC_SIGNUP": "on",
+    "SITE_ORIGIN": "https://intermux-newsletter.nagger.workers.dev",
+    "ENVIRONMENT": "production"
+  }
+}

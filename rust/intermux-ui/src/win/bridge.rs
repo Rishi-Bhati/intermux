@@ -697,7 +697,7 @@ impl Ctx {
     }
 
     /// `move_app`: `close` ends the app and starts it on the new lane; `adopt` moves it without
-    /// restarting.
+    /// restarting (in one engine step when a live route exists, so Wintun stays up).
     fn move_app(&self, args: &Value) -> Reply {
         let (iface, app, to) = (str_arg(args, "iface"), str_arg(args, "app"), str_arg(args, "to"));
         let network = self.ssid_of(to);
@@ -708,9 +708,44 @@ impl Ctx {
             }
             let status = self.status()?;
             let restore = self.store().find(iface, app).map_or(true, |r| r.restore);
+            let live = self.bindings_of(&status, app, Some(iface));
+            let pins: Vec<EngineBinding> = routes::pins_of(&status, &self.sid)
+                .into_iter()
+                .filter(|p| p.iface == iface && same_path(&p.app, app))
+                .cloned()
+                .collect();
+            if let Some(primary) = live.first() {
+                let (engine_restore, engine_network) = self.flags_for(restore, network.as_deref());
+                let params = engine_api::move_route_params(&primary.id, to, &pids, engine_restore, engine_network.as_deref());
+                let data = match self.engine("move_route", params) {
+                    Ok(data) => data,
+                    Err(error) => {
+                        let error = if is_network_error(&error) { network_missing(to) } else { error };
+                        self.set_route_error(iface, app, &error.message);
+                        return Err(error);
+                    }
+                };
+                self.move_saved(iface, to, app, network.clone());
+                for extra in live[1..].iter().chain(&pins) {
+                    self.unregister(extra);
+                }
+                self.sync_now();
+                self.remember(Item {
+                    app: app.into(),
+                    name: self.display_name(app),
+                    iface: to.into(),
+                    dns: String::new(),
+                });
+                self.save_route(to, app, restore, network, &Value::Null, &Value::Null);
+                return Ok(json!({"id": data["id"], "pids": pids, "warnings": []}));
+            }
             self.move_saved(iface, to, app, network);
-            self.drop_live(&status, iface, app);
-            return self.adopt(&json!({"iface": to, "app": app, "restore": restore}));
+            let reply = self.adopt(&json!({"iface": to, "app": app, "restore": restore}))?;
+            for pin in &pins {
+                self.unregister(pin);
+            }
+            self.sync_now();
+            return Ok(reply);
         }
         if iface != to {
             self.move_saved(iface, to, app, network);
@@ -796,6 +831,9 @@ impl Ctx {
             }
             if let Some(on) = args["route_on_start"].as_bool() {
                 store.settings.route_on_start = on;
+            }
+            if let Some(on) = args["reconnect_on_move"].as_bool() {
+                store.settings.reconnect_on_move = on;
             }
             store.settings_json()
         });

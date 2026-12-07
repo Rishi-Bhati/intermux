@@ -678,7 +678,10 @@ mod tests {
             daemon_connected: true,
             engine: &engine,
         });
-        assert_eq!(value["settings"], json!({"auto_restore": true, "route_on_start": true}));
+        assert_eq!(
+            value["settings"],
+            json!({"auto_restore": true, "route_on_start": true, "reconnect_on_move": true})
+        );
         assert_eq!(
             value["recently_removed"],
             json!([{"app": r"C:\Firefox\firefox.exe", "name": "firefox", "iface": "Wi-Fi", "network": "mist", "removed_at": 1_765_000_000}])
