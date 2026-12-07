@@ -49,7 +49,6 @@ Three are required before `/admin` can log anyone in.
 # 1. Admin password: generate the hash, keep the password in a password manager.
 node scripts/hash-password.mjs 'the password you choose'
 npx wrangler secret put ADMIN_PASSWORD_HASH      # paste the pbkdf2$... line
-
 # 2 and 3. Signing keys.
 openssl rand -base64 32 | npx wrangler secret put SESSION_SECRET
 openssl rand -base64 32 | npx wrangler secret put MANAGE_SECRET
@@ -57,6 +56,9 @@ openssl rand -base64 32 | npx wrangler secret put MANAGE_SECRET
 
 `MANAGE_SECRET` signs every unsubscribe and manage link in old emails. Do not rotate it
 without accepting that every link already sent will stop working.
+
+`hash-password.mjs` emits 100,000 PBKDF2 iterations on purpose: Workers WebCrypto rejects anything
+above 100,000, so a hash with the usual 210,000 would make every login fail with a 500.
 
 ## 4. Deploy
 
