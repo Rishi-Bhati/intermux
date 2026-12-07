@@ -22,7 +22,7 @@ from intermux.apps import firefox
 from intermux.errors import (ConflictError, InterMuxError, NotFoundError, PermissionDeniedError,
                              ValidationError)
 from intermux.system import adopt as adopt_sys
-from intermux.system import commands, firewall, netinfo, netns, procs, routing, shaping, traffic, wifi
+from intermux.system import commands, firewall, flows, netinfo, netns, procs, routing, shaping, traffic, wifi
 from intermux.system.session import UserInfo
 
 log = logging.getLogger("intermux.engine")
@@ -122,7 +122,7 @@ def bind(app_path: str, iface: str, *, user: UserInfo, env: Dict[str, str],
          keep_profile: Optional[str] = None,
          limit: Optional[Dict[str, Optional[float]]] = None,
          restore_flag: bool = True, network: Optional[str] = None,
-         auto_restore: Optional[bool] = None) -> Dict[str, Any]:
+         auto_restore: Optional[bool] = None, reconnect_on_move: Optional[bool] = None) -> Dict[str, Any]:
     """Set up the namespace plumbing for iface and launch app_path inside it; records the binding in state.
 
     dns is dnsconf.KEEP (keep the namespace's servers; automatic for a new one), dnsconf.AUTO (automatic)
@@ -170,7 +170,7 @@ def bind(app_path: str, iface: str, *, user: UserInfo, env: Dict[str, str],
         if running_policy == "adopt":
             try:
                 return adopt(iface, app_path, user=user, restore_flag=restore_flag, network=network,
-                             auto_restore=auto_restore)
+                             auto_restore=auto_restore, reconnect_on_move=reconnect_on_move)
             except NotFoundError as exc:
                 if exc.code != "not_running":
                     raise
@@ -212,7 +212,7 @@ def bind(app_path: str, iface: str, *, user: UserInfo, env: Dict[str, str],
     try:
         return _bind_plumbed(st, app_path, iface, interface, handler, subnet, ns, profile_mode,
                              user=user, env=env, restore_flag=restore_flag, network=network,
-                             auto_restore=auto_restore)
+                             auto_restore=auto_restore, reconnect_on_move=reconnect_on_move)
     except BaseException:
         _rollback_bind(st, iface, subnet, ns)
         raise
@@ -235,7 +235,8 @@ def _rollback_bind(st: state.State, iface: str, subnet: ipaddress.IPv4Network, n
 def _bind_plumbed(st: state.State, app_path: str, iface: str, interface: netinfo.Interface, handler: Any,
                   subnet: ipaddress.IPv4Network, ns: str, profile_mode: str, *, user: UserInfo,
                   env: Dict[str, str], restore_flag: bool = True, network: Optional[str] = None,
-                  auto_restore: Optional[bool] = None) -> Dict[str, Any]:
+                  auto_restore: Optional[bool] = None,
+                  reconnect_on_move: Optional[bool] = None) -> Dict[str, Any]:
     host_v, ns_v = netns.veth_names(iface)
     gateway = interface.gateways[0] if interface.gateways else None
     host_addr = subnets.host_ip(subnet)
@@ -302,7 +303,7 @@ def _bind_plumbed(st: state.State, app_path: str, iface: str, interface: netinfo
     )
     st.bindings = [b for b in st.bindings if not (b.iface == iface and b.app == app_path)]
     st.bindings.append(binding)
-    _remember_route(st, user.uid, iface, app_path, restore_flag, network, auto_restore)
+    _remember_route(st, user.uid, iface, app_path, restore_flag, network, auto_restore, reconnect_on_move)
     state.save_state(st, config.STATE_FILE)
     return {"binding": asdict(binding), "pid": proc.pid, "log_path": log_path, "warnings": warnings}
 
@@ -530,6 +531,9 @@ def _bind_again(app: str, iface: str, *, user: UserInfo, env: Dict[str, str], po
                             data=exc.data) from exc
 
 
+_KEEP_OLD_WARNING = "connections the app already had open keep their old route until they close; new connections use "
+
+
 def _move_adoption(iface: str, app: str, to: str, *, user: UserInfo, restore_flag: bool,
                    network: Optional[str]) -> Dict[str, Any]:
     """Move a running app without restarting it: an adoption just points at another interface."""
@@ -554,8 +558,16 @@ def _move_adoption(iface: str, app: str, to: str, *, user: UserInfo, restore_fla
         a.iface, a.egress, a.paused, a.network, a.restore = to, None, False, network, restore_flag
     _drop_saved(st, user.uid, iface, app)
     st.upsert_saved_route(user.uid, to, app, restore_flag, network)
+    warnings: List[str] = []
+    for a in mine:
+        warnings += _reset_adoption(st, a)
     state.save_state(st, config.STATE_FILE)
-    return {"moved_from": iface, "adoption": asdict(mine[0]), "moved_pids": list(mine[0].pids)}
+    result = {"moved_from": iface, "adoption": asdict(mine[0]), "moved_pids": list(mine[0].pids)}
+    if warnings:
+        result["warnings"] = warnings
+    elif not _reconnect_wanted(st, [user.uid]):
+        result["warnings"] = [_KEEP_OLD_WARNING + to]
+    return result
 
 
 def _move_namespace_route(st: state.State, binding: state.Binding, to: str, *, user: UserInfo,
@@ -589,11 +601,12 @@ def _move_namespace_route(st: state.State, binding: state.Binding, to: str, *, u
     _apply_lane(st, binding.iface)
     _drop_saved(st, user.uid, lane, binding.app)
     st.upsert_saved_route(user.uid, to, binding.app, restore_flag, network)
+    warnings = _reset_lane(st, [binding])
+    if not _reconnect_wanted(st, [user.uid]):
+        warnings = [_KEEP_OLD_WARNING + to]
     state.save_state(st, config.STATE_FILE)
     return {"moved_from": lane, "live": True, "binding": asdict(binding),
-            "moved_pids": _binding_pids(st, binding, user.uid),
-            "warnings": ["connections the app already had open keep their old route until they reconnect; "
-                         "new connections use " + to]}
+            "moved_pids": _binding_pids(st, binding, user.uid), "warnings": warnings}
 
 
 def move_app(iface: str, app: str, to: str, *, user: UserInfo, env: Dict[str, str],
@@ -752,6 +765,8 @@ def refresh_routes(full: bool = True) -> Dict[str, Any]:
         if _safe(routing.ensure_policy, net, dev, table, config.PRIORITY_BASE + index, gateway, host_v):
             refreshed.append(iface)
             log.info("re-added the policy route for %s via %s", iface, gateway)
+    if st.flow_resets and _expire_flow_resets(st):
+        state.save_state(st, config.STATE_FILE)
     return {"refreshed": refreshed}
 
 
@@ -834,6 +849,7 @@ def reset(kill_apps: bool = False, uid: Optional[int] = None) -> Dict[str, Any]:
     # The global sweep has no owner information and would delete live foreign adoption rules.
     if not kept_adoptions:
         _safe(adopt_sys.sweep_leftovers)
+        _safe(flows.drop_window, None)
 
     kept_ifaces = kept_ifaces_all
     kept_state = state.State(
@@ -848,6 +864,8 @@ def reset(kill_apps: bool = False, uid: Optional[int] = None) -> Dict[str, Any]:
         saved_routes=[r for r in st.saved_routes if uid is not None and r.uid != uid],
         events=st.events,
         last_event_id=st.last_event_id,
+        flow_resets={key: until for key, until in st.flow_resets.items()
+                     if (key == state.RESET_HOST_KEY and kept_adoptions) or key[len("ns:"):] in busy},
     )
     state.save_state(kept_state, config.STATE_FILE)
     return {"namespaces": [ns for ns in namespaces if ns not in busy], "veths": veths,
@@ -887,8 +905,10 @@ def filter_host_netns(table: Sequence[procs.Proc], pids: Sequence[int], host_net
 
 
 def adopt(iface: str, app: str, *, user: UserInfo, restore_flag: bool = True, network: Optional[str] = None,
-          auto_restore: Optional[bool] = None) -> Dict[str, Any]:
-    """Move the running app's processes into a cgroup whose traffic is routed out of iface."""
+          auto_restore: Optional[bool] = None, reconnect_on_move: Optional[bool] = None) -> Dict[str, Any]:
+    """Move the running app's processes into a cgroup whose traffic is routed out of iface. With the user's
+    "reconnect on move" setting on (the default), the connections the app already has open are ended so it
+    reconnects through iface; with it off they keep their old route until they close."""
     interface = _find_interface(iface)
     if not interface.bindable:
         raise ConflictError(f"interface {iface} cannot be bound (needs an up IPv4 address and a default route)",
@@ -970,7 +990,9 @@ def adopt(iface: str, app: str, *, user: UserInfo, restore_flag: bool = True, ne
         restore=restore_flag, network=network,
     )
     st.adoptions.append(record)
-    _remember_route(st, user.uid, iface, app, restore_flag, network, auto_restore)
+    _remember_route(st, user.uid, iface, app, restore_flag, network, auto_restore, reconnect_on_move)
+    reconnect = st.setting(user.uid, "reconnect_on_move")
+    reset_warnings = _reset_host_flows(st, list(moved)) if reconnect else []
     try:
         state.save_state(st, config.STATE_FILE)
     except Exception as exc:
@@ -978,9 +1000,12 @@ def adopt(iface: str, app: str, *, user: UserInfo, restore_flag: bool = True, ne
         rollback()
         raise ConflictError(f"could not record the routing of {os.path.basename(app)}: {exc}",
                             code="adopt_failed") from exc
-    warnings = ["connections the app already had open keep their old route until they reconnect; "
-                "new connections use " + iface,
-                "DNS lookups use the system's normal route"]
+    warnings = ["DNS lookups use the system's normal route"]
+    if reconnect:
+        warnings += reset_warnings
+    else:
+        warnings.insert(0, "connections the app already had open keep their old route until they reconnect; "
+                           "new connections use " + iface)
     left = [pid for pid in pids if pid not in moved and _real_uid(pid) == user.uid]
     if left:
         warnings.append(f"{len(left)} process(es) of the app could not be moved and keep the old route "
@@ -1313,12 +1338,15 @@ REMOVED_WAIT = 2.0
 
 
 def _remember_route(st: state.State, uid: int, iface: str, app: str, restore_flag: bool,
-                    network: Optional[str], auto_restore: Optional[bool]) -> None:
+                    network: Optional[str], auto_restore: Optional[bool],
+                    reconnect_on_move: Optional[bool] = None) -> None:
     """Keep what the watcher needs about the route a user just made: its restore flag and network, and
-    the user's auto_restore setting. Everything here came from the user: it was validated by the helper."""
+    the user's auto_restore and reconnect_on_move settings. Everything here came from the user: it was
+    validated by the helper."""
     st.upsert_saved_route(uid, iface, app, restore_flag, network)
-    if auto_restore is not None:
-        st.user_settings.setdefault(str(uid), {})["auto_restore"] = auto_restore
+    for key, value in (("auto_restore", auto_restore), ("reconnect_on_move", reconnect_on_move)):
+        if value is not None:
+            st.user_settings.setdefault(str(uid), {})[key] = value
 
 
 def _refuse_released_lane(st: state.State, iface: str) -> None:
@@ -1406,6 +1434,75 @@ def _write_lane_dns(iface: str, net: ipaddress.IPv4Network, servers: List[str]) 
                               str(subnets.ns_ip(net)), firewall.iptables_cmd())
 
 
+# ---------------------------------------------------------------------------
+# Open connections when a route moves ("Reconnect open connections when moving an app")
+# ---------------------------------------------------------------------------
+
+def _reconnect_wanted(st: state.State, uids: Sequence[Optional[int]]) -> bool:
+    """Whether one of these users keeps "reconnect open connections when moving an app" on (the default)."""
+    return any(st.setting(uid if uid is not None else -1, "reconnect_on_move") for uid in uids)
+
+
+def _reset_done(st: state.State, key: str, result: flows.ResetResult) -> List[str]:
+    if result.flows:
+        st.flow_resets[key] = time.time() + flows.WINDOW + 5
+        log.info("reset %d open connection(s) (%s)", result.flows, key)
+    return list(result.warnings)
+
+
+def _reset_host_flows(st: state.State, pids: Sequence[int]) -> List[str]:
+    """End the open connections of an adopted app (its pids) so it reconnects on the route it has now. Never
+    raises: a failed reset is a warning, the move itself has worked."""
+    if not pids:
+        return []
+    try:
+        return _reset_done(st, state.RESET_HOST_KEY, flows.reset_host_flows(pids))
+    except (InterMuxError, OSError) as exc:
+        log.warning("cannot reset open connections: %s", getattr(exc, "message", exc))
+        return ["connections the app already had open could not be reset; they may keep their old route "
+                "until they reconnect"]
+
+
+def _reset_namespace_flows(st: state.State, ns: str) -> List[str]:
+    """End the open connections inside a namespace app's network (see _reset_host_flows)."""
+    try:
+        return _reset_done(st, f"ns:{ns}", flows.reset_namespace_flows(ns))
+    except (InterMuxError, OSError) as exc:
+        log.warning("cannot reset open connections in %s: %s", ns, getattr(exc, "message", exc))
+        return ["connections the app already had open could not be reset; they may keep their old route "
+                "until they reconnect"]
+
+
+def _reset_adoption(st: state.State, a: state.Adoption, pids: Optional[Sequence[int]] = None) -> List[str]:
+    """Reset an adopted app's connections when its owner wants that. `pids` when the group is already gone."""
+    if not _reconnect_wanted(st, [a.uid]):
+        return []
+    return _reset_host_flows(st, adopt_sys.read_group_pids(a.group) if pids is None else pids)
+
+
+def _reset_lane(st: state.State, bindings: Sequence[state.Binding]) -> List[str]:
+    """Reset the connections of the app(s) in a lane's namespace when an owner wants that."""
+    if not bindings or not _reconnect_wanted(st, [b.uid for b in bindings]):
+        return []
+    return _reset_namespace_flows(st, bindings[0].namespace)
+
+
+def _expire_flow_resets(st: state.State, now: Optional[float] = None) -> bool:
+    """Delete the reject tables whose window has ended. True when the state changed."""
+    now = time.time() if now is None else now
+    changed = False
+    for key, until in list(st.flow_resets.items()):
+        if until > now:
+            continue
+        if key == state.RESET_HOST_KEY:
+            _safe(flows.drop_window, None)
+        elif netns.namespace_exists(key[len("ns:"):]):
+            _safe(flows.drop_window, key[len("ns:"):])
+        del st.flow_resets[key]
+        changed = True
+    return changed
+
+
 def _drop_saved(st: state.State, uid: int, iface: str, app: str) -> None:
     st.saved_routes = [r for r in st.saved_routes if not (r.uid == uid and r.iface == iface and r.app == app)]
 
@@ -1431,6 +1528,7 @@ def _release_binding(st: state.State, binding: state.Binding) -> str:
     binding.released = True
     st.egress[binding.iface] = state.DEFAULT_EGRESS
     _apply_lane(st, binding.iface)
+    _reset_lane(st, [binding])
     return "released"
 
 
@@ -1446,12 +1544,14 @@ def remove_route(iface: str, app: str, *, user: UserInfo) -> Dict[str, Any]:
         if a.uid != user.uid:
             continue
         owned = {p.pid for p in procs.list_procs() if p.uid == user.uid}
-        _release_plumbing(a, [p for p in adopt_sys.read_group_pids(a.group) if p in owned])
+        members = [p for p in adopt_sys.read_group_pids(a.group) if p in owned]
+        _release_plumbing(a, members)
         if adopt_sys.read_group_pids(a.group):
             outcome.append("still_running")
         else:
             st.adoptions = [x for x in st.adoptions if x.id != a.id]
             outcome.append("released")
+        _reset_adoption(st, a, members)
     binding = st.find_binding(iface, app)
     if binding is not None:
         _check_binding_owner(binding, user.uid)
@@ -1482,6 +1582,7 @@ def restore_route(iface: str, app: str, *, user: UserInfo, restore_flag: bool = 
         else:
             st.egress.pop(binding.iface, None)
         _apply_lane(st, binding.iface)
+        _reset_lane(st, [binding])
         _remember_route(st, user.uid, iface, app, binding.restore, binding.network, None)
         state.save_state(st, config.STATE_FILE)
         return {"restored": "namespace"}
@@ -1489,12 +1590,14 @@ def restore_route(iface: str, app: str, *, user: UserInfo, restore_flag: bool = 
 
 
 def set_route_options(*, user: UserInfo, auto_restore: Optional[bool] = None, route_on_start: Optional[bool] = None,
+                      reconnect_on_move: Optional[bool] = None,
                       routes: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Store the user's route settings, and, when `routes` is given, replace the user's list of saved routes
     (what route_on_start matches) and update the flags of the routes that are live."""
     st = state.load_state(config.STATE_FILE)
     mine = st.user_settings.setdefault(str(user.uid), {})
-    for key, value in (("auto_restore", auto_restore), ("route_on_start", route_on_start)):
+    for key, value in (("auto_restore", auto_restore), ("route_on_start", route_on_start),
+                       ("reconnect_on_move", reconnect_on_move)):
         if value is not None:
             mine[key] = value
     if routes is not None:
@@ -1587,18 +1690,21 @@ def restore_pass(*, gone: Optional[Dict[Any, float]] = None, now: Optional[float
             else:
                 st.egress[iface] = usual
             _apply_lane(st, iface, current)
+            _reset_lane(st, bs)
             for b in bs:
                 note("restored", b.uid, home, b.app, b.app_name, b.network)
             changed = True
         elif plan.kind == restore.RETARGET and cur != plan.dev:
             st.egress[iface] = plan.dev or ""
             _apply_lane(st, iface, current)
+            _reset_lane(st, bs)
             for b in bs:
                 note("restored", b.uid, home, b.app, b.app_name, b.network)
             changed = True
         elif plan.kind == restore.PAUSED and cur != "":
             st.egress[iface] = ""
             _apply_lane(st, iface, current)
+            _reset_lane(st, bs)
             for b in bs:
                 note("paused", b.uid, home, b.app, b.app_name, b.network)
             changed = True
@@ -1609,6 +1715,7 @@ def restore_pass(*, gone: Optional[Dict[Any, float]] = None, now: Optional[float
                 _drop_saved(st, b.uid if b.uid is not None else -1, home, b.app)
                 note("removed", b.uid, home, b.app, b.app_name, b.network)
             _apply_lane(st, iface, current)
+            _reset_lane(st, bs)
             changed = True
 
     for a in watched:
@@ -1627,17 +1734,21 @@ def restore_pass(*, gone: Optional[Dict[Any, float]] = None, now: Optional[float
                 if a.paused or a.egress != new_egress:
                     a.paused, a.egress = False, new_egress
                     _adoption_apply(a, dev, current)
+                    _reset_adoption(st, a)
                     note("restored", a.uid, a.iface, a.app, a.app_name, a.network)
                     changed = True
             elif plan.kind == restore.PAUSED and not a.paused:
                 adopt_sys.pause_policy(a.slot)
                 a.paused = True
+                _reset_adoption(st, a)
                 note("paused", a.uid, a.iface, a.app, a.app_name, a.network)
                 changed = True
             elif plan.kind == restore.REMOVE:
-                _release_plumbing(a, adopt_sys.read_group_pids(a.group))
+                members = adopt_sys.read_group_pids(a.group)
+                _release_plumbing(a, members)
                 if not adopt_sys.read_group_pids(a.group):
                     st.adoptions = [x for x in st.adoptions if x.id != a.id]
+                _reset_adoption(st, a, members)
                 _drop_saved(st, a.uid, a.iface, a.app)
                 note("removed", a.uid, a.iface, a.app, a.app_name, a.network)
                 changed = True

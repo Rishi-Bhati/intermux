@@ -99,10 +99,12 @@ def _run_batch(ops: Sequence[Dict[str, Any]], user: "session.UserInfo") -> list:
                     restore_flag=op.get("restore", True),
                     network=op.get("network"),
                     auto_restore=op.get("auto_restore"),
+                    reconnect_on_move=op.get("reconnect_on_move"),
                 )
             else:
                 data = engine.adopt(op["iface"], op["app"], user=user, restore_flag=op.get("restore", True),
-                                    network=op.get("network"), auto_restore=op.get("auto_restore"))
+                                    network=op.get("network"), auto_restore=op.get("auto_restore"),
+                                    reconnect_on_move=op.get("reconnect_on_move"))
             results.append({"ok": True, "data": data})
         except InterMuxError as exc:
             log.warning("batch %s %s failed: %s", kind, target, exc.message)
@@ -135,6 +137,7 @@ def _dispatch(action: str, params: Dict[str, Any], user: Optional["session.UserI
                 restore_flag=params["restore"],
                 network=params["network"],
                 auto_restore=params["auto_restore"],
+                reconnect_on_move=params["reconnect_on_move"],
             )
         if action == "stop_app":
             return engine.stop_app(params["iface"], params["app"], uid=user.uid)
@@ -150,7 +153,8 @@ def _dispatch(action: str, params: Dict[str, Any], user: Optional["session.UserI
             return engine.verify(params["iface"])
         if action == "adopt":
             return engine.adopt(params["iface"], params["app"], user=user, restore_flag=params["restore"],
-                                network=params["network"], auto_restore=params["auto_restore"])
+                                network=params["network"], auto_restore=params["auto_restore"],
+                                reconnect_on_move=params["reconnect_on_move"])
         if action == "release_adoption":
             return engine.release_adoption(params["id"], user=user)
         if action == "set_dns":
@@ -176,7 +180,8 @@ def _dispatch(action: str, params: Dict[str, Any], user: Optional["session.UserI
             return engine.restore_route(params["iface"], params["app"], user=user)
         if action == "set_route_options":
             return engine.set_route_options(user=user, auto_restore=params["auto_restore"],
-                                            route_on_start=params["route_on_start"], routes=params["routes"])
+                                            route_on_start=params["route_on_start"],
+                                            reconnect_on_move=params["reconnect_on_move"], routes=params["routes"])
         if action == "restore_now":
             return engine.restore_now(params["iface"], user=user)
     raise ValidationError("unknown action")
