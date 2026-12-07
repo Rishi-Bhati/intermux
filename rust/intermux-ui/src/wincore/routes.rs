@@ -622,6 +622,12 @@ mod tests {
         assert!(store.routes[0].restore);
         assert_eq!(store.routes[0].dns, json!("keep"));
         assert_eq!(store.settings, Settings::default());
+        // A store written before the setting existed reconnects on move (the default is on).
+        let old = Store::parse(r#"{"settings":{"auto_restore":false,"route_on_start":true}}"#).unwrap();
+        assert_eq!(old.settings, Settings { auto_restore: false, route_on_start: true, reconnect_on_move: true });
+        let off = Store::parse(r#"{"settings":{"reconnect_on_move":false}}"#).unwrap();
+        assert!(!off.settings.reconnect_on_move);
+        assert_eq!(off.settings_json()["reconnect_on_move"], false);
     }
 
     #[test]

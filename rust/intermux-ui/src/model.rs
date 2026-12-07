@@ -238,6 +238,8 @@ pub fn status_word(binding: &Binding, lane_title: &str) -> String {
 pub struct Settings {
     pub auto_restore: bool,
     pub route_on_start: bool,
+    /// End an app's open connections when it moves, so it reconnects on the new network.
+    pub reconnect_on_move: bool,
 }
 
 impl Default for Settings {
@@ -245,6 +247,7 @@ impl Default for Settings {
         Self {
             auto_restore: true,
             route_on_start: false,
+            reconnect_on_move: true,
         }
     }
 }
@@ -2570,7 +2573,7 @@ mod tests {
             "recently_removed": [{"app": "a", "name": "A", "iface": "x", "removed_at": 1765000000}],
         });
         let snapshot: Snapshot = serde_json::from_value(new).unwrap();
-        assert_eq!(snapshot.settings, Some(Settings { auto_restore: false, route_on_start: false }));
+        assert_eq!(snapshot.settings, Some(Settings { auto_restore: false, route_on_start: false, reconnect_on_move: true }));
         assert_eq!(snapshot.interfaces[0].title(), "mist");
         assert!(snapshot.interfaces[0].dns_editable());
         assert!(!snapshot.interfaces[0].limit_editable());

@@ -39,7 +39,7 @@ HELPER_OPS = {
 ROUTE_OPS = {"remove_route", "restore_route", "forget_route", "start_app", "set_settings",
              "set_route_options", "restore_now"}
 # What the bridge, not the window, supplies to the helper: the window may not choose them.
-BRIDGE_ONLY = ("env", "network", "auto_restore")
+BRIDGE_ONLY = ("env", "network", "auto_restore", "reconnect_on_move")
 EMPTY_OPS = {"apps", "vpn_list", "save_report", "open_report"}
 READ_OPS = {"apps", "resolve_app", "running_apps", "vpn_list"}
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
@@ -121,7 +121,7 @@ def _validate_args(op: str, args: dict) -> dict:
         _fields(args, "iface")
         _helper_args("restore_now", args)
     elif op == "set_settings":
-        extra = args.keys() - {"auto_restore", "route_on_start"}
+        extra = args.keys() - {"auto_restore", "route_on_start", "reconnect_on_move"}
         if extra:
             raise ValidationError("unknown argument: " + min(extra))
         if not all(isinstance(value, bool) for value in args.values()):
@@ -623,6 +623,7 @@ class _Service:
                     op["env"] = env
             op["network"] = ssids.get(op["iface"])
             op["auto_restore"] = data.settings["auto_restore"]
+            op["reconnect_on_move"] = data.settings["reconnect_on_move"]
             prepared.append(op)
         return prepared
 
@@ -693,6 +694,7 @@ class _Service:
         try:
             helper_client.call("set_route_options", {
                 "auto_restore": data.settings["auto_restore"], "route_on_start": data.settings["route_on_start"],
+                "reconnect_on_move": data.settings["reconnect_on_move"],
                 "routes": [{"iface": r.iface, "app": r.app, "restore": r.restore, "network": r.network}
                            for r in data.routes]})
             return True
@@ -785,7 +787,7 @@ class _Service:
             d.settings.update(changes)
         store().edit(change)
         data = store().read()
-        synced = self._sync_root(data, force="route_on_start" in changes)
+        synced = self._sync_root(data, force="route_on_start" in changes or "reconnect_on_move" in changes)
         self._snapshot_dirty.set()
         return {"settings": dict(data.settings), "synced": synced}
 

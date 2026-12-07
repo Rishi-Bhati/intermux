@@ -45,6 +45,7 @@ class ValidRequestTests(unittest.TestCase):
                 "restore": True,
                 "network": None,
                 "auto_restore": None,
+                "reconnect_on_move": None,
             },
         )
 
@@ -381,7 +382,7 @@ class AdoptActionTests(unittest.TestCase):
         self.assertEqual(params["ops"][0]["running_policy"], "separate")
         self.assertEqual(params["ops"][0]["env"], {})
         self.assertEqual(params["ops"][1], {"op": "adopt", "iface": "wlan0", "app": "/usr/bin/y", "restore": True,
-                                            "network": None, "auto_restore": None})
+                                            "network": None, "auto_restore": None, "reconnect_on_move": None})
 
     def test_batch_rejects_bad_input(self):
         good = {"op": "bind", "iface": "eth0", "app": "/usr/bin/x"}
@@ -408,7 +409,7 @@ class AdoptActionTests(unittest.TestCase):
         action, params = validate_request(req("adopt", {"iface": "wlan0", "app": "/usr/bin/firefox"}))
         self.assertEqual(action, "adopt")
         self.assertEqual(params, {"iface": "wlan0", "app": "/usr/bin/firefox", "restore": True, "network": None,
-                                  "auto_restore": None})
+                                  "auto_restore": None, "reconnect_on_move": None})
 
     def test_adopt_rejects_bad_params(self):
         for params in ({"iface": "wlan0"}, {"app": "/usr/bin/x"}, {"iface": "a b", "app": "/usr/bin/x"},

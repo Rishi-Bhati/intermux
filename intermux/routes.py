@@ -31,7 +31,7 @@ MAX_REMOVED = 20
 MAX_NOTICES = 10
 MAX_RECENT = 20
 RUNNING_CHOICES = ("ask", "close", "adopt", "separate")
-DEFAULT_SETTINGS = {"auto_restore": True, "route_on_start": False}
+DEFAULT_SETTINGS = {"auto_restore": True, "route_on_start": False, "reconnect_on_move": True}
 _IFACE_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,15}$")
 KINDS = ("wifi", "ethernet", "usb", "bluetooth", "mobile", "vpn", "virtual", "other")
 

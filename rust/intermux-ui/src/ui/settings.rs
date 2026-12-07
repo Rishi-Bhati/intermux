@@ -342,6 +342,7 @@ fn saved_routes(state: &State, enabled: bool) -> El {
     let Settings {
         auto_restore,
         route_on_start,
+        reconnect_on_move,
     } = settings;
     // Before the first snapshot the values are unknown: show both off.
     let known = state.snapshot.is_some();
@@ -369,6 +370,19 @@ fn saved_routes(state: &State, enabled: bool) -> El {
                 s.request("set_settings", json!({"route_on_start": !route_on_start}));
                 if let Some(settings) = s.snapshot.as_mut().and_then(|s| s.settings.as_mut()) {
                     settings.route_on_start = !route_on_start;
+                }
+            },
+        ),
+        switch_row(
+            "setting-reconnect-on-move",
+            "Reconnect open connections when moving an app",
+            "Open connections end and the app reconnects on its new network. Turn off to keep downloads and SSH sessions going on the old network until they close.",
+            known && reconnect_on_move,
+            ready,
+            move |s| {
+                s.request("set_settings", json!({"reconnect_on_move": !reconnect_on_move}));
+                if let Some(settings) = s.snapshot.as_mut().and_then(|s| s.settings.as_mut()) {
+                    settings.reconnect_on_move = !reconnect_on_move;
                 }
             },
         ),
@@ -789,6 +803,7 @@ pub(super) fn scene_empty(s: &mut State) {
     snapshot.settings = Some(Settings {
         auto_restore: true,
         route_on_start: true,
+        reconnect_on_move: true,
     });
     s.snapshot = Some(snapshot);
 }
@@ -956,6 +971,11 @@ mod tests {
         let sent = requests_of(&requests);
         let set = sent.iter().find(|r| r.op == "set_settings").expect("settings sent");
         assert_eq!(set.args, json!({"auto_restore": false}));
+        click(&mut runtime, "setting-reconnect-on-move");
+        let sent = requests_of(&requests);
+        let set = sent.iter().rev().find(|r| r.op == "set_settings").expect("settings sent");
+        assert_eq!(set.args, json!({"reconnect_on_move": false}));
+        assert!(!runtime.state.snapshot.as_ref().unwrap().settings.as_ref().unwrap().reconnect_on_move);
         click(&mut runtime, "setting-route-on-start");
         let sent = requests_of(&requests);
         let set = sent.iter().find(|r| r.op == "set_settings").expect("settings sent");

@@ -108,7 +108,9 @@ MAX_EVENTS = 50
 MAX_SAVED_ROUTES = 400
 EVENT_KINDS = ("paused", "restored", "removed")
 DEFAULT_EGRESS = "*default"      # egress value of a lane whose apps were taken off their route
-USER_SETTING_KEYS = ("auto_restore", "route_on_start")
+USER_SETTING_KEYS = ("auto_restore", "route_on_start", "reconnect_on_move")
+DEFAULT_ON_SETTINGS = ("auto_restore", "reconnect_on_move")   # the others default to off
+RESET_HOST_KEY = "host"          # flow_resets key of the host table; a namespace uses "ns:<name>"
 
 
 @dataclass
@@ -128,6 +130,9 @@ class State:
     saved_routes: List[SavedRoute] = field(default_factory=list)
     events: List[Event] = field(default_factory=list)
     last_event_id: int = 0
+    # Reject windows for open connections that were reset on a move: key (RESET_HOST_KEY or "ns:<namespace>")
+    # -> epoch seconds when the window has ended and its table can be deleted.
+    flow_resets: Dict[str, float] = field(default_factory=dict)
 
     def forget_iface(self, iface: str) -> None:
         """Drop everything kept per interface once its namespace is gone."""
@@ -137,9 +142,9 @@ class State:
         self.egress.pop(iface, None)
 
     def setting(self, uid: int, key: str) -> bool:
-        """A user's route setting; auto_restore defaults to on, route_on_start to off."""
+        """A user's route setting; auto_restore and reconnect_on_move default to on, route_on_start to off."""
         value = self.user_settings.get(str(uid), {}).get(key)
-        return value if isinstance(value, bool) else key == "auto_restore"
+        return value if isinstance(value, bool) else key in DEFAULT_ON_SETTINGS
 
     def add_event(self, uid: int, kind: str, iface: str, app: str, name: str, network: Optional[str]) -> Event:
         self.last_event_id += 1
@@ -225,7 +230,24 @@ def state_from_dict(data: Dict[str, Any]) -> State:
         saved_routes=_saved_routes_from_list(data.get("saved_routes")),
         events=events,
         last_event_id=max(last_event_id, max((e.id for e in events), default=0)),
+        flow_resets=_flow_resets_from_dict(data.get("flow_resets")),
     )
+
+
+_FLOW_RESET_KEY_RE = re.compile(r"^(host|ns:ns_[0-9a-f]{8})$")
+
+
+def _flow_resets_from_dict(raw: Any) -> Dict[str, float]:
+    found: Dict[str, float] = {}
+    if not isinstance(raw, dict):
+        return found
+    for key, until in raw.items():
+        if (isinstance(key, str) and _FLOW_RESET_KEY_RE.match(key) and isinstance(until, (int, float))
+                and not isinstance(until, bool) and until >= 0):
+            found[key] = float(until)
+        else:
+            log.warning("ignoring malformed flow reset entry: %r -> %r", key, until)
+    return found
 
 
 def valid_network_name(value: Any) -> bool:

@@ -841,6 +841,11 @@ mod tests {
         assert_eq!(request("set_settings", json!({"auto_restore": false})).unwrap().args, json!({"auto_restore": false}));
         assert_eq!(request("set_settings", json!({"reconnect_on_move": false})).unwrap().args, json!({"reconnect_on_move": false}));
         assert_eq!(request("set_settings", json!({})).unwrap().args, json!({}));
+        assert_eq!(
+            request("set_settings", json!({"reconnect_on_move": false})).unwrap().args,
+            json!({"reconnect_on_move": false})
+        );
+        assert!(request("set_settings", json!({"reconnect_on_move": 0})).is_err());
         assert!(request("set_settings", json!({"auto_restore": "no"})).is_err());
         assert!(request("set_settings", json!({"reconnect_on_move": "no"})).is_err());
         assert!(request("set_settings", json!({"other": true})).is_err());

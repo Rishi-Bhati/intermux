@@ -41,7 +41,8 @@ _TOOL_SPECS: Tuple[Tuple[str, bool, str, str, Dict[str, str]], ...] = (
     ("pkexec", True, "graphical privilege prompt", "policykit-1",
      {"pacman": "polkit", "dnf": "polkit", "zypper": "polkit", "apk": "polkit"}),
     ("curl", False, "public IP verification", "curl", {}),
-    ("nft", False, "route an already running app (shift current session)", "nftables", {}),
+    # nft routes an already running app and ends an app's open connections when it moves.
+    ("nft", True, "route a running app; reconnect open connections when an app moves", "nftables", {}),
     ("xdg-open", False, "open links and folders", "xdg-utils", {}),
     ("tc", False, "bandwidth limits per interface", "iproute2", {"dnf": "iproute-tc"}),
 )

@@ -12,14 +12,14 @@ url="https://github.com/Rishi-Bhati/intermux"
 license=('MIT')
 # tk (with the X11 libraries it pulls in) and mpdecimal: the PyInstaller bundle carries Python and
 # Tcl/Tk but links them against these system libraries. hicolor-icon-theme owns the icon directories.
-depends=('iproute2' 'iptables' 'polkit' 'util-linux' 'procps-ng' 'xdg-utils' 'glibc' 'tk' 'mpdecimal'
+depends=('iproute2' 'iptables' 'nftables' 'polkit' 'util-linux' 'procps-ng' 'xdg-utils' 'glibc' 'tk' 'mpdecimal'
          'hicolor-icon-theme')
 # pyinstaller is in the AUR, not the official repositories
 # pkgconf, wayland and libxkbcommon build the Rune desktop interface (Rust 1.100 or newer).
 makedepends=('pyinstaller' 'cargo' 'pkgconf' 'wayland' 'libxkbcommon')
 # Without the Vulkan and XKB libraries, InterMux opens the Tk interface instead of Rune.
-optdepends=('nftables: route already-running apps'
-            'curl: public IP check'
+optdepends=('curl: public IP check'
+            'conntrack-tools: forget old connections when an app moves'
             'vulkan-icd-loader: Rune desktop interface (the default UI)'
             'vulkan-driver: Rune desktop interface (the default UI)'
             'libxkbcommon: Rune desktop keyboard input'
