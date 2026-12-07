@@ -63,7 +63,8 @@ object RoutesView {
         val ui = a.ui
         val panel = ui.panel()
         val head = ui.row().apply {
-            addView(View(a).apply { setBackgroundColor(stripe) }, LinearLayout.LayoutParams(ui.dp(2), ViewGroup.LayoutParams.MATCH_PARENT))
+            // Material You: the tinted circle carries the network colour; no stripe.
+            if (!ui.p.material) addView(View(a).apply { setBackgroundColor(stripe) }, LinearLayout.LayoutParams(ui.dp(2), ViewGroup.LayoutParams.MATCH_PARENT))
             addView(header, ui.weighted())
         }
         panel.addView(head, ui.fill())
@@ -75,7 +76,7 @@ object RoutesView {
             visibility = View.GONE
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        val card = FrameLayout(a).apply {
+        val card = ui.cardFrame().apply {
             addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
@@ -321,7 +322,7 @@ object RoutesView {
             return
         }
         val color = if (hint.second) a.ui.p.accent else a.ui.p.amber
-        t.frame.background = a.ui.rect(0, 7f, color, 2f)
+        t.frame.background = a.ui.rect(0, if (a.ui.p.material) CARD_RADIUS else 7f, color, 2f)
         t.frame.visibility = View.VISIBLE
         t.hint.text = hint.first
         t.hint.setTextColor(if (hint.second) a.ui.p.focus else a.ui.p.amber)

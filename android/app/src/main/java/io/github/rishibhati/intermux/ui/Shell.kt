@@ -7,6 +7,10 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.google.android.material.navigation.NavigationBarView
+import com.google.android.material.navigationrail.NavigationRailView
 import io.github.rishibhati.intermux.R
 
 /** The frame around the pages: the desktop's side rail (tablets) or a top bar (phones), the page
@@ -48,10 +52,53 @@ object Shell {
         }
     }
 
-    /** The desktop sidebar, 184 dp: brand, Routes and Settings, the connection line at the foot. */
+    /** Material You: Routes and Settings as navigation items (a rail on tablets, a bar on phones). */
+    private fun navItems(a: MainActivity, nav: NavigationBarView) {
+        nav.menu.add(0, R.id.nav_routes, 0, "Routes").setIcon(R.drawable.ic_nav_routes)
+        nav.menu.add(0, R.id.nav_settings, 1, "Settings").setIcon(R.drawable.ic_nav_settings)
+        nav.labelVisibilityMode = NavigationBarView.LABEL_VISIBILITY_LABELED
+        nav.selectedItemId = if (a.page == Page.SETTINGS) R.id.nav_settings else R.id.nav_routes
+        nav.setOnItemSelectedListener { item ->
+            a.openPage(if (item.itemId == R.id.nav_settings) Page.SETTINGS else Page.ROUTES)
+            true
+        }
+        nav.setOnItemReselectedListener { if (it.itemId == R.id.nav_routes && a.selection != null && !a.wide) a.select(null) }
+    }
+
+    /** Material You, phones: the navigation bar at the foot of the screen. */
+    fun bottomBar(a: MainActivity): View = BottomNavigationView(a.ui.context).apply {
+        navItems(a, this)
+        setBackgroundColor(a.ui.p.panel)
+    }
+
+    /** The side rail: the desktop sidebar (184 dp), or a Material navigation rail in Material You. */
     fun rail(a: MainActivity): View {
         val ui = a.ui
         val p = ui.p
+        if (p.material) {
+            return ui.col().apply {
+                setBackgroundColor(p.rail)
+                addView(NavigationRailView(ui.context).apply {
+                    headerView?.let { removeHeaderView() }
+                    addHeaderView(ImageView(ui.context).apply {
+                        setImageResource(R.drawable.ic_mark)
+                        contentDescription = "InterMux"
+                        setPadding(0, ui.dp(16), 0, ui.dp(20))
+                    })
+                    menuGravity = Gravity.TOP
+                    setBackgroundColor(p.rail)
+                    navItems(a, this)
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, 0, 1f))
+                val (word, tone) = liveness(a)
+                addView(ui.col(gap = 6).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setPadding(ui.dp(4), 0, ui.dp(4), ui.dp(16))
+                    addView(View(a).apply { background = ui.rect(p[tone], 4f) }, ui.size(8, 8))
+                    addView(ui.copy(word.substringBefore(' '), 11f, 600, tone))
+                    contentDescription = word
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
+        }
         return ui.col(gap = 22).apply {
             setBackgroundColor(p.rail)
             setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16))
@@ -76,6 +123,28 @@ object Shell {
     fun topBar(a: MainActivity, details: Boolean): View {
         val ui = a.ui
         val p = ui.p
+        if (p.material) {
+            // A top app bar; Settings is on the navigation bar, so only Details has a back arrow.
+            return MaterialToolbar(ui.context).apply {
+                setBackgroundColor(p.bg)
+                if (details) {
+                    title = "Details"
+                    setNavigationIcon(R.drawable.ic_back)
+                    setNavigationIconTint(p.text)
+                    navigationContentDescription = "Back"
+                    setNavigationOnClickListener { a.back() }
+                } else {
+                    title = "InterMux"
+                    setLogo(R.drawable.ic_mark)
+                    titleMarginStart = ui.dp(16)
+                    val (word, tone) = liveness(a)
+                    if (tone != Tone.GREEN) {
+                        subtitle = word
+                        setSubtitleTextColor(p[tone])
+                    }
+                }
+            }
+        }
         val bar = ui.row(gap = 4).apply {
             setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(4))
             minimumHeight = ui.dp(56)
@@ -146,7 +215,8 @@ object Shell {
         val ui = a.ui
         val amber = ui.p.amber
         return ui.col(gap = 6).apply {
-            background = ui.rect(Palette.alpha(amber, 0.065f), 5f, Palette.alpha(amber, 0.18f))
+            background = if (ui.p.material) ui.rect(Palette.alpha(amber, 0.14f), CARD_RADIUS)
+            else ui.rect(Palette.alpha(amber, 0.065f), 5f, Palette.alpha(amber, 0.18f))
             setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(6))
             addView(ui.copy(title, 14f, 650, amber))
             addView(ui.copy(text, 13f, 450, Tone.MUTED))
@@ -165,10 +235,12 @@ object Shell {
         val error = a.snapError?.let { it to true }
         val busy = a.busy?.let { it to false }
         val offer = a.offer?.let { it.text to false }
-        val (message, problem) = error ?: busy ?: offer ?: a.status ?: return null
+        // Material You shows changes and results as a Snackbar (MainActivity); only work and problems stay here.
+        val (message, problem) = error ?: busy ?: (if (ui.p.material) null else offer ?: a.status) ?: return null
         val color = if (problem) ui.p.amber else ui.p.focus
         val bar = ui.row(gap = 8).apply {
-            background = ui.rect(Palette.alpha(color, 0.065f), 5f, Palette.alpha(color, 0.18f))
+            background = if (ui.p.material) ui.rect(Palette.alpha(color, 0.12f), 16f)
+            else ui.rect(Palette.alpha(color, 0.065f), 5f, Palette.alpha(color, 0.18f))
             setPadding(ui.dp(9), ui.dp(4), ui.dp(4), ui.dp(4))
             minimumHeight = ui.dp(48)
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE

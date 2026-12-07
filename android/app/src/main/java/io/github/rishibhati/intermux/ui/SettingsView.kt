@@ -26,7 +26,7 @@ object SettingsView {
             }, ui.fill())
         }
         val main = listOf(savedRoutes(a, s, enabled), recentlyRemoved(a, s, enabled), networks(a, s, enabled), recovery(a, enabled))
-        val side = listOf(alwaysOn(a), diagnostics(a, enabled), about(a, s))
+        val side = listOf(alwaysOn(a), diagnostics(a, enabled), appearance(a), about(a, s))
         if (!a.wide) {
             (main.take(3) + side.take(1) + main.drop(3) + side.drop(1)).forEach { page.addView(it, ui.fill()) }
             return page
@@ -218,6 +218,17 @@ object SettingsView {
             }
         }
         return section(a, "Diagnostics", null, card)
+    }
+
+    /** The look: InterMux (the desktop window's) or Material You. Light and dark follow Android. */
+    private fun appearance(a: MainActivity): View {
+        val ui = a.ui
+        val looks = listOf(Look.INTERMUX, Look.MATERIAL)
+        val card = padded(a).apply {
+            addView(ui.caption("Look", "Material You takes its colours from your wallpaper on Android 12 and later. Light and dark follow Android's setting."))
+            addView(ui.segmented(listOf("InterMux", "Material You"), looks.indexOf(a.look)) { i -> a.chooseLook(looks[i]) }, ui.wrap())
+        }
+        return section(a, "Appearance", null, card)
     }
 
     private fun about(a: MainActivity, s: Snap?): View {

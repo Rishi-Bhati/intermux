@@ -24,6 +24,12 @@ import io.github.rishibhati.intermux.Core
 import io.github.rishibhati.intermux.net.SimPermission
 import io.github.rishibhati.intermux.vpn.IntermuxVpnService
 import io.github.rishibhati.intermux.vpn.VpnConsent
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.bottomsheet.BottomSheetDragHandleView
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.snackbar.BaseTransientBottomBar
+import com.google.android.material.snackbar.Snackbar
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -76,6 +82,13 @@ class MainActivity : Activity() {
     private lateinit var root: FrameLayout
     private lateinit var overlayLayer: FrameLayout
     internal var overlay: View? = null
+    /** Material You: the open dialog or bottom sheet (the InterMux look uses [overlay]). */
+    private var dialog: android.app.Dialog? = null
+    /** Material You: the Snackbar showing the offer or status it was made for ([snackFor]). */
+    private var snack: Snackbar? = null
+    private var snackFor: Any? = null
+    internal var look = Look.INTERMUX
+        private set
     private val scrolls = HashMap<String, Int>()
     private var current: ScrollView? = null
     private var currentScrollKey = ""
@@ -98,6 +111,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         core = Core.get(this)
         prefs = getSharedPreferences("ui", Context.MODE_PRIVATE)
+        look = Look.parse(prefs.getString(Look.PREF, null))
         notices = NoticeTracker(prefs.getLong("last_notice", 0), prefs.getBoolean("notices_started", false))
         savedInstanceState?.let { s ->
             page = if (s.getString("page") == Page.SETTINGS.name) Page.SETTINGS else Page.ROUTES
@@ -163,8 +177,8 @@ class MainActivity : Activity() {
     }
 
     private fun theme() {
-        val palette = Palette.of(this)
-        ui = Ui(this, palette)
+        val palette = Palette.of(this, look)
+        ui = Ui(palette.themed ?: this, palette)
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(palette.bg))
         @Suppress("DEPRECATION")
         if (Build.VERSION.SDK_INT < 35) {
@@ -293,7 +307,8 @@ class MainActivity : Activity() {
             setBackgroundColor(ui.p.bg)
             setPadding(insetLeft, insetTop, insetRight, insetBottom)
         }
-        if (wide) screen.addView(Shell.rail(this), LinearLayout.LayoutParams(ui.dp(184), ViewGroup.LayoutParams.MATCH_PARENT))
+        if (wide) screen.addView(Shell.rail(this), LinearLayout.LayoutParams(
+            if (ui.p.material) ViewGroup.LayoutParams.WRAP_CONTENT else ui.dp(184), ViewGroup.LayoutParams.MATCH_PARENT))
         val mainCol = ui.col()
         val phoneDetails = !wide && page == Page.ROUTES && selection != null
         if (!wide) mainCol.addView(Shell.topBar(this, phoneDetails), ui.fill())
@@ -326,6 +341,8 @@ class MainActivity : Activity() {
         Shell.statusLine(this)?.let { bar ->
             mainCol.addView(bar, ui.fill().apply { setMargins(ui.dp(inset), ui.dp(6), ui.dp(inset), ui.dp(10)) })
         }
+        val bottomBar = if (ui.p.material && !wide) Shell.bottomBar(this) else null
+        bottomBar?.let { mainCol.addView(it, ui.fill()) }
         screen.addView(mainCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         root.removeAllViews()
         root.addView(screen, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -337,6 +354,51 @@ class MainActivity : Activity() {
         if (y > 0) scroll.post { scroll.scrollTo(0, y) }
         updateBack()
         root.requestApplyInsets()
+        if (ui.p.material) syncSnack(bottomBar) else if (snack != null) { snack?.dismiss(); snack = null; snackFor = null }
+    }
+
+    /** Material You: the offer (with Undo) or the last result as a Snackbar, once per message. */
+    private fun syncSnack(anchor: View?) {
+        val o = offer
+        val st = status
+        val key: Any? = o ?: st
+        if (key === snackFor) {
+            snack?.anchorView = anchor
+            return
+        }
+        snackFor = key
+        snack?.dismiss()
+        snack = null
+        if (key == null) return
+        val bar = Snackbar.make(ui.context, root, o?.text ?: st!!.first,
+            if (o != null) Snackbar.LENGTH_INDEFINITE else Snackbar.LENGTH_LONG)
+        if (o?.undo != null) bar.setAction("Undo") { undo(o.undo) }
+        bar.addCallback(object : BaseTransientBottomBar.BaseCallback<Snackbar>() {
+            override fun onDismissed(transientBottomBar: Snackbar, event: Int) {
+                if (snack !== transientBottomBar) return
+                snack = null
+                if (event == DISMISS_EVENT_CONSECUTIVE || event == DISMISS_EVENT_MANUAL) return
+                if (o != null && offer === o) offer = null
+                if (st != null && status === st) status = null
+                render()
+            }
+        })
+        bar.anchorView = anchor
+        snack = bar
+        bar.show()
+    }
+
+    /** Settings > Appearance > Look. */
+    internal fun chooseLook(next: Look) {
+        if (next == look) return
+        look = next
+        prefs.edit().putString(Look.PREF, next.key).apply()
+        closeOverlay()
+        snack?.dismiss()
+        snack = null
+        snackFor = null
+        theme()
+        render()
     }
 
     // ---- navigation ----------------------------------------------------------------------------
@@ -390,8 +452,12 @@ class MainActivity : Activity() {
     // ---- overlays --------------------------------------------------------------------------------
 
     /** Shows a dialog card over a scrim, like the desktop overlay. Tapping the scrim closes it. */
-    internal fun showOverlay(card: View, top: Boolean = false) {
+    internal fun showOverlay(card: View, top: Boolean = false, sheet: Boolean = false) {
         closeOverlay()
+        if (ui.p.material) {
+            showMaterial(card, sheet)
+            return
+        }
         val scrim = FrameLayout(this).apply {
             setBackgroundColor(ui.p.scrim)
             isClickable = true
@@ -413,7 +479,28 @@ class MainActivity : Activity() {
         updateBack()
     }
 
+    /** Material You: a bottom sheet (Add app, Move to…, Route … through) or a Material dialog. */
+    private fun showMaterial(card: View, sheet: Boolean) {
+        val d = if (sheet) {
+            BottomSheetDialog(ui.context).apply {
+                setContentView(ui.col().apply {
+                    addView(BottomSheetDragHandleView(ui.context), ui.fill())
+                    addView(card, ui.fill())
+                })
+                behavior.state = BottomSheetBehavior.STATE_EXPANDED
+                behavior.skipCollapsed = true
+            }
+        } else {
+            card.setPadding(card.paddingLeft, ui.dp(24), card.paddingRight, card.paddingBottom)
+            MaterialAlertDialogBuilder(ui.context).setView(card).create()
+        }
+        d.setOnDismissListener { if (dialog === d) dialog = null }
+        dialog = d
+        d.show()
+    }
+
     internal fun closeOverlay() {
+        dialog?.let { d -> dialog = null; d.dismiss() }
         overlay?.let { overlayLayer.removeView(it) }
         overlay = null
         root.getChildAt(0)?.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
