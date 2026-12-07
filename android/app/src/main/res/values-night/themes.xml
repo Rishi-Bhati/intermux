@@ -8,4 +8,18 @@
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
     </style>
+    <!-- The widgets' Move to… sheet over the home screen. -->
+    <style name="Theme.InterMux.Sheet" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:colorAccent">#FF3A5AFF</item>
+    </style>
+    <!-- Shortcuts that run without showing anything. -->
+    <style name="Theme.InterMux.Invisible" parent="Theme.InterMux.Sheet">
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 </resources>

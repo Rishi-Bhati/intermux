@@ -5,4 +5,12 @@
     <string name="channel_routes">Routing status</string>
     <string name="channel_notices">Notices</string>
     <string name="notif_stop">Stop</string>
+    <string name="wg_board">Network board</string>
+    <string name="wg_board_desc">Which network each routed app uses now. Resize it: status, strip, lanes, or every app.</string>
+    <string name="wg_switch">App switch</string>
+    <string name="wg_switch_desc">One app and its network. Tap a network to move the app there.</string>
+    <string name="wg_data_sim">Data SIM</string>
+    <string name="wg_sim_desc">Which SIM carries mobile data, and which apps wait for the other one.</string>
+    <string name="sc_route">Route an app</string>
+    <string name="sc_route_long">Route an app through a network</string>
 </resources>

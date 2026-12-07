@@ -11,6 +11,8 @@ import io.github.rishibhati.intermux.AppLog
 import io.github.rishibhati.intermux.Core
 import io.github.rishibhati.intermux.VpnReason
 import io.github.rishibhati.intermux.VpnState
+import io.github.rishibhati.intermux.widget.WidgetOps
+import io.github.rishibhati.intermux.widget.WidgetRates
 import org.json.JSONObject
 
 /**
@@ -46,6 +48,8 @@ class IntermuxVpnService : VpnService() {
             // VPN (the VpnService action) and when the user taps Turn on. The engine may have asked
             // for the VPN before this service existed and given up: ask it to send the apps again.
             null, SERVICE_INTERFACE, ACTION_TURN_ON -> Core.get(this).vpn.retryAsync()
+            // A home-screen widget tap: Turn on, or a one-tap move (the notification's start path).
+            ACTION_WIDGET_OP -> WidgetOps.runInService(this, intent)
         }
         return START_STICKY
     }
@@ -166,6 +170,22 @@ class IntermuxVpnService : VpnService() {
         AppLog.i("underlying networks now $key")
     }
 
+    /**
+     * After a widget op: if no VPN came up (the op removed the last route, or the routes all wait),
+     * the service has nothing to do and ends without touching the VPN state. Blocks while an apply
+     * the op started is still running; call off the main thread.
+     */
+    fun stopIfIdle() {
+        val end = SystemClock.elapsedRealtime() + 8000
+        while (Core.peek()?.vpn?.busy() == true && SystemClock.elapsedRealtime() < end) Thread.sleep(100)
+        android.os.Handler(mainLooper).post {
+            if (!VpnState.active && instance === this) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }
+    }
+
     /** Takes the VPN down and ends the service. `detach` also tells the engine its tun is gone. */
     fun stopRouting(detach: Boolean) {
         VpnState.set(false, emptyList(), reason = VpnReason.STOPPED)
@@ -193,12 +213,14 @@ class IntermuxVpnService : VpnService() {
     override fun onDestroy() {
         if (instance === this) instance = null
         if (VpnState.active) VpnState.set(false, emptyList())
+        WidgetRates.sync(this)
         super.onDestroy()
     }
 
     companion object {
         const val ACTION_STOP = "io.github.rishibhati.intermux.STOP"
         const val ACTION_TURN_ON = "io.github.rishibhati.intermux.TURN_ON"
+        const val ACTION_WIDGET_OP = "io.github.rishibhati.intermux.WIDGET_OP"
         const val TUN_V4 = "10.111.0.2"
         const val TUN_V6 = "fd00:696d::2"
         const val DNS_V4 = "10.111.0.1"

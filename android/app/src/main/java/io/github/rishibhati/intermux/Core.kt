@@ -15,6 +15,8 @@ import io.github.rishibhati.intermux.net.AndroidSimSource
 import io.github.rishibhati.intermux.net.NetworkMonitor
 import io.github.rishibhati.intermux.vpn.Notifications
 import io.github.rishibhati.intermux.vpn.VpnController
+import io.github.rishibhati.intermux.widget.WidgetRates
+import io.github.rishibhati.intermux.widget.WidgetUpdater
 import java.io.File
 import java.net.InetSocketAddress
 
@@ -29,6 +31,7 @@ class Core private constructor(app: Context) {
     val vpn: VpnController
     val host: AndroidHost
     val bridge: Bridge
+    val widgets: WidgetUpdater
     private val netWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "intermux-nets").apply { isDaemon = true }
     }
@@ -47,6 +50,9 @@ class Core private constructor(app: Context) {
         vpn = VpnController(context, this)
         host = AndroidHost(context, catalog, reports, this)
         bridge = Bridge(engine, host)
+        widgets = WidgetUpdater(context, bridge)
+        // Every route op (from the app, a widget or a shortcut) refreshes the widgets.
+        bridge.afterChange = { widgets.poke() }
         try {
             engine.init(File(context.filesDir, "engine").apply { mkdirs() }.path, EnginePlatform())
             AppLog.i("engine ${engine.kind} ${engine.version()}")
@@ -56,6 +62,8 @@ class Core private constructor(app: Context) {
         VpnState.listen {
             if (VpnState.active) Notifications.cancelVpnOff(context)
             pushPlatformState()
+            widgets.poke()
+            WidgetRates.sync(context)
         }
         pushPlatformState()
         watchForeground()
@@ -65,9 +73,11 @@ class Core private constructor(app: Context) {
             netWorker.execute {
                 runCatching { engine.updateNetworks(json) }
                 refreshUnderlying()
+                widgets.poke()
             }
         }
         monitor.start()
+        widgets.poke()
     }
 
     /**
@@ -98,6 +108,7 @@ class Core private constructor(app: Context) {
                 .put("vpn_reason", VpnState.reason)
                 .put("sim_details", sims.read().details)
             runCatching { engine.call(org.json.JSONObject().put("op", "platform_state").put("args", args).toString()) }
+            widgets.poke()
         }
     }
 
@@ -157,6 +168,8 @@ class Core private constructor(app: Context) {
         override fun notify(json: String) {
             try {
                 Notifications.notice(context, json)
+                // Engine-side route changes (a network lost or back, a SIM switch) come with a notice.
+                widgets.poke()
             } catch (e: Exception) {
                 AppLog.e("notify failed: $e")
             }
@@ -168,6 +181,9 @@ class Core private constructor(app: Context) {
     companion object {
         @SuppressLint("StaticFieldLeak") // holds the application context only
         @Volatile private var instance: Core? = null
+
+        /** The running Core, or null: never starts the engine (widgets use this). */
+        fun peek(): Core? = instance
 
         fun get(context: Context): Core =
             instance ?: synchronized(this) { instance ?: Core(context).also { instance = it } }

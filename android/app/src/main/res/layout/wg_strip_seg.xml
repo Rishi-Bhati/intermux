@@ -38,5 +38,5 @@
         android:fontFamily="@font/jetbrains_mono"
         android:maxLines="1"
         android:textColor="@color/wg_muted"
-        android:textSize="10.5sp" />
+        android:textSize="11sp" />
 </LinearLayout>

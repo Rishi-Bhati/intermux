@@ -107,6 +107,8 @@ dependencies {
     if (useRealEngine) {
         implementation(files(engineAar))
     }
+    // Home-screen widgets: the list backport for Android 10 and 11 (RemoteCollectionItems).
+    implementation("androidx.core:core-remoteviews:1.1.0")
     testImplementation("junit:junit:4.13.2")
     // org.json for JVM unit tests only (the framework's copy is a stub off-device).
     testImplementation("org.json:json:20240303")

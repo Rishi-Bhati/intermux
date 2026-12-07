@@ -42,7 +42,7 @@
             android:fontFamily="@font/jetbrains_mono"
             android:maxLines="1"
             android:textColor="@color/wg_faint"
-            android:textSize="10.5sp"
+            android:textSize="11sp"
             android:visibility="gone" />
     </LinearLayout>
     <TextView

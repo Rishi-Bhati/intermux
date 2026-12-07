@@ -28,6 +28,6 @@
         android:gravity="center"
         android:paddingBottom="6dp"
         android:textColor="@color/wg_faint"
-        android:textSize="10.5sp"
+        android:textSize="11sp"
         android:visibility="gone" />
 </LinearLayout>

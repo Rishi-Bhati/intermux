@@ -174,7 +174,7 @@ data class WidgetModel(
                     problem = problem,
                     reason = l.reason,
                     routable = l.routable,
-                    identity = identity(l, subId),
+                    identity = identity(l, subId, extra?.takeIf { it.has("carrier") && !it.isNull("carrier") }?.optString("carrier")),
                     simSlot = extra?.optInt("sim_slot", 0) ?: 0,
                     cellular = l.cellular,
                     down = if (showRates) l.rates?.down else null,
@@ -271,8 +271,10 @@ data class WidgetModel(
             else -> Words.kind(l)
         }
 
-        private fun identity(l: Lane, subId: Int?): String = when {
+        /** The engine's lane identity (SIM, else carrier, for mobile data; SSID for Wi-Fi), else the interface. */
+        private fun identity(l: Lane, subId: Int?, carrier: String?): String = when {
             l.cellular && subId != null -> "sim:$subId"
+            l.cellular && !carrier.isNullOrEmpty() -> carrier
             l.kind == "wifi" && !l.ssid.isNullOrEmpty() -> l.ssid
             else -> l.name
         }

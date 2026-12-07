@@ -83,6 +83,9 @@ class VpnController(private val context: Context, private val core: Core) {
         return IntermuxVpnService.instance
     }
 
+    /** True while an apply (VPN start or rebuild) is under way. */
+    fun busy(): Boolean = inFlight.get() > 0
+
     /** Asks the engine to send its allowed apps again. A no-op while the VPN is up. */
     fun retryAsync() {
         // An apply under way (the engine's own start) is what a retry would only repeat.
