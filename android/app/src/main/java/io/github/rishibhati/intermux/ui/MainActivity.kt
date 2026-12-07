@@ -121,10 +121,11 @@ class MainActivity : Activity() {
         root = FrameLayout(this)
         overlayLayer = FrameLayout(this)
         root.setOnApplyWindowInsetsListener { _, insets -> applyInsets(insets); insets }
-        // Choose the look and theme the window before the first frame, so neither look flashes
-        // the other look's background while the content is being built.
-        theme()
+        // Paint the window in the chosen look before the content exists, so neither look flashes
+        // the other look's background while the content is being built. The bars need the decor.
+        paintWindow(Palette.of(this, look))
         setContentView(root)
+        theme()
         render()
     }
 
@@ -158,9 +159,10 @@ class MainActivity : Activity() {
     /** Rotation, window size and dark mode are handled here, so state and overlays survive. */
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val closing = overlay
+        // An open overlay/dialog belongs to the old theme; close it and let the caller reopen it.
+        val closing = overlay != null || dialog != null
         theme()
-        if (closing != null) closeOverlay()
+        if (closing) closeOverlay()
         render()
     }
 
@@ -181,12 +183,7 @@ class MainActivity : Activity() {
     private fun theme() {
         val palette = Palette.of(this, look)
         ui = Ui(palette.themed ?: this, palette)
-        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(palette.bg))
-        @Suppress("DEPRECATION")
-        if (Build.VERSION.SDK_INT < 35) {
-            window.statusBarColor = palette.bg
-            window.navigationBarColor = palette.bg
-        }
+        paintWindow(palette)
         if (Build.VERSION.SDK_INT >= 30) {
             val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             window.insetsController?.setSystemBarsAppearance(if (palette.dark) 0 else light, light)
@@ -194,6 +191,16 @@ class MainActivity : Activity() {
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = if (palette.dark) 0 else
                 View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
+    }
+
+    /** The window colour and bars; safe before [setContentView]. */
+    private fun paintWindow(palette: Palette) {
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(palette.bg))
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT < 35) {
+            window.statusBarColor = palette.bg
+            window.navigationBarColor = palette.bg
         }
     }
 
