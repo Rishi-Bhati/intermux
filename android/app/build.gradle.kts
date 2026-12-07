@@ -93,7 +93,7 @@ android {
     lint {
         abortOnError = true
         warningsAsErrors = false
-        // The debug screen is throwaway, and the app has no AndroidX, so @RequiresApi is not available.
+        // The debug screen is throwaway; @RequiresApi is not used (framework-first code).
         disable += setOf("SetTextI18n", "UseRequiresApi", "NewerVersionAvailable", "GradleDependency")
         checkReleaseBuilds = true
     }
@@ -107,6 +107,8 @@ dependencies {
     if (useRealEngine) {
         implementation(files(engineAar))
     }
+    // The optional Material You look (owner decision 2026-12-07). The InterMux look uses framework views only.
+    implementation("com.google.android.material:material:1.14.0")
     testImplementation("junit:junit:4.13.2")
     // org.json for JVM unit tests only (the framework's copy is a stub off-device).
     testImplementation("org.json:json:20240303")
