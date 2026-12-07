@@ -8,6 +8,18 @@ object VpnReason {
     const val NO_CONSENT = "no_consent"
     const val STOPPED = "stopped"
     const val FAILED = "failed"
+
+    /**
+     * InterMux's own failures (never started, Android refused a start from the background, the start
+     * failed): retried automatically when an InterMux screen comes to the front.
+     */
+    fun autoRetry(reason: String): Boolean = reason == NOT_STARTED || reason == START_BLOCKED || reason == FAILED
+
+    /**
+     * The user stopped the VPN (Stop, the tile, Turn off), or it was revoked (Android's VPN settings,
+     * another VPN): it stays off until the user turns it on. Never restarted automatically.
+     */
+    fun holdsOff(reason: String): Boolean = reason == STOPPED || reason == REVOKED
 }
 
 /** Process-wide VPN facts the snapshot and the tile report. */

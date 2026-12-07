@@ -41,4 +41,30 @@ class VpnStateTest {
         VpnState.set(true, listOf("org.app"))
         assertEquals(2, n)
     }
+
+    @Test fun onlyInterMuxsOwnFailuresAreRetriedAutomatically() {
+        assertTrue(VpnReason.autoRetry(VpnReason.NOT_STARTED))
+        assertTrue(VpnReason.autoRetry(VpnReason.START_BLOCKED))
+        assertTrue(VpnReason.autoRetry(VpnReason.FAILED))
+        // The user stopped it, or Android/the user revoked it: never restarted by itself.
+        assertFalse(VpnReason.autoRetry(VpnReason.STOPPED))
+        assertFalse(VpnReason.autoRetry(VpnReason.REVOKED))
+        // No consent: a retry cannot work; the app asks for consent instead.
+        assertFalse(VpnReason.autoRetry(VpnReason.NO_CONSENT))
+        // While up there is no reason, and nothing to retry.
+        assertFalse(VpnReason.autoRetry(""))
+    }
+
+    @Test fun aStopOrARevokeHoldsTheVpnOff() {
+        assertTrue(VpnReason.holdsOff(VpnReason.STOPPED))
+        assertTrue(VpnReason.holdsOff(VpnReason.REVOKED))
+        assertFalse(VpnReason.holdsOff(VpnReason.START_BLOCKED))
+        assertFalse(VpnReason.holdsOff(VpnReason.FAILED))
+        assertFalse(VpnReason.holdsOff(VpnReason.NOT_STARTED))
+        assertFalse(VpnReason.holdsOff(VpnReason.NO_CONSENT))
+        // No reason is ever both.
+        for (r in listOf(VpnReason.NOT_STARTED, VpnReason.START_BLOCKED, VpnReason.REVOKED, VpnReason.NO_CONSENT, VpnReason.STOPPED, VpnReason.FAILED)) {
+            assertFalse(r, VpnReason.autoRetry(r) && VpnReason.holdsOff(r))
+        }
+    }
 }

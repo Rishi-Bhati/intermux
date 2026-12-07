@@ -48,7 +48,84 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- Home-screen widgets: providers, their sheets, shortcuts and the icon provider. -->
+        <receiver
+            android:name=".widget.BoardWidget"
+            android:exported="true"
+            android:label="@string/wg_board">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/wg_board_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.AppSwitchWidget"
+            android:exported="true"
+            android:label="@string/wg_switch">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/wg_switch_info" />
+        </receiver>
+
+        <!-- Enabled at run time on dual-SIM phones only. -->
+        <receiver
+            android:name=".widget.DataSimWidget"
+            android:enabled="false"
+            android:exported="true"
+            android:label="@string/wg_data_sim">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/wg_sim_info" />
+        </receiver>
+
+        <activity
+            android:name=".widget.AppSwitchSetupActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="@string/wg_switch"
+            android:theme="@style/Theme.InterMux">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".widget.MovePickerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.InterMux.Sheet" />
+
+        <activity
+            android:name=".widget.ShortcutActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.InterMux.Invisible" />
+
+        <!-- Read-only app icons for the widgets; the launcher reads them itself. File names are random. -->
+        <provider
+            android:name=".widget.WidgetIconProvider"
+            android:authorities="${applicationId}.widgeticons"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider" />
 
         <service
             android:name=".vpn.IntermuxVpnService"

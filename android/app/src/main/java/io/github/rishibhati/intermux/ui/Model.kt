@@ -337,6 +337,17 @@ object Words {
         return "↓ ${v(lane.limitDown)} / ↑ ${v(lane.limitUp)} Mbit/s"
     }
 
+    /** What Settings' VPN control shows: the state word, its tone, and the button (null = none). */
+    data class VpnControl(val word: String, val tone: Tone, val button: String?)
+
+    fun vpnControl(s: Snap): VpnControl = when {
+        s.engine.vpnActive -> VpnControl("On", Tone.GREEN, "Turn off")
+        s.engine.vpnStarting -> VpnControl("Starting…", Tone.FAINT, null)
+        s.activeRoutes().isEmpty() -> VpnControl("Off (no routes)", Tone.FAINT, null)
+        s.engine.otherVpn -> VpnControl("Another VPN is on", Tone.AMBER, "Turn on")
+        else -> VpnControl("Off", Tone.AMBER, "Turn on")
+    }
+
     /** "2 interfaces  /  1 routed" above the cards. */
     fun count(snap: Snap): String {
         val routed = snap.routes.count { routeStatus(it) == "routed" }

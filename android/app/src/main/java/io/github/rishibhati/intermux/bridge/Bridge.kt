@@ -22,6 +22,12 @@ class Bridge(
     },
     private val deliver: (Runnable) -> Unit = Handler(Looper.getMainLooper())::post,
 ) {
+    /** Called before an op that routes an app (the user wants the VPN, even after a Stop). */
+    @Volatile var beforeRouting: (() -> Unit)? = null
+
+    /** Called after every op that can change routes (the widgets refresh). */
+    @Volatile var afterChange: (() -> Unit)? = null
+
     /** `{"op":..,"args":{..}}` in, the reply envelope out (on the main thread). */
     fun call(requestJson: String, done: (String) -> Unit) {
         val request = try {
@@ -63,7 +69,14 @@ class Bridge(
     }
 
     private fun handle(op: String, args: JSONObject): String = synchronized(this) {
-        when (op) {
+        if (op in ROUTING_OPS) beforeRouting?.let { runCatching { it() } }
+        val reply = route(op, args)
+        if (op in CHANGE_OPS) afterChange?.let { runCatching { it() } }
+        reply
+    }
+
+    private fun route(op: String, args: JSONObject): String {
+        return when (op) {
             "apps" -> Reply.ok(host.apps())
             "resolve_app" -> resolveApp(args)
             "running_apps" -> Reply.ok(JSONArray())
@@ -239,6 +252,15 @@ class Bridge(
     companion object {
         /** What a route says while the VPN is down (the engine uses the same words). */
         const val VPN_OFF_MESSAGE = "InterMux's VPN is off. Open InterMux to turn it back on."
+
+        /** Ops that put an app inside the VPN. */
+        val ROUTING_OPS: Set<String> = setOf("batch", "move_app", "restore_route", "start_app", "restore_now", "reconnect")
+
+        /** Ops after which the routes may differ. */
+        val CHANGE_OPS: Set<String> = setOf(
+            "batch", "move_app", "remove_route", "restore_route", "forget_route", "start_app", "restore_now",
+            "reset", "set_route_options", "remove_namespace", "reconnect", "set_settings",
+        )
 
         /** Ops answered in Kotlin. Everything else is forwarded to the engine. */
         val KOTLIN_OPS: Set<String> = setOf(

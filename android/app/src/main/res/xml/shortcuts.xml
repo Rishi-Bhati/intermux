@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press the InterMux icon. Turn on / Turn off and "Open <app> through <network>" are dynamic. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_sc_route"
+        android:shortcutId="route_app"
+        android:shortcutLongLabel="@string/sc_route_long"
+        android:shortcutShortLabel="@string/sc_route">
+        <intent
+            android:action="io.github.rishibhati.intermux.action.ROUTE_APP"
+            android:targetClass="io.github.rishibhati.intermux.ui.MainActivity"
+            android:targetPackage="io.github.rishibhati.intermux" />
+    </shortcut>
+</shortcuts>

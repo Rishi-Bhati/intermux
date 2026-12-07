@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Network board, 4x2 (default): header, then one row per lane. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/wg_bg"
+    android:clipToOutline="true"
+    android:orientation="vertical">
+    <include layout="@layout/wg_board_head" />
+    <ImageView
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:importantForAccessibility="no"
+        android:scaleType="fitXY"
+        android:src="@drawable/wg_rule" />
+    <LinearLayout
+        android:id="@+id/lanes"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="vertical" />
+    <TextView
+        android:id="@+id/more"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:fontFamily="@font/jetbrains_mono"
+        android:gravity="center"
+        android:paddingBottom="6dp"
+        android:textColor="@color/wg_faint"
+        android:textSize="11sp"
+        android:visibility="gone" />
+</LinearLayout>

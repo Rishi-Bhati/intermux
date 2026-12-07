@@ -24,6 +24,7 @@ import io.github.rishibhati.intermux.Core
 import io.github.rishibhati.intermux.net.SimPermission
 import io.github.rishibhati.intermux.vpn.IntermuxVpnService
 import io.github.rishibhati.intermux.vpn.VpnConsent
+import io.github.rishibhati.intermux.widget.Links
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -71,6 +72,10 @@ class MainActivity : Activity() {
     /** The last network Android called the default before InterMux's VPN took that place. */
     internal var lastDefault: String? = null
     private lateinit var notices: NoticeTracker
+    /** Where a widget or shortcut tap wants to go, applied once a snapshot is here. */
+    private var link: Link? = null
+
+    private class Link(val lane: String?, val app: String?, val action: String?)
 
     // ---- views -----------------------------------------------------------------------------
     private lateinit var root: FrameLayout
@@ -110,6 +115,43 @@ class MainActivity : Activity() {
         setContentView(root)
         theme()
         render()
+        if (savedInstanceState == null) takeLink(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        takeLink(intent)
+    }
+
+    /** A home-screen widget or shortcut: a lane's card, an app's Details, or an action. */
+    private fun takeLink(i: Intent?) {
+        i ?: return
+        val action = i.getStringExtra(Links.EXTRA_ACTION) ?: if (i.action == Links.ACTION_ROUTE_APP) Links.DO_ROUTE else null
+        val lane = i.getStringExtra(Links.EXTRA_LANE)
+        val app = i.getStringExtra(Links.EXTRA_APP)
+        if (action == null && lane == null && app == null) return
+        link = Link(lane, app, action)
+        if (snap != null) applyLink()
+    }
+
+    private fun applyLink() {
+        val l = link ?: return
+        val s = snap ?: return
+        link = null
+        if (overlay != null) closeOverlay()
+        page = Page.ROUTES
+        val route = l.app?.let { pkg -> s.routes.firstOrNull { it.app == pkg && (l.lane == null || it.iface == l.lane) } ?: s.routes.firstOrNull { it.app == pkg } }
+        when {
+            route != null -> select(Selection.App(route.key))
+            l.lane != null && s.lane(l.lane) != null -> select(Selection.Lane(l.lane))
+            else -> render()
+        }
+        when (l.action) {
+            Links.DO_CONSENT -> turnOnVpn()
+            Links.DO_ROUTE -> Overlays.addApp(this, l.lane?.takeIf { s.lane(it)?.routable == true })
+            Links.DO_SIM_NAMES -> askSimNames()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -159,6 +201,8 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (SimPermission.onResult(requestCode, permissions, grantResults)) return
         if (requestCode == REQ_LOCATION) core.monitor.refresh()
+        // The routing notification may have been hidden until now: post it again.
+        if (requestCode == REQ_NOTIFICATIONS) io.github.rishibhati.intermux.vpn.IntermuxVpnService.instance?.refreshNotification()
         refreshNow()
     }
 
@@ -265,6 +309,7 @@ class MainActivity : Activity() {
         } else {
             render()
         }
+        applyLink()
     }
 
     /** The snapshot without its traffic numbers: when only those change, no rebuild is needed. */
@@ -526,6 +571,7 @@ class MainActivity : Activity() {
                     val lane = laneTitle(iface)
                     val undo = Undo("remove_route", JSONObject().put("iface", iface).put("app", pkg).toString())
                     showOffer("$name is routed through $lane." + cellularNote(iface), undo)
+                    askNotifications()
                 } else {
                     val err = entry?.optJSONObject("error")?.optString("message")
                         ?: parsed?.let { errorText(it) } ?: "Not routed"
@@ -624,6 +670,21 @@ class MainActivity : Activity() {
         run(u.op, args, name)
     }
 
+    /**
+     * Android 13 and up hide an app's notifications until it is allowed to post them, and the VPN's
+     * notification carries Stop. Asked once, with one line on why, after a route is created.
+     */
+    private fun askNotifications() {
+        if (Build.VERSION.SDK_INT < 33 || prefs.getBoolean("notif_asked", false)) return
+        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        prefs.edit().putBoolean("notif_asked", true).apply()
+        Overlays.confirm(
+            this, "Show InterMux's notification?",
+            "While the VPN runs, Android shows a notification with Stop and says when routed apps wait.",
+            "Continue", danger = false,
+        ) { requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFICATIONS) }
+    }
+
     /** A one-line note the first time an app is routed through mobile data. */
     private fun cellularNote(iface: String): String {
         val lane = snap?.lane(iface) ?: return ""
@@ -689,5 +750,6 @@ class MainActivity : Activity() {
         const val OFFER_MS = 8000L
         const val WIDE_DP = 720
         private const val REQ_LOCATION = 7
+        private const val REQ_NOTIFICATIONS = 8
     }
 }

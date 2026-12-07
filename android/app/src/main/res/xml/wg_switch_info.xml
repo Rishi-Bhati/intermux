@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:configure="io.github.rishibhati.intermux.widget.AppSwitchSetupActivity"
+    android:description="@string/wg_switch_desc"
+    android:initialLayout="@layout/wg_loading"
+    android:maxResizeHeight="120dp"
+    android:minHeight="40dp"
+    android:minResizeHeight="40dp"
+    android:minResizeWidth="40dp"
+    android:minWidth="180dp"
+    android:previewImage="@drawable/wg_preview_switch"
+    android:resizeMode="horizontal"
+    android:targetCellHeight="1"
+    android:targetCellWidth="3"
+    android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen"
+    android:widgetFeatures="reconfigurable" />
