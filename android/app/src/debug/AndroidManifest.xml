@@ -1,15 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
+        <!-- Debug builds only. Not on the launcher: Settings > About, long-press Version. -->
         <activity
             android:name=".debug.DebugActivity"
-            android:exported="true"
-            android:label="InterMux debug"
-            android:launchMode="singleTask">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:exported="false"
+            android:label="InterMux debug" />
     </application>
 </manifest>

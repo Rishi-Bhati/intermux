@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#FF2B5CE6</color>
+    <!-- The desktop window's background (BG), behind the launcher mark. -->
+    <color name="ic_launcher_background">#FF0C0D0E</color>
+    <color name="window_light">#FFF4F5F7</color>
+    <color name="window_dark">#FF0C0D0E</color>
 </resources>
