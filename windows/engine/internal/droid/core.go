@@ -302,8 +302,14 @@ func (c *Core) Shutdown() {
 	c.plat.Store(nil)
 }
 
-// resetApps ends the flows of these UIDs so the apps reconnect on their new path.
+// resetUIDs ends the flows of these UIDs so the apps reconnect on their new path when reconnect_on_move is on.
 func (c *Core) resetUIDs(uids []int) {
+	c.mu.RLock()
+	on := c.store.Settings.ReconnectOnMove
+	c.mu.RUnlock()
+	if !on {
+		return
+	}
 	stk := c.stk.Load()
 	if stk == nil || len(uids) == 0 {
 		return

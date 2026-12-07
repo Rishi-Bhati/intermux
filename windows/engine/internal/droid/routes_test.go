@@ -297,12 +297,28 @@ func TestStoreRulesMatchTheDesktop(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := parsed.Routes[0]
-	if len(parsed.Routes) != 1 || r.RunningChoice != "ask" || !r.Restore || r.DNS != "keep" || !parsed.Settings.AutoRestore || parsed.NextNoticeID != 10 {
+	if len(parsed.Routes) != 1 || r.RunningChoice != "ask" || !r.Restore || r.DNS != "keep" || !parsed.Settings.AutoRestore || !parsed.Settings.ReconnectOnMove || parsed.NextNoticeID != 10 {
 		t.Fatalf("parsed %+v", parsed)
 	}
 	for _, text := range []string{"", "[]", "5", `{"routes":5}`} {
 		if _, err := ParseStore([]byte(text)); err == nil {
 			t.Fatalf("%q parsed as a store", text)
 		}
+	}
+}
+
+func TestReconnectOnMovePersists(t *testing.T) {
+	e := newEnv(t)
+	if s := e.core.Snapshot()["settings"].(map[string]any)["reconnect_on_move"]; s != true {
+		t.Fatalf("default reconnect_on_move = %v, want true", s)
+	}
+	res := e.call("set_settings", map[string]any{"reconnect_on_move": false}).(map[string]any)
+	if res["settings"].(map[string]any)["reconnect_on_move"] != false {
+		t.Fatalf("set_settings = %+v", res)
+	}
+	e.core.Shutdown()
+	e.open()
+	if s := e.core.Snapshot()["settings"].(map[string]any)["reconnect_on_move"]; s != false {
+		t.Fatalf("after reload reconnect_on_move = %v, want false", s)
 	}
 }

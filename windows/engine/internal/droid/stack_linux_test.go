@@ -184,3 +184,74 @@ func TestStackKeepsFlowsAcrossTunSwapAndResetsThemOnMove(t *testing.T) {
 		t.Fatalf("after AttachTun: %s %v", s, errText)
 	}
 }
+
+func TestReconnectOnMoveSettingControlsFlowResets(t *testing.T) {
+	e := &testEnv{t: t, dir: t.TempDir(), plat: newFakePlatform(), clk: newClock(), boot: 1}
+	dialer := &loopDialer{}
+	c, err := New(e.dir, e.plat, Options{Now: e.clk.Now, BootEpoch: func() int64 { return 1 }, Dialer: dialer,
+		AfterFunc: e.clk.AfterFunc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.core = c
+	defer c.Shutdown()
+	e.nets(wifi("wlan0", "mist", 100), cell("rmnet0", "Jio", 200))
+	e.route("wlan0", "app", appUID)
+	e.plat.own(17, "10.111.0.2:40101", appUID)
+	e.plat.own(17, "10.111.0.2:40102", appUID)
+
+	port := udpEcho(t)
+	src1 := ap("10.111.0.2:40101")
+	src2 := ap("10.111.0.2:40102")
+	dst := netip.AddrPortFrom(netip.MustParseAddr("198.51.100.7"), port)
+
+	fd, peer := pair(t)
+	if err := c.AttachTun(fd, 1500); err != nil {
+		t.Fatal(err)
+	}
+	stk := c.stk.Load()
+
+	// Disable reconnect_on_move: live move, watcher retarget, and remove_route keep existing flows alive.
+	res := e.call("set_settings", map[string]any{"reconnect_on_move": false}).(map[string]any)
+	if res["settings"].(map[string]any)["reconnect_on_move"] != false {
+		t.Fatalf("set_settings = %+v", res)
+	}
+	if got := sendUDP(t, peer, src1, dst, "one"); got != "echo:one" {
+		t.Fatalf("reply %q", got)
+	}
+
+	e.call("move_app", map[string]any{"iface": "wlan0", "app": "app", "to": "rmnet0", "running_policy": "adopt"})
+	if stk.FlowCount() != 1 {
+		t.Fatalf("with reconnect_on_move=false, expected flow kept on move_app, got %d", stk.FlowCount())
+	}
+	if got := sendUDP(t, peer, src1, dst, "two"); got != "echo:two" {
+		t.Fatalf("after move_app with reconnect_on_move=false: %q", got)
+	}
+
+	// Watcher retarget (wlan0 -> wlan1 on same SSID "mist"): flow stays open.
+	e.call("move_app", map[string]any{"iface": "rmnet0", "app": "app", "to": "wlan0", "running_policy": "adopt"})
+	e.nets(wifi("wlan1", "mist", 101), cell("rmnet0", "Jio", 200))
+	if got := sendUDP(t, peer, src1, dst, "three"); got != "echo:three" {
+		t.Fatalf("after watcher retarget with reconnect_on_move=false: %q", got)
+	}
+
+	// remove_route with reconnect_on_move=false keeps flow open.
+	e.call("remove_route", map[string]any{"iface": "wlan1", "app": "app"})
+	if stk.FlowCount() != 1 {
+		t.Fatalf("with reconnect_on_move=false, expected flow kept on remove_route, got %d", stk.FlowCount())
+	}
+	if got := sendUDP(t, peer, src1, dst, "four"); got != "echo:four" {
+		t.Fatalf("after remove_route with reconnect_on_move=false: %q", got)
+	}
+
+	// Enable reconnect_on_move: restore + remove_route + move + wait reset flows with Port Unreachable.
+	e.call("set_settings", map[string]any{"reconnect_on_move": true})
+	e.call("restore_route", map[string]any{"iface": "wlan1", "app": "app"})
+	sendUDPRefused(t, peer, src1, dst)
+
+	if got := sendUDP(t, peer, src2, dst, "five"); got != "echo:five" {
+		t.Fatalf("new flow %q", got)
+	}
+	e.call("remove_route", map[string]any{"iface": "wlan1", "app": "app"})
+	sendUDPRefused(t, peer, src2, dst)
+}
