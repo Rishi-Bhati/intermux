@@ -288,7 +288,8 @@ export default function DocsPage() {
             </p>
             <Code>{`intermux release <ID>`}</Code>
             <p>
-              Connections the app already had open keep their old route until they reconnect. Name lookups
+              Connections the app already had open are closed so it reconnects through the new interface (turn off
+              "Reconnect open connections when moving an app" in Settings to keep them until they close). Name lookups
               for an adopted app use the normal system route, not the chosen interface, and IPv6 for the
               adopted group is rejected so traffic cannot leak around the interface. This needs cgroup v2
               and <code>nft</code>.
