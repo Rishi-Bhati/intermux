@@ -124,6 +124,16 @@ object Shell {
     fun banners(a: MainActivity): List<View> {
         val s = a.snap ?: return emptyList()
         val out = ArrayList<View>()
+        if (s.engine.vpnOff && !s.engine.otherVpn && s.activeRoutes().isNotEmpty()) {
+            val text = when (s.engine.vpnReason) {
+                "no_consent" -> "InterMux needs your permission to start its VPN. Your routes are saved and come back when it is on."
+                "revoked" -> "Another VPN took over from InterMux's VPN. Your routes are saved and come back when it is on."
+                else -> if (a.lockdown()) "Android's \"Block connections without VPN\" is on, so apps have no connection until it is back on. Your routes are saved."
+                else "Your routed apps use the default network until it is back on. Your routes are saved."
+            }
+            out.add(banner(a, "InterMux's VPN is off", text,
+                if (s.engine.vpnReason == "no_consent") "Allow" else "Turn on") { a.turnOnVpn() })
+        }
         if (s.engine.otherVpn) {
             out.add(banner(a, "Another VPN is on",
                 "Android runs one VPN at a time, so InterMux cannot route apps while it is connected. Turn it off in Android's VPN settings.",

@@ -201,6 +201,10 @@ object RoutesView {
         val p = a.ui.p
         a.rowErrors[r.key]?.let { return it to p.amber }
         val lane = s.lane(r.iface)
+        if (Words.routeStatus(r) == "waiting" && s.engine.vpnMessage != null) {
+            return (if (s.engine.vpnStarting) "Starting…" else "Waiting: VPN is off") to
+                (if (s.engine.vpnStarting) p.faint else p.amber)
+        }
         return Words.status(r, s.laneTitle(r.iface)) to p[Words.statusTone(r, lane)]
     }
 
@@ -209,6 +213,11 @@ object RoutesView {
         val ui = a.ui
         val idle = a.busy == null
         if (a.rowErrors.containsKey(r.key)) return ui.button("Retry", enabled = idle) { a.retry(r) }
+        val engine = a.snap?.engine
+        if (engine?.vpnMessage != null && Words.routeStatus(r) == "waiting") {
+            val label = if (engine.vpnReason == "no_consent") "Allow" else "Turn on"
+            return if (engine.vpnStarting) null else ui.button(label, enabled = idle) { a.turnOnVpn() }
+        }
         return when (Words.routeStatus(r)) {
             "failed" -> ui.button("Retry", enabled = idle) { a.retry(r) }
             "waiting" -> ui.button("Restore now", enabled = idle) {

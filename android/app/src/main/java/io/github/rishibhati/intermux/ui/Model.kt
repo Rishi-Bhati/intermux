@@ -86,7 +86,16 @@ data class EngineInfo(
     val needsSetup: Boolean,
     val vpnActive: Boolean,
     val otherVpn: Boolean,
-)
+    /** Why InterMux's VPN is off while routes want it ("no_consent", "start_blocked", …), else null. */
+    val vpnReason: String? = null,
+    /** The engine's words for that, else null. */
+    val vpnMessage: String? = null,
+    /** True while the engine is asking Android to bring the VPN up. */
+    val vpnStarting: Boolean = false,
+) {
+    /** The VPN is off although routes want it, and nothing is bringing it up right now. */
+    val vpnOff: Boolean get() = vpnMessage != null && !vpnStarting
+}
 
 data class Snap(
     val lanes: List<Lane>,
@@ -161,6 +170,9 @@ data class Snap(
                     needsSetup = engine.optBoolean("needs_setup", false),
                     vpnActive = engine.optBoolean("vpn_active", false),
                     otherVpn = engine.optBoolean("other_vpn", false),
+                    vpnReason = str(engine, "vpn_reason"),
+                    vpnMessage = str(engine, "vpn_message"),
+                    vpnStarting = engine.optBoolean("vpn_starting", false),
                 ),
             )
         }

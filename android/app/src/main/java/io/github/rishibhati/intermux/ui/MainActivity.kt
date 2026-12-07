@@ -241,6 +241,9 @@ class MainActivity : Activity() {
         }
         val next = try { Snap.parse(parsed.optJSONObject("result") ?: JSONObject()) } catch (e: Exception) { null } ?: return
         snapError = null
+        // "Turning the VPN on…" goes once the VPN is up (or nothing wants it any more).
+        val turnedOn = status?.first == TURNING_ON && next.engine.vpnMessage == null
+        if (turnedOn) status = null
         next.defaultLane()?.let { lastDefault = it.name }
         rememberLockdown()
         for (lane in next.lanes) {
@@ -257,7 +260,7 @@ class MainActivity : Activity() {
         snap = next
         // A route that went away takes its errors and selection with it.
         rowErrors.keys.retainAll { k -> next.route(k) != null }
-        if (fresh.isEmpty() && old != null && structure(old) == structure(next) && rateUpdaters.isNotEmpty()) {
+        if (!turnedOn && fresh.isEmpty() && old != null && structure(old) == structure(next) && rateUpdaters.isNotEmpty()) {
             rateUpdaters.forEach { it(next) }
         } else {
             render()
@@ -586,6 +589,15 @@ class MainActivity : Activity() {
         }
     }
 
+    /** The VPN-off banner and rows: consent first if it is missing, then ask the engine to try again. */
+    internal fun turnOnVpn() {
+        withSetup {
+            core.vpn.retryAsync()
+            say(TURNING_ON)
+            main.postDelayed({ refreshNow() }, 1200)
+        }
+    }
+
     internal fun retry(route: Route) {
         withSetup {
             run("restore_route", JSONObject().put("iface", route.iface).put("app", route.app), route.name, row = route.key)
@@ -661,6 +673,7 @@ class MainActivity : Activity() {
 
     companion object {
         const val POLL_MS = 2000L
+        private const val TURNING_ON = "Turning InterMux's VPN on…"
         const val OFFER_MS = 8000L
         const val WIDE_DP = 720
         private const val REQ_LOCATION = 7
