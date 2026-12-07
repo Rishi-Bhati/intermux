@@ -6,6 +6,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import io.github.rishibhati.intermux.BuildInfo
+import io.github.rishibhati.intermux.widget.WidgetPrefs
+import io.github.rishibhati.intermux.widget.WidgetRates
 import org.json.JSONObject
 
 /**
@@ -26,9 +28,9 @@ object SettingsView {
             }, ui.fill())
         }
         val main = listOf(savedRoutes(a, s, enabled), recentlyRemoved(a, s, enabled), networks(a, s, enabled), recovery(a, enabled))
-        val side = listOf(alwaysOn(a), diagnostics(a, enabled), about(a, s))
+        val side = listOf(alwaysOn(a), widgets(a), diagnostics(a, enabled), about(a, s))
         if (!a.wide) {
-            (main.take(3) + side.take(1) + main.drop(3) + side.drop(1)).forEach { page.addView(it, ui.fill()) }
+            (main.take(3) + side.take(2) + main.drop(3) + side.drop(2)).forEach { page.addView(it, ui.fill()) }
             return page
         }
         page.addView(ui.row().apply {
@@ -174,6 +176,35 @@ object SettingsView {
             })
         }
         return section(a, "Always-on VPN", null, card)
+    }
+
+    /** Home-screen widgets: the App switch prompt and live rates on the board. Its own block. */
+    private fun widgets(a: MainActivity): View {
+        val ui = a.ui
+        val ask = WidgetPrefs.askBeforeMove(a)
+        val rates = WidgetPrefs.liveRates(a)
+        val items = listOf(
+            ui.switchRow(
+                "Ask before moving from widgets",
+                "The App switch asks first, for example \"Move Video to SIM 2?\".",
+                ask, true,
+            ) {
+                WidgetPrefs.setAskBeforeMove(a, !ask)
+                a.core.widgets.refreshNow()
+                a.render()
+            },
+            ui.switchRow(
+                "Show speeds on the board",
+                "Only while the screen is on and the VPN is up. Updates every 5 seconds.",
+                rates, true,
+            ) {
+                WidgetPrefs.setLiveRates(a, !rates)
+                a.core.widgets.refreshNow()
+                WidgetRates.sync(a)
+                a.render()
+            },
+        )
+        return section(a, "Home-screen widgets", null, rows(a, items))
     }
 
     private fun recovery(a: MainActivity, enabled: Boolean): View {

@@ -1,6 +1,9 @@
 package io.github.rishibhati.intermux.ui
 
 import android.view.View
+import io.github.rishibhati.intermux.widget.AppSwitchWidget
+import io.github.rishibhati.intermux.widget.Shortcuts
+import io.github.rishibhati.intermux.widget.WidgetModel
 import org.json.JSONObject
 
 /** The Details panel (desktop `interface_details` / `app_details`): a page on phones, a column on tablets. */
@@ -110,6 +113,30 @@ object DetailsView {
         }
     }
 
+    /** "Add to home screen" (open through this network) and "Add switch to home screen". */
+    private fun homeScreen(a: MainActivity, r: Route, lane: Lane?): View? {
+        val ui = a.ui
+        val canPin = lane != null && Shortcuts.pinSupported(a)
+        val canSwitch = AppSwitchWidget.supported(a)
+        if (!canPin && !canSwitch) return null
+        return ui.flow().apply {
+            if (canPin && lane != null) addView(ui.button("Add to home screen") {
+                val title = WidgetModel.laneTitle(lane)
+                val identity = r.network ?: lane.name
+                val glyph = Words.glyph(lane)
+                val tone = Words.routeTone(lane)
+                // ShortcutManager calls belong off the main thread.
+                Thread({
+                    val ok = Shortcuts.pinOpenThrough(a.applicationContext, r.app, r.name, lane.name, title, identity, glyph, tone)
+                    if (!ok) a.runOnUiThread { a.say("This home screen does not take shortcuts.", problem = true) }
+                }, "intermux-pin").start()
+            })
+            if (canSwitch) addView(ui.button("Add switch to home screen") {
+                if (!AppSwitchWidget.pin(a, r.app, r.name)) a.say("This home screen does not take widgets from apps.", problem = true)
+            })
+        }
+    }
+
     private fun app(a: MainActivity, s: Snap, r: Route): View {
         val ui = a.ui
         val lane = s.lane(r.iface)
@@ -157,6 +184,7 @@ object DetailsView {
         buttons.addView(ui.button("Move…", enabled = idle && s.moveTargets(r.iface).isNotEmpty()) { Overlays.moveTo(a, r) })
         buttons.addView(ui.button("Remove route", enabled = idle) { a.removeRoute(r) })
         c.addView(buttons, ui.fill())
+        homeScreen(a, r, lane)?.let { c.addView(it, ui.fill()) }
         c.addView(ui.rule())
         val key = r.key
         c.addView(ui.col(gap = 4).apply {

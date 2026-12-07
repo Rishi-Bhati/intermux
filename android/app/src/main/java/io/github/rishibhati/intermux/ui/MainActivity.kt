@@ -24,6 +24,7 @@ import io.github.rishibhati.intermux.Core
 import io.github.rishibhati.intermux.net.SimPermission
 import io.github.rishibhati.intermux.vpn.IntermuxVpnService
 import io.github.rishibhati.intermux.vpn.VpnConsent
+import io.github.rishibhati.intermux.widget.Links
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -71,6 +72,10 @@ class MainActivity : Activity() {
     /** The last network Android called the default before InterMux's VPN took that place. */
     internal var lastDefault: String? = null
     private lateinit var notices: NoticeTracker
+    /** Where a widget or shortcut tap wants to go, applied once a snapshot is here. */
+    private var link: Link? = null
+
+    private class Link(val lane: String?, val app: String?, val action: String?)
 
     // ---- views -----------------------------------------------------------------------------
     private lateinit var root: FrameLayout
@@ -110,6 +115,43 @@ class MainActivity : Activity() {
         setContentView(root)
         theme()
         render()
+        if (savedInstanceState == null) takeLink(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        takeLink(intent)
+    }
+
+    /** A home-screen widget or shortcut: a lane's card, an app's Details, or an action. */
+    private fun takeLink(i: Intent?) {
+        i ?: return
+        val action = i.getStringExtra(Links.EXTRA_ACTION) ?: if (i.action == Links.ACTION_ROUTE_APP) Links.DO_ROUTE else null
+        val lane = i.getStringExtra(Links.EXTRA_LANE)
+        val app = i.getStringExtra(Links.EXTRA_APP)
+        if (action == null && lane == null && app == null) return
+        link = Link(lane, app, action)
+        if (snap != null) applyLink()
+    }
+
+    private fun applyLink() {
+        val l = link ?: return
+        val s = snap ?: return
+        link = null
+        if (overlay != null) closeOverlay()
+        page = Page.ROUTES
+        val route = l.app?.let { pkg -> s.routes.firstOrNull { it.app == pkg && (l.lane == null || it.iface == l.lane) } ?: s.routes.firstOrNull { it.app == pkg } }
+        when {
+            route != null -> select(Selection.App(route.key))
+            l.lane != null && s.lane(l.lane) != null -> select(Selection.Lane(l.lane))
+            else -> render()
+        }
+        when (l.action) {
+            Links.DO_CONSENT -> turnOnVpn()
+            Links.DO_ROUTE -> Overlays.addApp(this, l.lane?.takeIf { s.lane(it)?.routable == true })
+            Links.DO_SIM_NAMES -> askSimNames()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -265,6 +307,7 @@ class MainActivity : Activity() {
         } else {
             render()
         }
+        applyLink()
     }
 
     /** The snapshot without its traffic numbers: when only those change, no rebuild is needed. */
