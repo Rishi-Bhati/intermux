@@ -31,6 +31,7 @@
     "MAIL_FOOTER_ADDRESS": "InterMux, India",
     "DAILY_SEND_LIMIT": "90",
     "PUBLIC_SIGNUP": "on",
+    "SITE_ORIGIN": "https://intermux-newsletter.nagger.workers.dev",
     "ENVIRONMENT": "production"
   }
 }

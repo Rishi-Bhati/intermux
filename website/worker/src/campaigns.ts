@@ -1,9 +1,10 @@
 import type { Env } from "./env";
-import { now, sendLimit, siteOrigin } from "./env";
+import { now, siteOrigin } from "./env";
 import { all, one, run, type CampaignRow, type SubscriberRow } from "./db";
 import { linkToken } from "./tokens";
 import { renderEmail } from "./template";
 import { sendMessages, sentToday, type Message } from "./mail";
+import { mailConfig } from "./settings";
 
 const BATCH_MAX = 40;
 
@@ -88,7 +89,8 @@ export async function sendBatch(env: Env, campaignId: string, requested?: number
   if (!campaign) throw new Error("campaign_not_found");
   if (campaign.status !== "queued" && campaign.status !== "sending") throw new Error("not_sendable");
 
-  const limit = sendLimit(env);
+  const config = await mailConfig(env);
+  const limit = config.dailySendLimit;
   const used = await sentToday(env);
   const room = Math.max(0, limit - used);
   const size = Math.min(requested && requested > 0 ? requested : BATCH_MAX, BATCH_MAX, room);
@@ -135,7 +137,7 @@ export async function sendBatch(env: Env, campaignId: string, requested?: number
   }
 
   const origin = siteOrigin(env);
-  const footer = env.MAIL_FOOTER_ADDRESS ?? "InterMux, India";
+  const footer = config.footerAddress;
 
   const messages: Message[] = [];
   const skipped: string[] = [];

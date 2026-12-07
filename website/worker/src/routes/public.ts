@@ -1,5 +1,5 @@
 import type { Env } from "../env";
-import { now, publicSignupOn, siteOrigin, uuid } from "../env";
+import { now, siteOrigin, uuid } from "../env";
 import {
   buildChannelFromVersion,
   LIMITS,
@@ -11,6 +11,7 @@ import {
   run,
   subscriberByEmail,
   subscriberById,
+  type BuildChannel,
   type Channel,
   type Source,
   type SubscriberRow,
@@ -28,6 +29,7 @@ import {
   unsubscribedPage,
 } from "../pages";
 import { allow } from "../ratelimit";
+import { mailConfig } from "../settings";
 import { renderSystemEmail } from "../template";
 import {
   linkToken,
@@ -250,13 +252,15 @@ async function issueConfirmation(subscriberId: string): Promise<IssuedConfirmati
 
 async function deliverConfirmation(env: Env, to: string, token: string): Promise<boolean> {
   const origin = siteOrigin(env);
+  const config = await mailConfig(env);
   const rendered = renderSystemEmail({
     heading: "Confirm your InterMux subscription",
     body: "One click and you are on the list. If you did not ask for this, ignore the email and nothing happens.",
     actionLabel: "Confirm subscription",
     actionUrl: `${origin}/subscribe/confirm?t=${encodeURIComponent(token)}`,
     footnote: "This link works for 7 days.",
-    footerAddress: env.MAIL_FOOTER_ADDRESS ?? "InterMux, India",
+    footerAddress: config.footerAddress,
+    reason: "You asked to confirm this address for InterMux news.",
   });
   try {
     const result = await sendMessage(
@@ -277,6 +281,7 @@ async function deliverConfirmation(env: Env, to: string, token: string): Promise
 
 async function deliverAlreadySubscribed(env: Env, subscriber: SubscriberRow): Promise<void> {
   const origin = siteOrigin(env);
+  const config = await mailConfig(env);
   const manageUrl = `${origin}/subscribe/manage?t=${await linkToken(env, subscriber.id, "manage")}`;
   const rendered = renderSystemEmail({
     heading: "You're already subscribed",
@@ -284,7 +289,8 @@ async function deliverAlreadySubscribed(env: Env, subscriber: SubscriberRow): Pr
     actionLabel: "Manage preferences",
     actionUrl: manageUrl,
     footnote: "You can unsubscribe from the preferences page at any time.",
-    footerAddress: env.MAIL_FOOTER_ADDRESS ?? "InterMux, India",
+    footerAddress: config.footerAddress,
+    reason: "This address is on the InterMux newsletter list.",
   });
   try {
     await sendMessage(
@@ -306,7 +312,8 @@ async function subscribe(request: Request, env: Env): Promise<Response> {
   if (!(await allow(env, request, "subscribe", 10, 600))) {
     return fail("too_many_requests", 429);
   }
-  if (!(await publicSignupOn(env, env.DB))) return fail("signup_closed", 403);
+  const config = await mailConfig(env);
+  if (!config.publicSignup) return fail("signup_closed", 403);
 
   const body = await readJson(request);
   if (!body) return fail("invalid_body");
@@ -317,8 +324,11 @@ async function subscribe(request: Request, env: Env): Promise<Response> {
   const name = normalizeName(body.name);
   const source = normalizeSource(body.source, str(body.platform, 20));
   const version = str(body.version, LIMITS.version);
-  const buildChannel = observedBuild(body.build_channel, version);
-  const channel = normalizeChannel(body.channel, buildChannel === "beta" ? "beta" : "stable");
+  const observed = observedBuild(body.build_channel, version);
+  // Who created the subscription is provenance, not a preference. A website signup
+  // records "website" even though the schema's observed-build values are narrower.
+  const signupBuild: BuildChannel = source === "website" ? "website" : observed;
+  const channel = normalizeChannel(body.channel, observed === "beta" ? "beta" : "stable");
   const installId = validInstallId(body.install_id);
   const at = now();
 
@@ -334,10 +344,10 @@ async function subscribe(request: Request, env: Env): Promise<Response> {
     // bounced and complained are accepted silently and never mailed again.
 
     if (existing.status !== "bounced" && existing.status !== "complained") {
-      await touchPlatform(env, existing.id, source, version, buildChannel, at);
+      await touchPlatform(env, existing.id, source, version, observed, at);
     }
     if (installId) {
-      await linkInstall(env, installId, existing.id, platformFromSource(source), version, buildChannel, at);
+      await linkInstall(env, installId, existing.id, platformFromSource(source), version, observed, at);
     }
     return ok();
   }
@@ -354,7 +364,7 @@ async function subscribe(request: Request, env: Env): Promise<Response> {
     email,
     name,
     channel,
-    buildChannel,
+    signupBuild,
     source,
     version || null,
     confirmation.hash,
@@ -363,9 +373,9 @@ async function subscribe(request: Request, env: Env): Promise<Response> {
     at,
   );
 
-  await touchPlatform(env, id, source, version, buildChannel, at);
+  await touchPlatform(env, id, source, version, observed, at);
   if (installId) {
-    await linkInstall(env, installId, id, platformFromSource(source), version, buildChannel, at);
+    await linkInstall(env, installId, id, platformFromSource(source), version, observed, at);
   }
   await deliverConfirmation(env, email, confirmation.token);
   return ok();

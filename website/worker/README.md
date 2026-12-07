@@ -4,8 +4,9 @@ The backend for the marketing engine: subscriber records, double opt-in, the ano
 prompt stats, newsletters, and the admin at `/admin`. It is a single Cloudflare Worker with a
 D1 database and Workers Static Assets for the admin UI.
 
-Plan and rationale: `docs/newsletter-engine-plan.md`. Deployment steps and the current live
-hostname are in `DEPLOY.md`.
+Plan and rationale: `docs/newsletter-engine-plan.md`. Full API/data contract and handoff for website
+and app work: `docs/newsletter-backend.md`. Deployment steps and the current live hostname are in
+`DEPLOY.md`.
 
 Deployed at `https://intermux-newsletter.nagger.workers.dev` (`/admin` for the UI). The transport
 is `outbox` and the `intermux.me` routes are not attached yet, so the public pages are only on

@@ -21,10 +21,19 @@ function shell(opts: {
   preview: string;
   body: string;
   banner?: string;
-  manageUrl: string;
-  unsubscribeUrl: string;
   footerAddress: string;
+  reason?: string;
+  links?: { manageUrl: string; unsubscribeUrl: string } | null;
 }): string {
+  const reason = esc(
+    opts.reason ?? "You are getting this because you subscribed at intermux.me.",
+  );
+  const links = opts.links
+    ? `
+<a href="${esc(opts.links.manageUrl)}" style="color:#3a5aff;text-decoration:none">Change what you get</a> &nbsp;·&nbsp;
+<a href="${esc(opts.links.unsubscribeUrl)}" style="color:#3a5aff;text-decoration:none">Unsubscribe</a>`
+    : "";
+
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
 <meta name="color-scheme" content="light" /><title></title></head>
@@ -44,9 +53,7 @@ ${opts.banner ? `<tr><td style="padding:6px 30px 0;">${opts.banner}</td></tr>` :
 <tr><td style="padding:22px 30px 26px;">
 <hr style="border:0;border-top:1px solid #e7e8eb;margin:0 0 16px" />
 <p style="margin:0 0 8px;font-family:'Helvetica Neue',Arial,sans-serif;font-size:12px;line-height:1.6;color:#8a8f96;">
-You are getting this because you subscribed at intermux.me.
-<a href="${esc(opts.manageUrl)}" style="color:#3a5aff;text-decoration:none">Change what you get</a> &nbsp;·&nbsp;
-<a href="${esc(opts.unsubscribeUrl)}" style="color:#3a5aff;text-decoration:none">Unsubscribe</a>
+${reason}${links}
 </p>
 <p style="margin:0;font-family:'Helvetica Neue',Arial,sans-serif;font-size:12px;line-height:1.6;color:#8a8f96;">${esc(
     opts.footerAddress,
@@ -75,9 +82,8 @@ export function renderEmail(input: EmailInput): { subject: string; html: string;
     preview,
     banner,
     body: `${greeting}${renderMarkdown(input.markdown)}`,
-    manageUrl: manage,
-    unsubscribeUrl: unsub,
     footerAddress: input.footerAddress,
+    links: { manageUrl: manage, unsubscribeUrl: unsub },
   });
 
   const text = [
@@ -104,6 +110,8 @@ export function renderSystemEmail(opts: {
   actionUrl?: string;
   footnote?: string;
   footerAddress: string;
+  /** Why this message was sent; system mail has no preference links. */
+  reason?: string;
 }): { html: string; text: string } {
   const action =
     opts.actionLabel && opts.actionUrl
@@ -125,12 +133,21 @@ export function renderSystemEmail(opts: {
   const html = shell({
     preview: "",
     body,
-    manageUrl: opts.actionUrl ?? "https://intermux.me",
-    unsubscribeUrl: opts.actionUrl ?? "https://intermux.me",
     footerAddress: opts.footerAddress,
+    reason: opts.reason ?? "You asked InterMux to send this email.",
+    links: null,
   });
 
-  const text = [opts.heading, "", opts.body, opts.actionUrl ?? "", opts.footnote ?? ""]
+  const text = [
+    opts.heading,
+    "",
+    opts.body,
+    opts.actionUrl ?? "",
+    opts.footnote ?? "",
+    "",
+    opts.reason ?? "You asked InterMux to send this email.",
+    opts.footerAddress,
+  ]
     .filter(Boolean)
     .join("\n");
   return { html, text };

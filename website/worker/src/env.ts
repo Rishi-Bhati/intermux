@@ -26,17 +26,5 @@ export const now = (): string => new Date().toISOString();
 
 export const uuid = (): string => crypto.randomUUID();
 
-export const sendLimit = (env: Env): number => {
-  const n = Number.parseInt(env.DAILY_SEND_LIMIT ?? "90", 10);
-  return Number.isFinite(n) && n > 0 ? n : 90;
-};
-
 export const siteOrigin = (env: Env): string =>
   (env.SITE_ORIGIN ?? "https://intermux.me").replace(/\/+$/, "");
-
-export const publicSignupOn = async (env: Env, db: D1Database): Promise<boolean> => {
-  const row = await db
-    .prepare("SELECT value FROM settings WHERE key = 'public_signup'")
-    .first<{ value: string }>();
-  return (row?.value ?? env.PUBLIC_SIGNUP ?? "on") === "on";
-};

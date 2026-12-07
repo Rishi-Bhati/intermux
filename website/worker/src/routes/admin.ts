@@ -1,5 +1,5 @@
 import type { Env } from "../env";
-import { now, uuid, sendLimit, siteOrigin } from "../env";
+import { now, uuid, siteOrigin } from "../env";
 import {
   all,
   one,
@@ -26,6 +26,7 @@ import { renderEmail } from "../template";
 import { sendMessage } from "../mail";
 import { estimate, queueCampaign, sendBatch } from "../campaigns";
 import { sentToday } from "../mail";
+import { mailConfig } from "../settings";
 import { linkToken } from "../tokens";
 
 const SUB_STATUSES: SubscriberStatus[] = [
@@ -255,7 +256,8 @@ async function overview(env: Env, url: URL): Promise<Response> {
   );
 
   const sent = await sentToday(env);
-  const limit = sendLimit(env);
+  const config = await mailConfig(env);
+  const limit = config.dailySendLimit;
 
   const map = new Map(series.map((r) => [r.day, r.n]));
   const outSeries: { day: string; n: number }[] = [];
@@ -608,6 +610,7 @@ async function previewCampaign(request: Request, env: Env, id: string): Promise<
   const markdown = body.body_md !== undefined ? str(body.body_md, LIMITS.body) : row.body_md;
 
   const origin = siteOrigin(env);
+  const config = await mailConfig(env);
   const rendered = renderEmail({
     subject,
     preview,
@@ -615,7 +618,7 @@ async function previewCampaign(request: Request, env: Env, id: string): Promise<
     name: str(body.name, LIMITS.name) || "Rishi",
     manageUrl: `${origin}/subscribe/manage?t=preview`,
     unsubscribeUrl: `${origin}/subscribe/unsubscribe?t=preview`,
-    footerAddress: env.MAIL_FOOTER_ADDRESS ?? "InterMux, India",
+    footerAddress: config.footerAddress,
   });
   return json({ ok: true, subject: rendered.subject, html: rendered.html, text: rendered.text });
 }
@@ -628,6 +631,7 @@ async function testCampaign(request: Request, env: Env, id: string): Promise<Res
   if (!row) return fail("not_found", 404);
 
   const origin = siteOrigin(env);
+  const config = await mailConfig(env);
   const rendered = renderEmail({
     subject: `[TEST] ${row.subject}`,
     preview: row.preview,
@@ -635,7 +639,7 @@ async function testCampaign(request: Request, env: Env, id: string): Promise<Res
     name: null,
     manageUrl: `${origin}/subscribe/manage?t=preview`,
     unsubscribeUrl: `${origin}/subscribe/unsubscribe?t=preview`,
-    footerAddress: env.MAIL_FOOTER_ADDRESS ?? "InterMux, India",
+    footerAddress: config.footerAddress,
     test: true,
   });
   const result = await sendMessage(
@@ -717,12 +721,13 @@ async function readOutboxMail(env: Env, id: string): Promise<Response> {
 async function settings(env: Env): Promise<Response> {
   const rows = await all<{ key: string; value: string }>(env.DB, "SELECT key, value FROM settings");
   const values = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  const config = await mailConfig(env);
   return json({
     ok: true,
     settings: values,
     runtime: {
       mailMode: env.MAIL_MODE === "resend" && env.RESEND_API_KEY ? "resend" : "outbox",
-      dailySendLimit: sendLimit(env),
+      dailySendLimit: config.dailySendLimit,
       sentToday: await sentToday(env),
       siteOrigin: siteOrigin(env),
       environment: env.ENVIRONMENT ?? "dev",

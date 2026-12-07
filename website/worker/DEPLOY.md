@@ -9,6 +9,9 @@ second environment. Still to do: step 6 (Resend) and then step 7 (attach `interm
 Everything happens in `website/worker/`. The account is pinned in `wrangler.jsonc`
 (`account_id`), so a deploy cannot accidentally land in another Cloudflare account.
 
+The API, data meanings, settings and remaining work are documented in `docs/newsletter-backend.md`;
+this file only covers deployment and operations.
+
 The API token you use needs, on that account:
 
 - Account → **Workers Scripts: Edit**

@@ -1,6 +1,7 @@
 import type { Env } from "./env";
 import { now, uuid } from "./env";
 import { oneLine } from "./markdown";
+import { mailConfig } from "./settings";
 
 export interface Message {
   to: string;
@@ -66,8 +67,9 @@ interface ResendResponse {
 
 async function sendWithResend(env: Env, messages: Message[], purpose: string): Promise<SendResult> {
   const result: SendResult = { ok: [], failed: [], transport: "resend" };
-  const from = env.MAIL_FROM ?? "InterMux <news@intermux.me>";
-  const replyTo = env.MAIL_REPLY_TO ?? "hello@intermux.me";
+  const config = await mailConfig(env);
+  const from = `${config.fromName} <${config.fromAddress}>`;
+  const replyTo = config.replyTo;
 
   for (let i = 0; i < messages.length; i += BATCH) {
     const chunk = messages.slice(i, i + BATCH);
