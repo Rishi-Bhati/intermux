@@ -234,3 +234,38 @@ func BuildICMPv6DstUnreachable(srcIP, dstIP netip.Addr, code header.ICMPv6Code, 
 	}))
 	return buf, nil
 }
+
+// BuildICMPv4DstUnreachable encodes an RFC 792 ICMP Destination Unreachable packet. invokingPacket
+// is the offending IPv4 packet; it is cut to fit a 576-byte reply (RFC 1812 4.3.2.3).
+func BuildICMPv4DstUnreachable(srcIP, dstIP netip.Addr, code header.ICMPv4Code, invokingPacket []byte) ([]byte, error) {
+	srcIP = srcIP.Unmap()
+	dstIP = dstIP.Unmap()
+	if !srcIP.Is4() || !dstIP.Is4() {
+		return nil, errors.New("BuildICMPv4DstUnreachable requires IPv4 addresses")
+	}
+	const maxInvoking = 576 - header.IPv4MinimumSize - header.ICMPv4MinimumSize
+	if len(invokingPacket) > maxInvoking {
+		invokingPacket = invokingPacket[:maxInvoking]
+	}
+	icmpLen := header.ICMPv4MinimumSize + len(invokingPacket)
+	totalLen := header.IPv4MinimumSize + icmpLen
+	buf := make([]byte, totalLen)
+
+	ipHdr := header.IPv4(buf[:header.IPv4MinimumSize])
+	ipHdr.Encode(&header.IPv4Fields{
+		TotalLength: uint16(totalLen),
+		TTL:         64,
+		Protocol:    uint8(header.ICMPv4ProtocolNumber),
+		SrcAddr:     tcpipAddrFromNetip(srcIP),
+		DstAddr:     tcpipAddrFromNetip(dstIP),
+	})
+	ipHdr.SetChecksum(^ipHdr.CalculateChecksum())
+
+	icmpHdr := header.ICMPv4(buf[header.IPv4MinimumSize:])
+	icmpHdr.SetType(header.ICMPv4DstUnreachable)
+	icmpHdr.SetCode(code)
+	copy(buf[header.IPv4MinimumSize+header.ICMPv4MinimumSize:], invokingPacket)
+	icmpHdr.SetChecksum(0)
+	icmpHdr.SetChecksum(^checksum.Checksum(buf[header.IPv4MinimumSize:], 0))
+	return buf, nil
+}

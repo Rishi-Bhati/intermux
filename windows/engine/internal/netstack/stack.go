@@ -30,12 +30,12 @@ import (
 )
 
 const (
-	defaultMaxTCPInFlight = 1024
-	defaultMaxTCPDials    = 512
-	defaultTCPDialTimeout = 10 * time.Second
-	defaultMaxDNSInFlight = 256
+	defaultMaxTCPInFlight  = 1024
+	defaultMaxTCPDials     = 512
+	defaultTCPDialTimeout  = 10 * time.Second
+	defaultMaxDNSInFlight  = 256
 	defaultMaxICMPInFlight = 64
-	natReapInterval       = 10 * time.Second
+	natReapInterval        = 10 * time.Second
 )
 
 // Decision describes how a flow arriving on Wintun should be routed and accounted.
@@ -95,18 +95,19 @@ type Config struct {
 
 // Stack wraps the gVisor TCP/IP stack, link endpoint, TCP/UDP/ICMP handlers, and NAT table.
 type Stack struct {
-	cfg      Config
-	ctx      context.Context
-	cancel   context.CancelFunc
-	stk      *stack.Stack
-	ep       *tunLinkEndpoint
-	nat      *NATTable
-	dialSem  chan struct{}
-	dnsSem   chan struct{}
-	icmpSem  chan struct{}
-	closeMu  sync.Once
-	reapWg   sync.WaitGroup
-	flows    flowRegistry
+	cfg       Config
+	ctx       context.Context
+	cancel    context.CancelFunc
+	stk       *stack.Stack
+	ep        *tunLinkEndpoint
+	nat       *NATTable
+	dialSem   chan struct{}
+	dnsSem    chan struct{}
+	icmpSem   chan struct{}
+	closeMu   sync.Once
+	reapWg    sync.WaitGroup
+	flows     flowRegistry
+	closedUDP closedUDPSet
 }
 
 // New initializes and starts the gVisor userspace network stack on cfg.Device.
@@ -236,6 +237,7 @@ func (s *Stack) natReapLoop() {
 			for _, e := range s.nat.SweepExpired() {
 				e.Close()
 			}
+			s.closedUDP.sweep(s.nat.now())
 		}
 	}
 }
@@ -485,18 +487,34 @@ func (s *Stack) handleUDP(id stack.TransportEndpointID, pkt *stack.PacketBuffer)
 		return true
 	}
 
-	// Capture invoking raw IPv6 packet if needed for ICMPv6 unreachable.
-	var invokingV6 []byte
-	if dstIP.Is6() {
+	invoking := func() []byte {
 		netSlice := pkt.NetworkHeader().Slice()
 		transSlice := pkt.TransportHeader().Slice()
-		invokingV6 = make([]byte, len(netSlice)+len(transSlice)+len(payload))
-		n := copy(invokingV6, netSlice)
-		n += copy(invokingV6[n:], transSlice)
-		copy(invokingV6[n:], payload)
+		b := make([]byte, len(netSlice)+len(transSlice)+len(payload))
+		n := copy(b, netSlice)
+		n += copy(b[n:], transSlice)
+		copy(b[n:], payload)
+		return b
 	}
 
 	key := NATKey{Src: src, Dst: dst}
+
+	// A session ResetFlows ended: tell the app its connection is gone (see closedUDPSet).
+	if s.closedUDP.take(key, s.nat.now()) {
+		if dstIP.Is6() {
+			s.writeICMPv6DstUnreachable(dstIP, srcIP, header.ICMPv6PortUnreachable, invoking())
+		} else {
+			s.writeICMPv4DstUnreachable(dstIP, srcIP, header.ICMPv4PortUnreachable, invoking())
+		}
+		return true
+	}
+
+	// Capture invoking raw IPv6 packet if needed for ICMPv6 unreachable.
+	var invokingV6 []byte
+	if dstIP.Is6() {
+		invokingV6 = invoking()
+	}
+
 	entry, isNew, evicted := s.nat.LookupOrCreate(key)
 	if evicted != nil {
 		evicted.Close()
@@ -589,7 +607,10 @@ func (s *Stack) initUDPSession(key NATKey, entry *NATEntry, invokingV6 []byte) {
 
 	dstAddr := &net.UDPAddr{IP: key.Dst.Addr().AsSlice(), Port: int(key.Dst.Port())}
 
-	untrack := s.trackFlow(dec, func() { s.nat.RemoveIfSame(key, entry) })
+	untrack := s.trackFlow(dec, func() {
+		s.closedUDP.add(key, s.nat.now())
+		s.nat.RemoveIfSame(key, entry)
+	})
 
 	// TX goroutine: drains queued pending packets in order, then reads sendCh.
 	go func() {
@@ -665,6 +686,14 @@ func (s *Stack) writeICMPv6DstUnreachable(srcIP, dstIP netip.Addr, code header.I
 		return
 	}
 	_ = s.stk.WriteRawPacket(1, header.IPv6ProtocolNumber, buffer.MakeWithData(raw))
+}
+
+func (s *Stack) writeICMPv4DstUnreachable(srcIP, dstIP netip.Addr, code header.ICMPv4Code, invoking []byte) {
+	raw, err := BuildICMPv4DstUnreachable(srcIP, dstIP, code, invoking)
+	if err != nil {
+		return
+	}
+	_ = s.stk.WriteRawPacket(1, header.IPv4ProtocolNumber, buffer.MakeWithData(raw))
 }
 
 func (s *Stack) isLocalTUNAddr(addr netip.Addr) bool {

@@ -1,6 +1,9 @@
 package netstack
 
-import "sync"
+import (
+	"sync"
+	"time"
+)
 
 // flowRegistry lists live TCP flows and UDP sessions with the decision that routed them, so the
 // engine can end every flow of one app (Config.TrackFlows). Empty and lock-free when off.
@@ -91,4 +94,83 @@ func (s *Stack) SetLinkMTU(mtu uint32) {
 	if s.ep != nil {
 		s.ep.SetMTU(mtu)
 	}
+}
+
+// A UDP session ended by ResetFlows stays "closed" for a while: the app's next datagrams on that
+// same 5-tuple get an ICMP port unreachable instead of a new session. Without it a QUIC
+// connection just carries on over the new network (QUIC survives an address change), so the
+// server keeps the connection it opened on the old network and, for example, an IP check still
+// shows the old network's address. The error makes the app close the connection and open a new
+// one, which takes the new path. The mark ends after closedUDPTTL or closedUDPReplies answers,
+// so an app that insists on the same socket gets a normal session after a few packets.
+const (
+	closedUDPTTL     = 2 * time.Minute
+	closedUDPReplies = 4
+	closedUDPMax     = 4096
+)
+
+type closedUDP struct {
+	until time.Time
+	left  int
+}
+
+type closedUDPSet struct {
+	mu sync.Mutex
+	m  map[NATKey]closedUDP
+}
+
+func (c *closedUDPSet) add(key NATKey, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil {
+		c.m = make(map[NATKey]closedUDP)
+	}
+	if len(c.m) >= closedUDPMax {
+		c.sweepLocked(now)
+		if len(c.m) >= closedUDPMax {
+			return
+		}
+	}
+	c.m[key] = closedUDP{until: now.Add(closedUDPTTL), left: closedUDPReplies}
+}
+
+// take reports whether key is marked closed, and counts one answer against it.
+func (c *closedUDPSet) take(key NATKey, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.m[key]
+	if !ok {
+		return false
+	}
+	if !now.Before(e.until) {
+		delete(c.m, key)
+		return false
+	}
+	e.left--
+	if e.left <= 0 {
+		delete(c.m, key)
+	} else {
+		c.m[key] = e
+	}
+	return true
+}
+
+func (c *closedUDPSet) sweep(now time.Time) {
+	c.mu.Lock()
+	c.sweepLocked(now)
+	c.mu.Unlock()
+}
+
+func (c *closedUDPSet) sweepLocked(now time.Time) {
+	for k, e := range c.m {
+		if !now.Before(e.until) {
+			delete(c.m, k)
+		}
+	}
+}
+
+func (c *closedUDPSet) len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.m)
 }

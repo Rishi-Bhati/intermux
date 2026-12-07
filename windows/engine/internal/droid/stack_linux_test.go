@@ -62,6 +62,39 @@ func sendUDP(t *testing.T, peer *os.File, src, dst netip.AddrPort, payload strin
 	}
 }
 
+// sendUDPRefused writes an app datagram into the tun and waits for an ICMP port unreachable
+// about it (the engine closed that UDP connection).
+func sendUDPRefused(t *testing.T, peer *os.File, src, dst netip.AddrPort) {
+	t.Helper()
+	pkt, _, err := netstack.BuildUDPPacket(src, dst, []byte("stale"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.Write(pkt); err != nil {
+		t.Fatal(err)
+	}
+	_ = peer.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 4096)
+	for {
+		n, err := peer.Read(buf)
+		if err != nil {
+			t.Fatalf("no port unreachable: %v", err)
+		}
+		ip := header.IPv4(buf[:n])
+		if buf[0]>>4 != 4 || ip.TransportProtocol() != header.ICMPv4ProtocolNumber {
+			continue
+		}
+		icmp := header.ICMPv4(ip.Payload())
+		if icmp.Type() == header.ICMPv4DstUnreachable && icmp.Code() == header.ICMPv4PortUnreachable &&
+			header.UDP(header.IPv4(icmp.Payload()).Payload()).SourcePort() == src.Port() {
+			return
+		}
+		if header.UDP(ip.Payload()).DestinationPort() == src.Port() {
+			t.Fatal("the closed connection got a reply")
+		}
+	}
+}
+
 func TestStackKeepsFlowsAcrossTunSwapAndResetsThemOnMove(t *testing.T) {
 	e := &testEnv{t: t, dir: t.TempDir(), plat: newFakePlatform(), clk: newClock(), boot: 1}
 	dialer := &loopDialer{}
@@ -113,12 +146,19 @@ func TestStackKeepsFlowsAcrossTunSwapAndResetsThemOnMove(t *testing.T) {
 		t.Fatal("vpn_active should be true")
 	}
 
-	// Moving the app drops its session; the next datagram leaves through mobile data.
+	// Moving the app drops its session and closes that connection: the old socket gets a port
+	// unreachable (a QUIC connection would otherwise carry on and keep the old network's address
+	// at the server), and a new socket leaves through mobile data.
 	e.call("move_app", map[string]any{"iface": "wlan0", "app": "app", "to": "rmnet0", "running_policy": "adopt"})
 	if stk.NAT().Len() != 0 || stk.FlowCount() != 0 {
 		t.Fatalf("after move: NAT %d flows %d", stk.NAT().Len(), stk.FlowCount())
 	}
-	if got := sendUDP(t, peer2, src, dst, "three"); got != "echo:three" {
+	sendUDPRefused(t, peer2, src, dst)
+	if got := dialer.opened(); len(got) != 1 {
+		t.Fatalf("sockets opened %v for a closed connection", got)
+	}
+	e.plat.own(17, "10.111.0.2:40002", appUID)
+	if got := sendUDP(t, peer2, ap("10.111.0.2:40002"), dst, "three"); got != "echo:three" {
 		t.Fatalf("reply after move %q", got)
 	}
 	if got := dialer.opened(); len(got) != 2 || got[1] != rmnet.index {
