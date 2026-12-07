@@ -263,8 +263,10 @@ class Ui(val context: Context, val p: Palette) {
                 ButtonKind.DANGER, ButtonKind.QUIET -> R.attr.imTonalButtonStyle
             }
             return materialButton(label, style, enabled, onClick).apply {
-                // Compact sides so a row keeps room for the app name.
-                setPaddingRelative(dp(18), paddingTop, dp(18), paddingBottom)
+                // Compact so a row keeps room for the app name and its ⋯ button.
+                minWidth = 0
+                minimumWidth = 0
+                setPaddingRelative(dp(16), paddingTop, dp(16), paddingBottom)
                 if (kind == ButtonKind.DANGER && enabled) {
                     backgroundTintList = ColorStateList.valueOf(p.dangerFill)
                     setTextColor(p.onDanger)

@@ -383,6 +383,12 @@ class MainActivity : Activity() {
                 render()
             }
         })
+        // A floating bar with side margins and soft corners.
+        (bar.view.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+            lp.setMargins(ui.dp(12), lp.topMargin, ui.dp(12), ui.dp(12))
+            bar.view.layoutParams = lp
+        }
+        (bar.view.background as? com.google.android.material.shape.MaterialShapeDrawable)?.setCornerSize(ui.dpf(12f))
         bar.anchorView = anchor
         snack = bar
         bar.show()
