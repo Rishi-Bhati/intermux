@@ -49,6 +49,28 @@ func TestRouteActions(t *testing.T) {
 	fail(`{"v":1,"action":"set_route_options","params":{"id":"../x"}}`, me, "invalid_request")
 	fail(`{"v":1,"action":"set_route_options","params":{"id":"zzz"}}`, me, "not_found")
 
+	res = ok(`{"v":1,"action":"move_route","params":{"id":"b1","iface":"Wi-Fi","pids":[1001],"restore":false,"network":"mist"}}`, me)
+	if res["id"] != "b1" || res["iface"] != "Wi-Fi" || res["restore"] != false || res["network"] != "mist" {
+		t.Fatalf("move_route: %+v", res)
+	}
+	fail(`{"v":1,"action":"move_route","params":{"id":"b1","iface":"Wi-Fi","pids":[1002]}}`, me, "permission_denied")
+	fail(`{"v":1,"action":"move_route","params":{"id":"b1","iface":"Wi-Fi"}}`, other, "permission_denied")
+	fail(`{"v":1,"action":"move_route","params":{"id":"../x","iface":"Wi-Fi"}}`, me, "invalid_request")
+	fail(`{"v":1,"action":"move_route","params":{"id":"b1","iface":""}}`, me, "invalid_request")
+	fail(`{"v":1,"action":"move_route","params":{"id":"zzz","iface":"Wi-Fi"}}`, me, "not_found")
+
+	res = ok(`{"v":1,"action":"status","params":{}}`, me)
+	if res["settings"].(map[string]any)["reconnect_on_move"] != true {
+		t.Fatalf("default status settings: %+v", res["settings"])
+	}
+	res = ok(`{"v":1,"action":"set_settings","params":{"reconnect_on_move":false}}`, me)
+	if res["settings"].(map[string]any)["reconnect_on_move"] != false {
+		t.Fatalf("set_settings false: %+v", res)
+	}
+	fail(`{"v":1,"action":"set_settings","params":{"reconnect_on_move":"no"}}`, me, "invalid_request")
+	fail(`{"v":1,"action":"set_settings","params":{"reconnect_on_move":null}}`, me, "invalid_request")
+	fail(`{"v":1,"action":"set_settings","params":{"reconnect_on_move":true}}`, "", "permission_denied")
+
 	fail(`{"v":1,"action":"remove_route","params":{"id":"b1"}}`, other, "permission_denied")
 	if res = ok(`{"v":1,"action":"remove_route","params":{"id":"b1"}}`, me); res["removed"] != true {
 		t.Fatalf("remove_route: %+v", res)

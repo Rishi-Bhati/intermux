@@ -473,6 +473,9 @@ func (c *Core) setSettings(a args) (any, *OpError) {
 		if v := a.boolp("route_on_start"); v != nil {
 			c.store.Settings.RouteOnStart = *v
 		}
+		if v := a.boolp("reconnect_on_move"); v != nil {
+			c.store.Settings.ReconnectOnMove = *v
+		}
 		c.watchLocked(t)
 		return map[string]any{"settings": c.store.settingsJSON()}, nil
 	})

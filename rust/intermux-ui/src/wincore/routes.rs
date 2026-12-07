@@ -93,11 +93,13 @@ pub struct Settings {
     pub auto_restore: bool,
     #[serde(default)]
     pub route_on_start: bool,
+    #[serde(default = "yes")]
+    pub reconnect_on_move: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { auto_restore: true, route_on_start: false }
+        Self { auto_restore: true, route_on_start: false, reconnect_on_move: true }
     }
 }
 
@@ -306,7 +308,11 @@ impl Store {
     }
 
     pub fn settings_json(&self) -> Value {
-        json!({"auto_restore": self.settings.auto_restore, "route_on_start": self.settings.route_on_start})
+        json!({
+            "auto_restore": self.settings.auto_restore,
+            "route_on_start": self.settings.route_on_start,
+            "reconnect_on_move": self.settings.reconnect_on_move,
+        })
     }
 }
 
@@ -406,6 +412,7 @@ pub fn notice_text(kind: &str, name: &str, network: Option<&str>, iface: &str, f
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineCall {
     SetOptions { id: String, restore: bool, network: Option<String> },
+    SetSettings { reconnect_on_move: bool },
     Pin { app: String, iface: String, network: Option<String>, restore: bool },
     Unpin { app: String },
     SetDns { iface: String, dns: Value },
@@ -418,6 +425,9 @@ impl EngineCall {
         match self {
             Self::SetOptions { id, restore, network } => {
                 ("set_route_options", json!({"id": id, "restore": restore, "network": network}))
+            }
+            Self::SetSettings { reconnect_on_move } => {
+                ("set_settings", json!({"reconnect_on_move": reconnect_on_move}))
             }
             Self::Pin { app, iface, network, restore } => {
                 ("pin_exe", json!({"app": app, "iface": iface, "network": network, "restore": restore}))
@@ -508,6 +518,9 @@ pub fn pins_of<'a>(status: &'a EngineStatus, sid: &str) -> Vec<&'a EngineBinding
 ///   pin on its newest saved lane; every other pin of the user goes.
 pub fn sync_plan(store: &Store, status: &EngineStatus, sid: &str) -> Vec<EngineCall> {
     let mut calls = Vec::new();
+    if status.settings.is_some_and(|s| s.reconnect_on_move != store.settings.reconnect_on_move) {
+        calls.push(EngineCall::SetSettings { reconnect_on_move: store.settings.reconnect_on_move });
+    }
     for record in records_of(status, sid) {
         let Some(route) = store.find(&record.iface, &record.app) else {
             continue;
@@ -583,7 +596,7 @@ mod tests {
     #[test]
     fn defaults_round_trip_and_ids_survive() {
         let mut store = Store::default();
-        assert!(store.settings.auto_restore && !store.settings.route_on_start);
+        assert!(store.settings.auto_restore && !store.settings.route_on_start && store.settings.reconnect_on_move);
         let mut firefox = route(r"C:\Firefox\firefox.exe", "Wi-Fi");
         firefox.network = Some("mist".into());
         firefox.dns = json!(["1.1.1.1"]);
@@ -785,6 +798,13 @@ mod tests {
         assert!(sync_plan(&store, &status, me).is_empty());
         store.settings.route_on_start = false;
         assert_eq!(sync_plan(&store, &status, me), vec![EngineCall::Unpin { app: r"c:\firefox\FIREFOX.exe".into() }]);
+
+        // reconnect_on_move syncs to the engine when status reports engine settings.
+        status.pins.clear();
+        status.settings = Some(crate::wincore::engine_api::EngineSettings { reconnect_on_move: true });
+        assert!(sync_plan(&store, &status, me).is_empty());
+        store.settings.reconnect_on_move = false;
+        assert_eq!(sync_plan(&store, &status, me), vec![EngineCall::SetSettings { reconnect_on_move: false }]);
     }
 
     #[test]
@@ -811,6 +831,10 @@ mod tests {
         assert_eq!(
             EngineCall::SetOptions { id: "x".into(), restore: false, network: None }.request().1,
             json!({"id": "x", "restore": false, "network": null})
+        );
+        assert_eq!(
+            EngineCall::SetSettings { reconnect_on_move: false }.request(),
+            ("set_settings", json!({"reconnect_on_move": false}))
         );
     }
 }

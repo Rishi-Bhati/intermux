@@ -304,6 +304,18 @@ func TestStatePersistsAndReloadsWithPIDReuseCheck(t *testing.T) {
 	if len(st.Routes) != 2 {
 		t.Fatalf("state after reload should hold 2 routes: %s", raw)
 	}
+	if _, err := readState(filepath.Join(dir, StateFileName)); err != nil {
+		t.Fatal(err)
+	}
+	// Legacy routes-state.json without "settings" defaults reconnect_on_move to true.
+	legacyPath := filepath.Join(dir, "legacy-state.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"version":1,"routes":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := readState(legacyPath)
+	if err != nil || !legacy.Settings.ReconnectOnMove {
+		t.Fatalf("legacy state = %+v (%v), want reconnect_on_move=true", legacy, err)
+	}
 }
 
 func TestCorruptStateIsKeptAsBad(t *testing.T) {

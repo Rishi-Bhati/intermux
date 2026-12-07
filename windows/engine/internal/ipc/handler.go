@@ -202,6 +202,51 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 		}
 		return OkResponse(res)
 
+	case "move_route":
+		id := strParam(req.Params, "id")
+		if err := validateRouteID(id); err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
+		}
+		iface, err := ValidateIfaceName(strParam(req.Params, "iface"))
+		if err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
+		}
+		pids, err := getUint32Slice(req.Params, "pids")
+		if err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
+		}
+		restore, hasRestore, err := parseRestoreParam(req.Params)
+		if err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
+		}
+		network, hasNetwork, err := parseNetworkParam(req.Params)
+		if err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
+		}
+		var restorePtr *bool
+		if hasRestore {
+			restorePtr = &restore
+		}
+		res, err := h.eng.MoveRoute(id, iface, pids, callerSID, restorePtr, hasNetwork, network)
+		if err != nil {
+			return mapEngineErr(err)
+		}
+		return OkResponse(res)
+
+	case "set_settings":
+		if h.eng.EnforcesSID() && callerSID == "" {
+			return ErrorResponse("permission_denied", "caller SID unavailable", nil)
+		}
+		reconnect, hasReconnect, err := parseOptBoolParam(req.Params, "reconnect_on_move", false)
+		if err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
+		}
+		var reconnectPtr *bool
+		if hasReconnect {
+			reconnectPtr = &reconnect
+		}
+		return OkResponse(h.eng.SetSettings(reconnectPtr))
+
 	case "remove_route":
 		id := strParam(req.Params, "id")
 		if err := validateRouteID(id); err != nil {

@@ -80,13 +80,14 @@ func (r SavedRoute) network() string {
 }
 
 type Settings struct {
-	AutoRestore  bool `json:"auto_restore"`
-	RouteOnStart bool `json:"route_on_start"`
+	AutoRestore     bool `json:"auto_restore"`
+	RouteOnStart    bool `json:"route_on_start"`
+	ReconnectOnMove bool `json:"reconnect_on_move"`
 }
 
 func (s *Settings) UnmarshalJSON(b []byte) error {
 	type plain Settings
-	v := plain{AutoRestore: true}
+	v := plain{AutoRestore: true, ReconnectOnMove: true}
 	if err := json.Unmarshal(b, &v); err != nil {
 		return err
 	}
@@ -138,7 +139,7 @@ type Store struct {
 func NewStore() *Store {
 	return &Store{
 		Version:      StoreVersion,
-		Settings:     Settings{AutoRestore: true},
+		Settings:     Settings{AutoRestore: true, ReconnectOnMove: true},
 		NextNoticeID: 1,
 		Adapters:     map[string]AdapterMemo{},
 		Lanes:        map[string]LaneOptions{},
@@ -351,7 +352,11 @@ func (s *Store) rememberAdapter(name, kind string, ssid *string, title string) b
 }
 
 func (s *Store) settingsJSON() map[string]any {
-	return map[string]any{"auto_restore": s.Settings.AutoRestore, "route_on_start": s.Settings.RouteOnStart}
+	return map[string]any{
+		"auto_restore":      s.Settings.AutoRestore,
+		"route_on_start":    s.Settings.RouteOnStart,
+		"reconnect_on_move": s.Settings.ReconnectOnMove,
+	}
 }
 
 func (s *Store) recentlyRemovedJSON() []any {
