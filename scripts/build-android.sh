@@ -35,6 +35,9 @@ gradle_args=(--max-workers=2 "assemble$variant")
 if [ "$engine" = no ]; then gradle_args+=(-Pintermux.noEngine=true); fi
 (cd "$root/android" && nice -n 10 ./gradlew "${gradle_args[@]}")
 
+build="$(sed -n 's/^val androidBuild = \([0-9]*\).*/\1/p' "$root/android/app/build.gradle.kts" | head -n1)"
+[ -n "$build" ] || { echo "cannot read androidBuild from android/app/build.gradle.kts" >&2; exit 1; }
+version="$version+a$build"
 out="$AW/apk/$version"
 mkdir -p "$out"
 lower="$(echo "$variant" | tr '[:upper:]' '[:lower:]')"

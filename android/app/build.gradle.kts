@@ -11,6 +11,10 @@ val sharedVersion: String = run {
     Regex("\"([^\"]+)\"").find(line ?: "")?.groupValues?.get(1) ?: "3.0.0-beta.2.1"
 }
 
+// Android test builds of one shared version: raise it for every APK that leaves this machine.
+// It becomes the version code (30000 + it) and the "+a<n>" suffix of the version name.
+val androidBuild = 2
+
 // The Go engine is optional at build time: with libs/engine.aar the app uses GoEngine, without it
 // (or with -Pintermux.noEngine=true) it builds against the stub in src/engineNone.
 val engineAar = file("libs/engine.aar")
@@ -29,8 +33,8 @@ android {
         applicationId = "io.github.rishibhati.intermux"
         minSdk = 29
         targetSdk = 37
-        versionCode = 30000
-        versionName = sharedVersion
+        versionCode = 30000 + androidBuild
+        versionName = "$sharedVersion+a$androidBuild"
     }
 
     sourceSets {
