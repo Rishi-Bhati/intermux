@@ -39,6 +39,8 @@ var (
 		"passwordless_enable":  true,
 		"passwordless_disable": true,
 		"set_route_options":    true,
+		"move_route":           true,
+		"set_settings":         true,
 		"pin_exe":              true,
 		"unpin_exe":            true,
 		"remove_route":         true,
@@ -242,17 +244,22 @@ func parseNetworkParam(params map[string]any) (network *string, present bool, er
 	return &s, true, nil
 }
 
-// parseRestoreParam reads "restore" (bool). present reports whether it was sent.
-func parseRestoreParam(params map[string]any) (restore bool, present bool, err error) {
-	raw, ok := params["restore"]
-	if !ok || raw == nil {
+// parseOptBoolParam reads a boolean param; when allowNil is true, null means absent.
+func parseOptBoolParam(params map[string]any, key string, allowNil bool) (val bool, present bool, err error) {
+	raw, ok := params[key]
+	if !ok || (allowNil && raw == nil) {
 		return false, false, nil
 	}
 	b, ok := raw.(bool)
 	if !ok {
-		return false, true, errors.New("restore must be a boolean")
+		return false, true, fmt.Errorf("%s must be a boolean", key)
 	}
 	return b, true, nil
+}
+
+// parseRestoreParam reads "restore" (bool). present reports whether it was sent.
+func parseRestoreParam(params map[string]any) (restore bool, present bool, err error) {
+	return parseOptBoolParam(params, "restore", true)
 }
 
 // parseRouteFlags reads restore and network for bind_register, adopt_pids and pin_exe.

@@ -258,14 +258,14 @@ func TestLiveMoveFlowResetParity(t *testing.T) {
 			}
 			dialer := &taggedLoopDialer{}
 			eng := New(Config{
-				Mode:             "wintun",
-				EnforceSID:       true,
-				NICProvider:      np,
-				PIDLookup:        pr,
-				Dialer:           dialer,
-				JournalPath:      filepath.Join(t.TempDir(), "journal.json"),
-				TUNOpener:        func(tun.Config) (tun.Device, error) { return dev, nil },
-				ResetFlowsOnMove: resetOnMove,
+				Mode:            "wintun",
+				EnforceSID:      true,
+				NICProvider:     np,
+				PIDLookup:       pr,
+				Dialer:          dialer,
+				JournalPath:     filepath.Join(t.TempDir(), "journal.json"),
+				TUNOpener:       func(tun.Config) (tun.Device, error) { return dev, nil },
+				ReconnectOnMove: &resetOnMove,
 			})
 			t.Cleanup(func() { _ = eng.Close() })
 			if err := eng.StartWintun(1500); err != nil {
@@ -397,14 +397,13 @@ func TestWatchRetargetResetsFlowsWhenEnabled(t *testing.T) {
 		udp: map[uint16]uint32{40301: 1000, 40302: 1000},
 	}
 	eng := New(Config{
-		Mode:             "wintun",
-		EnforceSID:       true,
-		NICProvider:      np,
-		PIDLookup:        pr,
-		Dialer:           &taggedLoopDialer{},
-		JournalPath:      filepath.Join(t.TempDir(), "journal.json"),
-		TUNOpener:        func(tun.Config) (tun.Device, error) { return dev, nil },
-		ResetFlowsOnMove: true,
+		Mode:        "wintun",
+		EnforceSID:  true,
+		NICProvider: np,
+		PIDLookup:   pr,
+		Dialer:      &taggedLoopDialer{},
+		JournalPath: filepath.Join(t.TempDir(), "journal.json"),
+		TUNOpener:   func(tun.Config) (tun.Device, error) { return dev, nil },
 	})
 	t.Cleanup(func() { _ = eng.Close() })
 	if err := eng.StartWintun(1500); err != nil {
@@ -472,14 +471,13 @@ func TestAdoptUnroutedAppResetsFlowsWhenEnabled(t *testing.T) {
 		udp: map[uint16]uint32{40401: 1000, 40402: 1000},
 	}
 	eng := New(Config{
-		Mode:             "wintun",
-		EnforceSID:       true,
-		NICProvider:      np,
-		PIDLookup:        pr,
-		Dialer:           &taggedLoopDialer{},
-		JournalPath:      filepath.Join(t.TempDir(), "journal.json"),
-		TUNOpener:        func(tun.Config) (tun.Device, error) { return dev, nil },
-		ResetFlowsOnMove: true,
+		Mode:        "wintun",
+		EnforceSID:  true,
+		NICProvider: np,
+		PIDLookup:   pr,
+		Dialer:      &taggedLoopDialer{},
+		JournalPath: filepath.Join(t.TempDir(), "journal.json"),
+		TUNOpener:   func(tun.Config) (tun.Device, error) { return dev, nil },
 	})
 	t.Cleanup(func() { _ = eng.Close() })
 	if err := eng.StartWintun(1500); err != nil {
@@ -523,4 +521,268 @@ func TestAdoptUnroutedAppResetsFlowsWhenEnabled(t *testing.T) {
 	if got := string(header.UDP(header.IPv4(pkt2).Payload()).Payload()); got != "if=20:routed" {
 		t.Fatalf("adopted UDP = %q, want if=20:routed", got)
 	}
+}
+
+func TestMoveRouteSoleRouteKeepsTUNUpAndResetsOnlyMovedApp(t *testing.T) {
+	tcpPort, udpPort := startEchoServers(t)
+	client := netip.MustParseAddr("198.19.0.1")
+	pub := netip.MustParseAddr("203.0.113.10")
+	tcpDst := netip.AddrPortFrom(pub, tcpPort)
+	udpDst := netip.AddrPortFrom(pub, udpPort)
+
+	dev := newPipeTUNDev()
+	var tunOpens atomic.Int32
+	np := &fakeNICProvider{list: []nics.NICInfo{
+		{Name: "Ethernet", IfIndex: 10, Kind: nics.KindEthernet, Up: true, Bindable: true, DefaultRoute: true, IPv4CIDRs: []string{"10.0.0.2/24"}, Gateways: []string{"10.0.0.1"}},
+		{Name: "Wi-Fi", IfIndex: 20, Kind: nics.KindWifi, Up: true, Bindable: true, SSID: sp("mist"), IPv4CIDRs: []string{"192.168.1.2/24"}, Gateways: []string{"192.168.1.1"}},
+		{Name: "Cellular", IfIndex: 30, Kind: nics.KindMobile, Up: true, Bindable: true, IPv4CIDRs: []string{"172.20.1.2/24"}, Gateways: []string{"172.20.1.1"}},
+	}}
+	pr := &fakePIDResolver{
+		procs: map[uint32]pidmap.ProcInfo{
+			1000: {PID: 1000, PPID: 1, Exe: `C:\Apps\browser.exe`, UserSID: sidA, StartTime: 10},
+			2000: {PID: 2000, PPID: 1, Exe: `C:\Apps\bg.exe`, UserSID: sidA, StartTime: 20},
+		},
+		tcp: map[uint16]uint32{40500: 1000},
+		udp: map[uint16]uint32{40501: 1000, 40502: 1000, 40600: 2000},
+	}
+	eng := New(Config{
+		Mode:        "wintun",
+		EnforceSID:  true,
+		NICProvider: np,
+		PIDLookup:   pr,
+		Dialer:      &taggedLoopDialer{},
+		JournalPath: filepath.Join(t.TempDir(), "journal.json"),
+		TUNOpener: func(tun.Config) (tun.Device, error) {
+			tunOpens.Add(1)
+			return dev, nil
+		},
+	})
+	t.Cleanup(func() { _ = eng.Close() })
+	if err := eng.StartWintun(1500); err != nil {
+		t.Fatal(err)
+	}
+
+	// Only ONE active route exists (browser.exe on Wi-Fi). bg.exe is unrouted on Default (Ethernet).
+	if _, err := eng.BindRegister("b-only", "Wi-Fi", `C:\Apps\browser.exe`, []uint32{1000}, sidA, "keep", nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	stkBefore := eng.netStk
+	if tunOpens.Load() != 1 || stkBefore == nil {
+		t.Fatalf("expected 1 TUN open and active netstack, got opens=%d", tunOpens.Load())
+	}
+
+	// Open TCP + UDP for browser.exe (Wi-Fi, 20) and UDP for unrouted bg.exe (Default Ethernet, 10).
+	tcpSrc := netip.AddrPortFrom(client, 40500)
+	dev.inCh <- buildTestTCPSegment(tcpSrc, tcpDst, 6000, 0, header.TCPFlagSyn, nil)
+	synAck := waitPacket(t, dev, func(b []byte) bool {
+		return b[0]>>4 == 4 && header.IPv4(b).TransportProtocol() == header.TCPProtocolNumber &&
+			header.TCP(header.IPv4(b).Payload()).DestinationPort() == 40500 &&
+			header.TCP(header.IPv4(b).Payload()).Flags().Contains(header.TCPFlagSyn|header.TCPFlagAck)
+	})
+	srvSeq := header.TCP(header.IPv4(synAck).Payload()).SequenceNumber()
+	dev.inCh <- buildTestTCPSegment(tcpSrc, tcpDst, 6001, srvSeq+1, header.TCPFlagAck, nil)
+
+	sendUDP := func(srcPort uint16, msg string) {
+		dev.inCh <- buildTestUDPPacket(netip.AddrPortFrom(client, srcPort), udpDst, []byte(msg))
+	}
+	waitUDPEcho := func(srcPort uint16) string {
+		pkt := waitPacket(t, dev, func(b []byte) bool {
+			return b[0]>>4 == 4 && header.IPv4(b).TransportProtocol() == header.UDPProtocolNumber &&
+				header.UDP(header.IPv4(b).Payload()).DestinationPort() == srcPort
+		})
+		return string(header.UDP(header.IPv4(pkt).Payload()).Payload())
+	}
+
+	sendUDP(40501, "one")
+	if got := waitUDPEcho(40501); got != "if=20:one" {
+		t.Fatalf("initial browser UDP = %q, want if=20:one", got)
+	}
+	sendUDP(40600, "bg1")
+	if got := waitUDPEcho(40600); got != "if=10:bg1" {
+		t.Fatalf("unrouted bg UDP = %q, want if=10:bg1", got)
+	}
+
+	// Single-step move of the sole active route to Cellular (IfIndex 30).
+	res, err := eng.MoveRoute("b-only", "Cellular", []uint32{1000}, sidA, nil, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["iface"] != "Cellular" {
+		t.Fatalf("MoveRoute iface = %v, want Cellular", res["iface"])
+	}
+	if dev.closed.Load() || tunOpens.Load() != 1 || eng.netStk != stkBefore {
+		t.Fatalf("TUN/netstack restarted on sole-route MoveRoute (closed=%v opens=%d sameStk=%v)",
+			dev.closed.Load(), tunOpens.Load(), eng.netStk == stkBefore)
+	}
+
+	// Moved app gets TCP RST and UDP ICMPv4 Port Unreachable on its old flows.
+	_ = waitPacket(t, dev, func(b []byte) bool {
+		if b[0]>>4 != 4 || header.IPv4(b).TransportProtocol() != header.TCPProtocolNumber {
+			return false
+		}
+		h := header.TCP(header.IPv4(b).Payload())
+		return h.DestinationPort() == 40500 && h.Flags().Contains(header.TCPFlagRst)
+	})
+	sendUDP(40501, "stale")
+	_ = waitPacket(t, dev, func(b []byte) bool {
+		ip := header.IPv4(b)
+		if b[0]>>4 != 4 || ip.TransportProtocol() != header.ICMPv4ProtocolNumber {
+			return false
+		}
+		ic := header.ICMPv4(ip.Payload())
+		return ic.Type() == header.ICMPv4DstUnreachable && ic.Code() == header.ICMPv4PortUnreachable &&
+			header.UDP(header.IPv4(ic.Payload()).Payload()).SourcePort() == 40501
+	})
+
+	// New socket of moved app goes through Cellular (IfIndex 30); unrouted bg.exe stays intact.
+	sendUDP(40502, "two")
+	if got := waitUDPEcho(40502); got != "if=30:two" {
+		t.Fatalf("moved browser UDP = %q, want if=30:two", got)
+	}
+	sendUDP(40600, "bg2")
+	if got := waitUDPEcho(40600); got != "if=10:bg2" {
+		t.Fatalf("unrouted bg UDP after move = %q, want if=10:bg2", got)
+	}
+}
+
+func TestReconnectOnMovePersistenceWaitRemoveAndRuntimeToggle(t *testing.T) {
+	_, udpPort := startEchoServers(t)
+	client := netip.MustParseAddr("198.19.0.1")
+	pub := netip.MustParseAddr("203.0.113.10")
+	udpDst := netip.AddrPortFrom(pub, udpPort)
+
+	dir := t.TempDir()
+	journalPath := filepath.Join(dir, "journal.json")
+	statePath := filepath.Join(dir, StateFileName)
+
+	np := &fakeNICProvider{list: []nics.NICInfo{
+		{Name: "Ethernet", IfIndex: 10, Kind: nics.KindEthernet, Up: true, Bindable: true, DefaultRoute: true, IPv4CIDRs: []string{"10.0.0.2/24"}, Gateways: []string{"10.0.0.1"}},
+		{Name: "Wi-Fi", IfIndex: 20, Kind: nics.KindWifi, Up: true, Bindable: true, SSID: sp("mist"), IPv4CIDRs: []string{"192.168.1.2/24"}, Gateways: []string{"192.168.1.1"}},
+		{Name: "Cellular", IfIndex: 30, Kind: nics.KindMobile, Up: true, Bindable: true, IPv4CIDRs: []string{"172.20.1.2/24"}, Gateways: []string{"172.20.1.1"}},
+	}}
+	pr := &fakePIDResolver{
+		procs: map[uint32]pidmap.ProcInfo{
+			1000: {PID: 1000, PPID: 1, Exe: `C:\Apps\browser.exe`, UserSID: sidA, StartTime: 10},
+			2000: {PID: 2000, PPID: 1, Exe: `C:\Apps\keep.exe`, UserSID: sidA, StartTime: 20},
+		},
+		udp: map[uint16]uint32{40701: 1000, 40702: 1000, 40703: 1000, 40704: 1000},
+	}
+
+	dev1 := newPipeTUNDev()
+	eng1 := New(Config{
+		Mode:        "wintun",
+		EnforceSID:  true,
+		NICProvider: np,
+		PIDLookup:   pr,
+		Dialer:      &taggedLoopDialer{},
+		JournalPath: journalPath,
+		StatePath:   statePath,
+		TUNOpener:   func(tun.Config) (tun.Device, error) { return dev1, nil },
+	})
+	if err := eng1.StartWintun(1500); err != nil {
+		t.Fatal(err)
+	}
+	if s := eng1.Status()["settings"].(map[string]any)["reconnect_on_move"]; s != true {
+		t.Fatalf("default reconnect_on_move = %v, want true", s)
+	}
+	off := false
+	res := eng1.SetSettings(&off)
+	if res["settings"].(map[string]any)["reconnect_on_move"] != false {
+		t.Fatalf("SetSettings(false) = %+v", res)
+	}
+	_ = eng1.Close()
+
+	// Restart engine from persisted state: reconnect_on_move must still be false.
+	dev2 := newPipeTUNDev()
+	eng2 := New(Config{
+		Mode:        "wintun",
+		EnforceSID:  true,
+		NICProvider: np,
+		PIDLookup:   pr,
+		Dialer:      &taggedLoopDialer{},
+		JournalPath: journalPath,
+		StatePath:   statePath,
+		TUNOpener:   func(tun.Config) (tun.Device, error) { return dev2, nil },
+	})
+	t.Cleanup(func() { _ = eng2.Close() })
+	if err := eng2.StartWintun(1500); err != nil {
+		t.Fatal(err)
+	}
+	if s := eng2.Status()["settings"].(map[string]any)["reconnect_on_move"]; s != false {
+		t.Fatalf("persisted reconnect_on_move = %v, want false", s)
+	}
+
+	if _, err := eng2.BindRegister("b-keep", "Ethernet", `C:\Apps\keep.exe`, []uint32{2000}, sidA, "keep", nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng2.BindRegister("b1", "Wi-Fi", `C:\Apps\browser.exe`, []uint32{1000}, sidA, "keep", nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+
+	sendUDP := func(srcPort uint16, msg string) {
+		dev2.inCh <- buildTestUDPPacket(netip.AddrPortFrom(client, srcPort), udpDst, []byte(msg))
+	}
+	waitUDPEcho := func(srcPort uint16) string {
+		pkt := waitPacket(t, dev2, func(b []byte) bool {
+			return b[0]>>4 == 4 && header.IPv4(b).TransportProtocol() == header.UDPProtocolNumber &&
+				header.UDP(header.IPv4(b).Payload()).DestinationPort() == srcPort
+		})
+		return string(header.UDP(header.IPv4(pkt).Payload()).Payload())
+	}
+
+	// Flow opened while reconnect_on_move=false stays open across MoveRoute, then resets once toggled true!
+	sendUDP(40701, "a")
+	if got := waitUDPEcho(40701); got != "if=20:a" {
+		t.Fatalf("initial UDP = %q", got)
+	}
+	if _, err := eng2.MoveRoute("b1", "Cellular", []uint32{1000}, sidA, nil, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	sendUDP(40701, "b")
+	if got := waitUDPEcho(40701); got != "if=20:b" {
+		t.Fatalf("with reconnect_on_move=false, expected old flow on Wi-Fi (20), got %q", got)
+	}
+
+	// Toggle reconnect_on_move ON at runtime while Wintun is already up (TrackFlows was on).
+	on := true
+	eng2.SetSettings(&on)
+	sendUDP(40702, "c")
+	if got := waitUDPEcho(40702); got != "if=30:c" {
+		t.Fatalf("new flow on Cellular = %q", got)
+	}
+
+	// Wait (network loss) resets the flow.
+	np.list = []nics.NICInfo{np.list[0], np.list[1]}
+	eng2.WatchNetworks()
+	sendUDP(40702, "stale-wait")
+	_ = waitPacket(t, dev2, func(b []byte) bool {
+		ip := header.IPv4(b)
+		if b[0]>>4 != 4 || ip.TransportProtocol() != header.ICMPv4ProtocolNumber {
+			return false
+		}
+		ic := header.ICMPv4(ip.Payload())
+		return ic.Type() == header.ICMPv4DstUnreachable && ic.Code() == header.ICMPv4PortUnreachable &&
+			header.UDP(header.IPv4(ic.Payload()).Payload()).SourcePort() == 40702
+	})
+
+	// Resume on Cellular, open a flow, then RemoveRoute back to default: flow resets with Port Unreachable.
+	np.list = append(np.list, nics.NICInfo{Name: "Cellular", IfIndex: 30, Kind: nics.KindMobile, Up: true, Bindable: true, IPv4CIDRs: []string{"172.20.1.2/24"}, Gateways: []string{"172.20.1.1"}})
+	eng2.WatchNetworks()
+	sendUDP(40703, "d")
+	if got := waitUDPEcho(40703); got != "if=30:d" {
+		t.Fatalf("resumed UDP = %q", got)
+	}
+	if _, err := eng2.RemoveRoute("b1", sidA); err != nil {
+		t.Fatal(err)
+	}
+	sendUDP(40703, "stale-remove")
+	_ = waitPacket(t, dev2, func(b []byte) bool {
+		ip := header.IPv4(b)
+		if b[0]>>4 != 4 || ip.TransportProtocol() != header.ICMPv4ProtocolNumber {
+			return false
+		}
+		ic := header.ICMPv4(ip.Payload())
+		return ic.Type() == header.ICMPv4DstUnreachable && ic.Code() == header.ICMPv4PortUnreachable &&
+			header.UDP(header.IPv4(ic.Payload()).Payload()).SourcePort() == 40703
+	})
 }

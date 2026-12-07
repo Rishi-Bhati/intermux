@@ -35,9 +35,24 @@ type persistedRoute struct {
 	Procs []persistedProc `json:"procs,omitempty"`
 }
 
+type engineSettings struct {
+	ReconnectOnMove bool `json:"reconnect_on_move"`
+}
+
+func (s *engineSettings) UnmarshalJSON(b []byte) error {
+	type plain engineSettings
+	v := plain{ReconnectOnMove: true}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	*s = engineSettings(v)
+	return nil
+}
+
 type persistedState struct {
-	Version int              `json:"version"`
-	Routes  []persistedRoute `json:"routes"`
+	Version  int              `json:"version"`
+	Settings engineSettings   `json:"settings"`
+	Routes   []persistedRoute `json:"routes"`
 }
 
 // reviveRoutes decides which saved routes come back after a service start. Pins always do.
@@ -91,6 +106,7 @@ func (e *Engine) buildState() persistedState {
 	}
 	var recs []rec
 	e.mu.RLock()
+	reconnectOnMove := e.reconnectOnMove
 	for _, b := range e.bindings {
 		recs = append(recs, rec{persistedRoute{Kind: "binding", ID: b.ID, Iface: b.Iface, App: b.App, AppName: b.AppName, OwnerSID: b.OwnerSID, CreatedAt: b.CreatedAt, RouteFlags: b.RouteFlags}, liveMembers(members[b.ID], b.PIDs)})
 	}
@@ -102,7 +118,11 @@ func (e *Engine) buildState() persistedState {
 	}
 	e.mu.RUnlock()
 
-	st := persistedState{Version: stateVersion, Routes: make([]persistedRoute, 0, len(recs))}
+	st := persistedState{
+		Version:  stateVersion,
+		Settings: engineSettings{ReconnectOnMove: reconnectOnMove},
+		Routes:   make([]persistedRoute, 0, len(recs)),
+	}
 	for _, x := range recs {
 		r := x.r
 		r.RouteFlags.Network = copyNetwork(r.RouteFlags.Network)
@@ -146,7 +166,9 @@ func (e *Engine) saveState() {
 }
 
 func readState(path string) (persistedState, error) {
-	var st persistedState
+	st := persistedState{
+		Settings: engineSettings{ReconnectOnMove: true},
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return st, err
@@ -178,6 +200,9 @@ func (e *Engine) loadState() {
 		}
 		return
 	}
+	e.mu.Lock()
+	e.reconnectOnMove = st.Settings.ReconnectOnMove
+	e.mu.Unlock()
 	for _, r := range reviveRoutes(st.Routes, e.pidLookup.InspectPID) {
 		e.restoreRoute(r)
 	}

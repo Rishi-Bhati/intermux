@@ -142,13 +142,13 @@ type Engine struct {
 	shaping  *shaping.Manager
 	dnsMgr   *dns.Manager
 
-	wintunEnabled    bool
-	wintunMTU        uint32
-	resetFlowsOnMove bool
-	tunDev           tun.Device
-	netStk           *netstack.Stack
-	tunErr           string
-	snapOnce         sync.Once
+	wintunEnabled   bool
+	wintunMTU       uint32
+	reconnectOnMove bool
+	tunDev          tun.Device
+	netStk          *netstack.Stack
+	tunErr          string
+	snapOnce        sync.Once
 
 	bindings   map[string]*BindingRecord
 	adoptions  map[string]*AdoptionRecord
@@ -184,10 +184,9 @@ type Config struct {
 	VerifyURL   string
 	// StatePath is where routes survive service restarts; default routes-state.json beside the journal.
 	StatePath string
-	// ResetFlowsOnMove ends an app's open TCP and UDP/QUIC flows (answering the old UDP
-	// 5-tuple with ICMP port unreachable) when a route moves, waits, or is removed so the app
-	// reconnects on the new path like Android.
-	ResetFlowsOnMove bool
+	// ReconnectOnMove overrides the default reconnect_on_move setting (true) before any
+	// persisted state is loaded. Used by tests.
+	ReconnectOnMove *bool
 	// Now is the clock (tests use a fake one).
 	Now func() time.Time
 }
@@ -223,25 +222,29 @@ func New(cfg Config) *Engine {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	reconnectOnMove := true
+	if cfg.ReconnectOnMove != nil {
+		reconnectOnMove = *cfg.ReconnectOnMove
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{
-		tunSem:           make(chan struct{}, 1),
-		mode:             cfg.Mode,
-		enforceSID:       cfg.EnforceSID,
-		startedAt:        time.Now(),
-		verifyURL:        cfg.VerifyURL,
-		nicProvider:      cfg.NICProvider,
-		dialer:           cfg.Dialer,
-		pidLookup:        cfg.PIDLookup,
-		vpnRouter:        cfg.VPNRouter,
-		tunOpener:        cfg.TUNOpener,
-		journalPath:      cfg.JournalPath,
-		rules:            pidmap.NewRuleTable(),
-		counters:         counters.NewRegistry(),
-		shaping:          shaping.NewManager(),
-		dnsMgr:           dns.NewManager(cfg.Dialer),
-		wintunMTU:        tun.DefaultMTU,
-		resetFlowsOnMove: cfg.ResetFlowsOnMove,
+		tunSem:          make(chan struct{}, 1),
+		mode:            cfg.Mode,
+		enforceSID:      cfg.EnforceSID,
+		startedAt:       time.Now(),
+		verifyURL:       cfg.VerifyURL,
+		nicProvider:     cfg.NICProvider,
+		dialer:          cfg.Dialer,
+		pidLookup:       cfg.PIDLookup,
+		vpnRouter:       cfg.VPNRouter,
+		tunOpener:       cfg.TUNOpener,
+		journalPath:     cfg.JournalPath,
+		rules:           pidmap.NewRuleTable(),
+		counters:        counters.NewRegistry(),
+		shaping:         shaping.NewManager(),
+		dnsMgr:          dns.NewManager(cfg.Dialer),
+		wintunMTU:       tun.DefaultMTU,
+		reconnectOnMove: reconnectOnMove,
 		bindings:         make(map[string]*BindingRecord),
 		adoptions:        make(map[string]*AdoptionRecord),
 		pins:             make(map[string]*PinRecord),
@@ -361,7 +364,7 @@ func (e *Engine) ensureTUNUpLocked() error {
 		DNS:         e.dnsMgr,
 		Counters:    e.counters,
 		Shaping:     e.shaping,
-		TrackFlows:  e.resetFlowsOnMove,
+		TrackFlows:  true,
 	})
 	if err != nil {
 		_ = dev.Close()
@@ -625,11 +628,30 @@ func (e *Engine) Status() map[string]any {
 		"bindings":      bindings,
 		"adoptions":     adoptions,
 		"pins":          pins,
+		"settings":      map[string]any{"reconnect_on_move": e.reconnectOnMove},
 		"events_boot":   e.bootID,
 		"events_last":   e.events.LastID(),
 		"dns":           e.dnsMgr.Snapshot(),
 		"limits":        e.shaping.Snapshot(),
 		"socks_proxies": socksPorts,
+	}
+}
+
+// SetSettings updates persisted engine settings (currently reconnect_on_move).
+func (e *Engine) SetSettings(reconnectOnMove *bool) map[string]any {
+	e.mu.Lock()
+	changed := false
+	if reconnectOnMove != nil && e.reconnectOnMove != *reconnectOnMove {
+		e.reconnectOnMove = *reconnectOnMove
+		changed = true
+	}
+	cur := e.reconnectOnMove
+	e.mu.Unlock()
+	if changed {
+		e.saveState()
+	}
+	return map[string]any{
+		"settings": map[string]any{"reconnect_on_move": cur},
 	}
 }
 
@@ -1223,6 +1245,9 @@ func (e *Engine) TeardownIdle() map[string]any {
 	}
 	e.mu.Unlock()
 
+	for _, id := range removed {
+		e.resetBindingFlows(id)
+	}
 	e.cleanupUnusedVPNRoutes()
 	e.teardownTUNIfIdle()
 	if len(removed) > 0 {
@@ -1261,6 +1286,7 @@ func (e *Engine) Reset(killApps bool, callerSID string) map[string]any {
 	e.mu.Unlock()
 
 	e.rules.Clear()
+	e.resetFlows(func(d netstack.Decision) bool { return d.IsBound })
 	e.counters.Reset()
 	e.cleanupUnusedVPNRoutes()
 	e.teardownTUNIfIdle()
@@ -1400,13 +1426,11 @@ func (e *Engine) Resolve(proto uint8, src, dst netip.AddrPort) (netstack.Decisio
 }
 
 func (e *Engine) resetFlows(match func(netstack.Decision) bool) int {
-	if !e.resetFlowsOnMove {
-		return 0
-	}
 	e.mu.RLock()
+	enabled := e.reconnectOnMove
 	stk := e.netStk
 	e.mu.RUnlock()
-	if stk == nil {
+	if !enabled || stk == nil {
 		return 0
 	}
 	return stk.ResetFlows(match)
@@ -1421,10 +1445,7 @@ func (e *Engine) resetBindingFlows(id string) int {
 	})
 }
 
-func (e *Engine) resetAppFlows(pids []uint32, app, ownerSID string) int {
-	if !e.resetFlowsOnMove {
-		return 0
-	}
+func (e *Engine) appFlowMatcher(pids []uint32, app, ownerSID string) func(netstack.Decision) bool {
 	pidSet := make(map[uint32]bool, len(pids))
 	for _, p := range pids {
 		if p != 0 {
@@ -1432,7 +1453,7 @@ func (e *Engine) resetAppFlows(pids []uint32, app, ownerSID string) int {
 		}
 	}
 	normApp := pidmap.NormalizeExe(app)
-	return e.resetFlows(func(d netstack.Decision) bool {
+	return func(d netstack.Decision) bool {
 		if pidSet[d.PID] {
 			return true
 		}
@@ -1440,5 +1461,16 @@ func (e *Engine) resetAppFlows(pids []uint32, app, ownerSID string) int {
 			return false
 		}
 		return !e.enforceSID || ownerSID == "" || (d.UserSID != "" && strings.EqualFold(ownerSID, d.UserSID))
+	}
+}
+
+func (e *Engine) resetAppFlows(pids []uint32, app, ownerSID string) int {
+	return e.resetFlows(e.appFlowMatcher(pids, app, ownerSID))
+}
+
+func (e *Engine) resetRouteAndAppFlows(id string, pids []uint32, app, ownerSID string) int {
+	matchApp := e.appFlowMatcher(pids, app, ownerSID)
+	return e.resetFlows(func(d netstack.Decision) bool {
+		return (id != "" && d.IsBound && d.BindingID == id) || matchApp(d)
 	})
 }
