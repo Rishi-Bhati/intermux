@@ -13,7 +13,7 @@ val sharedVersion: String = run {
 
 // Android test builds of one shared version: raise it for every APK that leaves this machine.
 // It becomes the version code (30000 + it) and the "+a<n>" suffix of the version name.
-val androidBuild = 2
+val androidBuild = 3
 
 // The Go engine is optional at build time: with libs/engine.aar the app uses GoEngine, without it
 // (or with -Pintermux.noEngine=true) it builds against the stub in src/engineNone.
@@ -74,6 +74,12 @@ android {
         }
     }
 
+    androidResources {
+        // The app is English only for now; this drops the libraries' translations (owner decision
+        // 2026-12-07). Add locales here when the app itself is translated.
+        localeFilters += "en"
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -93,7 +99,7 @@ android {
     lint {
         abortOnError = true
         warningsAsErrors = false
-        // The debug screen is throwaway, and the app has no AndroidX, so @RequiresApi is not available.
+        // The debug screen is throwaway; @RequiresApi is not used (framework-first code).
         disable += setOf("SetTextI18n", "UseRequiresApi", "NewerVersionAvailable", "GradleDependency")
         checkReleaseBuilds = true
     }
@@ -109,6 +115,8 @@ dependencies {
     }
     // Home-screen widgets: the list backport for Android 10 and 11 (RemoteCollectionItems).
     implementation("androidx.core:core-remoteviews:1.1.0")
+    // The optional Material You look (owner decision 2026-12-07). The InterMux look uses framework views only.
+    implementation("com.google.android.material:material:1.14.0")
     testImplementation("junit:junit:4.13.2")
     // org.json for JVM unit tests only (the framework's copy is a stub off-device).
     testImplementation("org.json:json:20240303")

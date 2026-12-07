@@ -21,9 +21,14 @@ object Overlays {
     private fun card(a: MainActivity, title: String, detail: String?): LinearLayout {
         val ui = a.ui
         return ui.col(gap = 16).apply {
-            background = ui.rect(ui.p.panel, 8f, ui.p.border)
-            setPadding(ui.dp(22), ui.dp(22), ui.dp(22), ui.dp(16))
-            elevation = ui.dpf(12f)
+            if (ui.p.material) {
+                // The Material dialog or bottom sheet draws the surface.
+                setPadding(ui.dp(24), ui.dp(8), ui.dp(24), ui.dp(16))
+            } else {
+                background = ui.rect(ui.p.panel, 8f, ui.p.border)
+                setPadding(ui.dp(22), ui.dp(22), ui.dp(22), ui.dp(16))
+                elevation = ui.dpf(12f)
+            }
             addView(ui.col(gap = 6).apply {
                 addView(ui.copy(title, 24f, 700, Tone.TEXT).apply { isAccessibilityHeading = true })
                 if (detail != null) addView(ui.copy(detail, 14f, 450, Tone.MUTED))
@@ -37,11 +42,11 @@ object Overlays {
         buttons.forEach { addView(it) }
     }
 
-    private fun cancel(a: MainActivity) = a.ui.button("Cancel") { a.closeOverlay() }
+    private fun cancel(a: MainActivity) = a.ui.dialogButton("Cancel") { a.closeOverlay() }
 
     fun confirm(a: MainActivity, title: String, detail: String, label: String, danger: Boolean, action: () -> Unit) {
         val c = card(a, title, detail)
-        c.addView(actions(a, cancel(a), a.ui.button(label, if (danger) ButtonKind.DANGER else ButtonKind.PRIMARY) {
+        c.addView(actions(a, cancel(a), a.ui.dialogButton(label, if (danger) ButtonKind.DANGER else ButtonKind.PRIMARY) {
             a.closeOverlay()
             action()
         }), a.ui.fill())
@@ -52,7 +57,7 @@ object Overlays {
     fun setup(a: MainActivity, then: () -> Unit) {
         val c = card(a, "Allow InterMux to route apps",
             "InterMux sends the apps you route through the network you pick, using Android's VPN feature. Android asks you once to allow it.")
-        c.addView(actions(a, cancel(a), a.ui.button("Continue", ButtonKind.PRIMARY) {
+        c.addView(actions(a, cancel(a), a.ui.dialogButton("Continue", ButtonKind.PRIMARY) {
             a.closeOverlay()
             then()
         }), a.ui.fill())
@@ -83,7 +88,7 @@ object Overlays {
             }, a.ui.fill())
         }
         c.addView(actions(a, cancel(a)), a.ui.fill())
-        a.showOverlay(c)
+        a.showOverlay(c, sheet = true)
     }
 
     /** A network to pick: colour dot, kind, interface (the composer's network list). */
@@ -92,8 +97,13 @@ object Overlays {
         return ui.row(gap = 10).apply {
             minimumHeight = ui.dp(52)
             setPadding(ui.dp(12), 0, ui.dp(12), 0)
-            background = ui.pressedBg(ui.rect(ui.p.panel, 5f, ui.p.line), ui.p.hover)
-            addView(View(a).apply { background = ui.rect(ui.p[Words.routeTone(lane)], 2f) }, ui.size(10, 10))
+            if (ui.p.material) {
+                background = ui.pressedBg(ui.rect(ui.p.panel, 16f), ui.p.hover)
+                addView(ui.mark(Words.glyph(lane), Words.routeTone(lane), false))
+            } else {
+                background = ui.pressedBg(ui.rect(ui.p.panel, 5f, ui.p.line), ui.p.hover)
+                addView(View(a).apply { background = ui.rect(ui.p[Words.routeTone(lane)], 2f) }, ui.size(10, 10))
+            }
             addView(ui.copy(Words.kind(lane), 15f, 650, Tone.TEXT))
             addView(ui.mono(Words.subtitle(lane), 11f, Tone.MUTED).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, ui.weighted())
             if (lane.unavailable) addView(ui.copy("Not in use", 11f, 600, Tone.AMBER))
@@ -116,7 +126,7 @@ object Overlays {
             }, a.ui.fill())
         }
         c.addView(actions(a, cancel(a)), a.ui.fill())
-        a.showOverlay(c)
+        a.showOverlay(c, sheet = true)
     }
 
     // ---- Add app -------------------------------------------------------------------------------
@@ -134,6 +144,8 @@ object Overlays {
             divider = null
             selector = ColorDrawable(0)
             isVerticalScrollBarEnabled = true
+            // Inside a bottom sheet (Material You) the list scrolls before the sheet drags.
+            isNestedScrollingEnabled = true
             setOnItemClickListener { _, _, pos, _ ->
                 val app = adapter.getItem(pos)
                 a.closeOverlay()
@@ -148,7 +160,7 @@ object Overlays {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) = adapter.filter(s?.toString().orEmpty())
         })
-        a.showOverlay(c, top = true)
+        a.showOverlay(c, top = true, sheet = true)
         Thread {
             val apps = a.core.catalog.list()
             a.runOnUiThread { adapter.load(apps) }
@@ -189,7 +201,7 @@ object Overlays {
             return ui.row(gap = 10).apply {
                 minimumHeight = ui.dp(56)
                 setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
-                background = ui.pressedBg(ui.rect(ui.p.panel, 5f), ui.p.hover)
+                background = if (ui.p.material) ui.pressedBg(ui.rect(0, 16f), ui.p.hover) else ui.pressedBg(ui.rect(ui.p.panel, 5f), ui.p.hover)
                 addView(ui.appIcon(a.icon(app.packageName, ui.dp(27)), Tone.FOCUS, 33))
                 addView(ui.col(gap = 2).apply {
                     addView(ui.copy(app.label, 14f, 630, Tone.TEXT).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
@@ -210,16 +222,16 @@ object Overlays {
         val current = if (lane.dnsAuto) "" else lane.dns.joinToString(", ")
         val (box, edit) = ui.field("IPv4 nameservers", "Automatic", current)
         c.addView(box, ui.fill())
-        c.addView(ui.flow().apply {
-            addView(ui.button("Automatic") { edit.setText("") })
-            for ((label, servers) in DnsPresets.list) addView(ui.button(label) { edit.setText(servers.joinToString(", ")) })
+        c.addView(ui.picks().apply {
+            addView(ui.pick("Automatic") { edit.setText("") })
+            for ((label, servers) in DnsPresets.list) addView(ui.pick(label) { edit.setText(servers.joinToString(", ")) })
             a.prefs.getString("last_dns", null)?.takeIf { it.isNotEmpty() && DnsPresets.list.none { p -> p.second.joinToString(", ") == it } }?.let { last ->
-                addView(ui.button(last) { edit.setText(last) })
+                addView(ui.pick(last) { edit.setText(last) })
             }
         }, ui.fill())
         val error = ui.copy("", 13f, 550, Tone.AMBER).apply { visibility = View.GONE }
         c.addView(error)
-        c.addView(actions(a, cancel(a), ui.button("Save changes", ButtonKind.PRIMARY) {
+        c.addView(actions(a, cancel(a), ui.dialogButton("Save changes", ButtonKind.PRIMARY) {
             DnsPresets.parse(edit.text.toString()).fold(
                 onSuccess = { servers ->
                     a.closeOverlay()
@@ -246,14 +258,14 @@ object Overlays {
         c.addView(ui.copy("Leave a field empty for no limit.", 12f, 450, Tone.FAINT))
         val error = ui.copy("", 13f, 550, Tone.AMBER).apply { visibility = View.GONE }
         c.addView(error)
-        c.addView(actions(a, cancel(a), ui.button("Save changes", ButtonKind.PRIMARY) {
+        c.addView(actions(a, cancel(a), ui.dialogButton("Save changes", ButtonKind.PRIMARY) {
             val d = parseLimit(down.text.toString())
             val u = parseLimit(up.text.toString())
             val bad = d.exceptionOrNull() ?: u.exceptionOrNull()
             if (bad != null) {
                 error.text = bad.message
                 error.visibility = View.VISIBLE
-                return@button
+                return@dialogButton
             }
             a.closeOverlay()
             a.run("set_limit", JSONObject().put("iface", lane.name)
@@ -275,6 +287,10 @@ object Overlays {
         val s = a.snap ?: return
         val idle = a.busy == null
         val status = Words.routeStatus(r)
+        if (ui.p.material) {
+            materialMenu(a, anchor, r, idle, status, s)
+            return
+        }
         val menu = ui.col().apply {
             background = ui.rect(ui.p.panel, 6f, ui.p.border)
             setPadding(0, ui.dp(4), 0, ui.dp(4))
@@ -304,5 +320,22 @@ object Overlays {
         item("Remove route", idle) { a.removeRoute(r) }
         item("Forget", idle) { a.run("forget_route", JSONObject().put("iface", r.iface).put("app", r.app), r.name) }
         popup.showAsDropDown(anchor, -ui.dp(172), 0)
+    }
+
+    /** Material You: the same row actions in a Material popup menu. */
+    private fun materialMenu(a: MainActivity, anchor: View, r: Route, idle: Boolean, status: String, s: Snap) {
+        val menu = androidx.appcompat.widget.PopupMenu(a.ui.context, anchor, Gravity.END)
+        val actions = ArrayList<() -> Unit>()
+        fun item(label: String, enabled: Boolean, act: () -> Unit) {
+            menu.menu.add(0, actions.size, actions.size, label).isEnabled = enabled
+            actions.add(act)
+        }
+        item("Details", true) { a.select(Selection.App(r.key)) }
+        item("Start", idle && status != "starting" && status != "waiting") { a.startApp(r) }
+        item("Move to…", idle && s.moveTargets(r.iface).isNotEmpty()) { moveTo(a, r) }
+        item("Remove route", idle) { a.removeRoute(r) }
+        item("Forget", idle) { a.run("forget_route", JSONObject().put("iface", r.iface).put("app", r.app), r.name) }
+        menu.setOnMenuItemClickListener { actions[it.itemId](); true }
+        menu.show()
     }
 }

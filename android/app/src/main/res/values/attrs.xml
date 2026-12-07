@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Button styles of the Material You look, read by Ui's factory. -->
+    <attr name="imTonalButtonStyle" format="reference" />
+    <attr name="imChipStyle" format="reference" />
+</resources>

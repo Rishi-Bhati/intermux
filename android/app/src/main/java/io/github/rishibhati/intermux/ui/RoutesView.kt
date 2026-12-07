@@ -63,7 +63,8 @@ object RoutesView {
         val ui = a.ui
         val panel = ui.panel()
         val head = ui.row().apply {
-            addView(View(a).apply { setBackgroundColor(stripe) }, LinearLayout.LayoutParams(ui.dp(2), ViewGroup.LayoutParams.MATCH_PARENT))
+            // Material You: the tinted circle carries the network colour; no stripe.
+            if (!ui.p.material) addView(View(a).apply { setBackgroundColor(stripe) }, LinearLayout.LayoutParams(ui.dp(2), ViewGroup.LayoutParams.MATCH_PARENT))
             addView(header, ui.weighted())
         }
         panel.addView(head, ui.fill())
@@ -75,7 +76,7 @@ object RoutesView {
             visibility = View.GONE
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        val card = FrameLayout(a).apply {
+        val card = ui.cardFrame().apply {
             addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
@@ -232,20 +233,33 @@ object RoutesView {
         val tone = Words.routeTone(lane)
         val (word, color) = status(a, s, r)
         val selected = a.wide && a.selection == Selection.App(r.key)
-        val line = ui.row(gap = 9).apply {
+        val fix = fix(a, r)
+        // Narrow screens: the row's button goes under the name and status instead of squeezing the name.
+        val stacked = fix != null && !a.wide
+        val top = ui.row(gap = 9).apply {
             minimumHeight = ui.dp(52)
             setPadding(ui.dp(14), 0, ui.dp(2), 0)
-            background = ui.pressedBg(ui.rect(if (selected) ui.p.active else ui.p.panel, 0f), ui.p.hover)
         }
-        line.addView(ui.appIcon(a.icon(r.app, ui.dp(21)), tone, 26))
-        line.addView(ui.copy(r.name, 14f, 630, Tone.TEXT).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, ui.weighted())
-        line.addView(ui.copy(word, 12f, 600, color).apply {
+        top.addView(ui.appIcon(a.icon(r.app, ui.dp(21)), tone, 26))
+        top.addView(ui.copy(r.name, 14f, 630, Tone.TEXT).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, ui.weighted())
+        top.addView(ui.copy(word, 12f, 600, color).apply {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             maxWidth = ui.dp(if (a.wide) 280 else 150)
         })
-        fix(a, r)?.let { line.addView(it) }
-        line.addView(ui.iconButton(R.drawable.ic_more, "More for ${r.name}", ui.p.faint) { v -> Overlays.rowMenu(a, v, r) })
+        if (fix != null && !stacked) top.addView(fix)
+        top.addView(ui.iconButton(R.drawable.ic_more, "More for ${r.name}", ui.p.faint) { v -> Overlays.rowMenu(a, v, r) })
+        val line: LinearLayout = if (stacked) {
+            ui.col().apply {
+                addView(top, ui.fill())
+                // Lined up with the name (14 dp edge + 26 dp icon + 9 dp gap).
+                addView(ui.row().apply {
+                    setPadding(ui.dp(49), 0, ui.dp(14), ui.dp(6))
+                    addView(fix)
+                }, ui.fill())
+            }
+        } else top
+        line.background = ui.pressedBg(ui.rect(if (selected) ui.p.active else ui.p.panel, 0f), ui.p.hover)
         line.contentDescription = "${r.name}, $word"
         line.setOnClickListener { a.select(Selection.App(r.key)) }
         line.setOnLongClickListener { v -> startDrag(a, v, r) }
@@ -264,24 +278,40 @@ object RoutesView {
 
     private fun jobRow(a: MainActivity, j: Job, tone: Tone): View {
         val ui = a.ui
-        val line = ui.row(gap = 9).apply {
+        val top = ui.row(gap = 9).apply {
             minimumHeight = ui.dp(52)
             setPadding(ui.dp(14), 0, ui.dp(8), 0)
             setBackgroundColor(ui.p.panel)
         }
         val (word, color) = if (j.failed != null) "Failed: ${j.failed}" to ui.p.amber else "Starting…" to ui.p.faint
-        line.addView(ui.appIcon(a.icon(j.app, ui.dp(21)), tone, 26))
-        line.addView(ui.copy(j.name, 14f, 630, Tone.TEXT).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, ui.weighted())
-        line.addView(ui.copy(word, 12f, 600, color).apply { maxLines = 2; maxWidth = ui.dp(if (a.wide) 280 else 140) })
+        top.addView(ui.appIcon(a.icon(j.app, ui.dp(21)), tone, 26))
+        top.addView(ui.copy(j.name, 14f, 630, Tone.TEXT).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, ui.weighted())
+        top.addView(ui.copy(word, 12f, 600, color).apply { maxLines = 2; maxWidth = ui.dp(if (a.wide) 280 else 140) })
+        var line: LinearLayout = top
         if (j.failed != null) {
-            line.addView(ui.button("Retry", enabled = a.busy == null) {
+            val retry = ui.button("Retry", enabled = a.busy == null) {
                 a.jobs.remove(j)
                 a.route(j.app, j.name, j.iface)
-            })
-            line.addView(ui.button("Dismiss") {
+            }
+            val dismiss = ui.button("Dismiss") {
                 a.jobs.remove(j)
                 a.render()
-            })
+            }
+            if (a.wide) {
+                top.addView(retry)
+                top.addView(dismiss)
+            } else {
+                // Narrow screens: the buttons go under the name and status (as on app rows).
+                line = ui.col().apply {
+                    setBackgroundColor(ui.p.panel)
+                    addView(top, ui.fill())
+                    addView(ui.row(gap = 7).apply {
+                        setPadding(ui.dp(49), 0, ui.dp(14), ui.dp(6))
+                        addView(retry)
+                        addView(dismiss)
+                    }, ui.fill())
+                }
+            }
         }
         line.contentDescription = "${j.name}, $word"
         return line
@@ -321,7 +351,7 @@ object RoutesView {
             return
         }
         val color = if (hint.second) a.ui.p.accent else a.ui.p.amber
-        t.frame.background = a.ui.rect(0, 7f, color, 2f)
+        t.frame.background = a.ui.rect(0, if (a.ui.p.material) CARD_RADIUS else 7f, color, 2f)
         t.frame.visibility = View.VISIBLE
         t.hint.text = hint.first
         t.hint.setTextColor(if (hint.second) a.ui.p.focus else a.ui.p.amber)

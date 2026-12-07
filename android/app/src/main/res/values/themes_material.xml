@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      The optional "Material You" look. The activity keeps Theme.InterMux; the UI wraps its context
+      in this theme (plus the wallpaper colours on Android 12 and up) only while this look is chosen.
+    -->
+    <style name="Theme.InterMux.Material" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="imTonalButtonStyle">@style/Widget.Material3.Button.TonalButton</item>
+        <item name="imChipStyle">@style/Widget.Material3.Chip.Suggestion</item>
+    </style>
+</resources>

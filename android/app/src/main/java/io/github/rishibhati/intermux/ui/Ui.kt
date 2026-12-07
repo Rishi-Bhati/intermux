@@ -26,7 +26,19 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.checkbox.MaterialCheckBox
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
+import com.google.android.material.divider.MaterialDivider
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import io.github.rishibhati.intermux.R
+import com.google.android.material.R.attr as M
+import com.google.android.material.R.style as MS
 
 /** The desktop's two bundled fonts at any weight (both are variable fonts). */
 object Fonts {
@@ -55,9 +67,29 @@ object Fonts {
 
 enum class ButtonKind { PRIMARY, QUIET, DANGER }
 
-/** View builders in the desktop's sizes, colours and radii (`ui/mod.rs`). Sizes are pt there, dp/sp here. */
+/** Corner radius of cards and panels in the Material You look. */
+const val CARD_RADIUS = 20f
+
+/**
+ * View builders in the desktop's sizes, colours and radii (`ui/mod.rs`). Sizes are pt there, dp/sp here.
+ * In the Material You look ([Palette.material]) the same builders return Material components, styled
+ * by the Material 3 theme of [context], and text takes the Material 3 type scale and the system font.
+ */
 class Ui(val context: Context, val p: Palette) {
     private val density = context.resources.displayMetrics.density
+    private val material = p.material
+
+    /** The Material 3 type style nearest to a desktop size and weight. */
+    private fun type(size: Float, weight: Int): Int = when {
+        size >= 34f -> MS.TextAppearance_Material3_HeadlineLarge
+        size >= 26f -> MS.TextAppearance_Material3_HeadlineMedium
+        size >= 23.5f -> MS.TextAppearance_Material3_HeadlineSmall
+        size >= 19f -> MS.TextAppearance_Material3_TitleLarge
+        size >= 15f -> MS.TextAppearance_Material3_TitleMedium
+        size >= 13f -> if (weight >= 600) MS.TextAppearance_Material3_TitleSmall else MS.TextAppearance_Material3_BodyMedium
+        size >= 12f -> if (weight >= 550) MS.TextAppearance_Material3_LabelMedium else MS.TextAppearance_Material3_BodySmall
+        else -> if (weight >= 550) MS.TextAppearance_Material3_LabelSmall else MS.TextAppearance_Material3_BodySmall
+    }
 
     fun dp(v: Float): Int = (v * density + 0.5f).toInt()
     fun dp(v: Int): Int = dp(v.toFloat())
@@ -67,8 +99,12 @@ class Ui(val context: Context, val p: Palette) {
 
     fun copy(label: CharSequence, size: Float, weight: Int, color: Int): TextView = TextView(context).apply {
         text = label
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
-        typeface = Fonts.sans(context, weight)
+        if (material) {
+            setTextAppearance(type(size, weight))
+        } else {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
+            typeface = Fonts.sans(context, weight)
+        }
         setTextColor(color)
         includeFontPadding = false
     }
@@ -77,8 +113,14 @@ class Ui(val context: Context, val p: Palette) {
 
     fun mono(label: CharSequence, size: Float, color: Int): TextView = TextView(context).apply {
         text = label
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
-        typeface = Fonts.mono(context, 500)
+        if (material) {
+            // No mono font in this look: the system font with even-width figures.
+            setTextAppearance(MS.TextAppearance_Material3_BodySmall)
+            fontFeatureSettings = "tnum"
+        } else {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
+            typeface = Fonts.mono(context, 500)
+        }
         setTextColor(color)
         includeFontPadding = false
     }
@@ -133,7 +175,12 @@ class Ui(val context: Context, val p: Palette) {
     fun fill() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     fun size(w: Int, h: Int) = LinearLayout.LayoutParams(dp(w), dp(h))
 
-    fun rule(): View = View(context).apply {
+    fun rule(): View = if (material) {
+        MaterialDivider(context).apply {
+            dividerColor = p.line
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    } else View(context).apply {
         setBackgroundColor(p.line)
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxOf(1, dp(1)))
     }
@@ -144,18 +191,39 @@ class Ui(val context: Context, val p: Palette) {
         if (stroke != 0) setStroke(maxOf(1, dp(strokeWidth)), stroke)
     }
 
+    private fun oval(fill: Int) = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(fill)
+    }
+
     /** A surface that shows the hover colour while pressed (the desktop's hover). */
     fun pressedBg(base: Drawable, pressed: Int): Drawable =
         RippleDrawable(ColorStateList.valueOf(pressed), base, null)
 
     /** The desktop panel: PANEL fill, LINE border, radius 8, children clipped to the corners. */
-    fun panel(): LinearLayout = col().apply {
+    fun panel(): LinearLayout = if (material) {
+        // A tonal surface with soft corners instead of a hairline edge.
+        col().apply {
+            background = rect(p.panel, CARD_RADIUS)
+            clipRounded(this, CARD_RADIUS)
+        }
+    } else col().apply {
         background = rect(p.panel, 8f, p.line)
         // Rows inside keep clear of the 1 dp border.
         val edge = maxOf(1, dp(1))
         setPadding(edge, edge, edge, edge)
         clipRounded(this, 8f)
     }
+
+    /** The frame of a network card: a Material card in the Material You look. */
+    fun cardFrame(): FrameLayout = if (material) {
+        MaterialCardView(context).apply {
+            setCardBackgroundColor(p.panel)
+            radius = dpf(CARD_RADIUS)
+            strokeWidth = 0
+            cardElevation = 0f
+        }
+    } else FrameLayout(context)
 
     /** A flexible gap in a row that never makes the row taller. */
     fun spacer(): View = View(context).apply {
@@ -188,6 +256,23 @@ class Ui(val context: Context, val p: Palette) {
 
     /** The desktop button: 36 pt tall, radius 5, 13 pt semibold; here inside a 48 dp touch target. */
     fun button(label: String, kind: ButtonKind = ButtonKind.QUIET, enabled: Boolean = true, onClick: () -> Unit): TextView {
+        if (material) {
+            // Filled for the main action, tonal for the rest, error colours for danger.
+            val style = when (kind) {
+                ButtonKind.PRIMARY -> M.materialButtonStyle
+                ButtonKind.DANGER, ButtonKind.QUIET -> R.attr.imTonalButtonStyle
+            }
+            return materialButton(label, style, enabled, onClick).apply {
+                // Compact so a row keeps room for the app name and its ⋯ button.
+                minWidth = 0
+                minimumWidth = 0
+                setPaddingRelative(dp(16), paddingTop, dp(16), paddingBottom)
+                if (kind == ButtonKind.DANGER && enabled) {
+                    backgroundTintList = ColorStateList.valueOf(p.dangerFill)
+                    setTextColor(p.onDanger)
+                }
+            }
+        }
         val (fill, edge, color, hover) = when {
             !enabled -> listOf(p.panel, p.line, p.faint, p.panel)
             kind == ButtonKind.PRIMARY -> listOf(p.accent, p.primaryEdge, p.onAccent, p.primaryHover)
@@ -208,8 +293,70 @@ class Ui(val context: Context, val p: Palette) {
         }
     }
 
+    /** A dialog action: a text button in the Material You look, else the desktop button. */
+    fun dialogButton(label: String, kind: ButtonKind = ButtonKind.QUIET, onClick: () -> Unit): TextView {
+        if (!material) return button(label, kind, onClick = onClick)
+        return materialButton(label, androidx.appcompat.R.attr.borderlessButtonStyle, true, onClick).apply {
+            if (kind == ButtonKind.DANGER) setTextColor(p[Tone.RED])
+        }
+    }
+
+    private fun materialButton(label: String, style: Int, enabled: Boolean, onClick: () -> Unit): MaterialButton =
+        MaterialButton(context, null, style).apply {
+            val add = label.startsWith("+")
+            text = if (add) label.removePrefix("+").trim() else label
+            if (add) setIconResource(R.drawable.ic_add)
+            isEnabled = enabled
+            contentDescription = label
+            setOnClickListener { onClick() }
+        }
+
+    /** One choice of several (Settings > Look): a segmented button in the Material You look. */
+    fun segmented(labels: List<String>, selected: Int, onPick: (Int) -> Unit): View {
+        if (!material) {
+            return flow().apply {
+                labels.forEachIndexed { i, label ->
+                    addView(button(label, if (i == selected) ButtonKind.PRIMARY else ButtonKind.QUIET) { if (i != selected) onPick(i) })
+                }
+            }
+        }
+        return MaterialButtonToggleGroup(context).apply {
+            isSingleSelection = true
+            isSelectionRequired = true
+            labels.forEachIndexed { i, label ->
+                addView(MaterialButton(context, null, M.materialButtonOutlinedStyle).apply {
+                    id = View.generateViewId()
+                    text = label
+                })
+            }
+            check(getChildAt(selected).id)
+            addOnButtonCheckedListener { _, id, checked ->
+                val i = (0 until childCount).first { getChildAt(it).id == id }
+                if (checked && i != selected) onPick(i)
+            }
+        }
+    }
+
+    /** A row of quick picks (DNS presets): chips in the Material You look, else buttons. */
+    fun picks(): ViewGroup = if (material) ChipGroup(context) else flow()
+
+    fun pick(label: String, onClick: () -> Unit): View = if (material) {
+        Chip(context, null, R.attr.imChipStyle).apply {
+            text = label
+            setOnClickListener { onClick() }
+        }
+    } else button(label) { onClick() }
+
     /** A square icon button (48 dp) with a tinted vector glyph. */
-    fun iconButton(icon: Int, label: String, tint: Int = p.muted, onClick: (View) -> Unit): ImageView = ImageView(context).apply {
+    fun iconButton(icon: Int, label: String, tint: Int = p.muted, onClick: (View) -> Unit): View = if (material) {
+        MaterialButton(context, null, M.materialIconButtonStyle).apply {
+            setIconResource(icon)
+            iconTint = ColorStateList.valueOf(tint)
+            contentDescription = label
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            setOnClickListener { onClick(it) }
+        }
+    } else ImageView(context).apply {
         setImageResource(icon)
         imageTintList = ColorStateList.valueOf(tint)
         scaleType = ImageView.ScaleType.CENTER
@@ -224,9 +371,15 @@ class Ui(val context: Context, val p: Palette) {
     fun badge(label: String, tone: Tone): View {
         val color = p[tone]
         return row(gap = 6).apply {
-            background = rect(Palette.alpha(color, 0.09f), 4f)
-            setPadding(dp(7), 0, dp(7), 0)
-            minimumHeight = dp(22)
+            if (material) {
+                background = rect(Palette.alpha(color, 0.14f), 12f)
+                setPadding(dp(10), 0, dp(10), 0)
+                minimumHeight = dp(24)
+            } else {
+                background = rect(Palette.alpha(color, 0.09f), 4f)
+                setPadding(dp(7), 0, dp(7), 0)
+                minimumHeight = dp(22)
+            }
             addView(View(context).apply { background = rect(color, 3f) }, size(5, 5))
             addView(copy(label, 11f, 700, color).oneLine())
         }
@@ -237,7 +390,8 @@ class Ui(val context: Context, val p: Palette) {
         val color = p[tone]
         val side = if (large) 42 else 33
         return FrameLayout(context).apply {
-            background = rect(Palette.alpha(color, 0.11f), 6f, Palette.alpha(color, 0.17f))
+            background = if (material) oval(Palette.alpha(color, 0.16f))
+            else rect(Palette.alpha(color, 0.11f), 6f, Palette.alpha(color, 0.17f))
             addView(ImageView(context).apply {
                 setImageResource(Glyphs.res(glyph))
                 imageTintList = ColorStateList.valueOf(color)
@@ -251,7 +405,7 @@ class Ui(val context: Context, val p: Palette) {
     fun appIcon(icon: android.graphics.Bitmap?, tone: Tone, side: Int): View {
         val color = p[tone]
         return FrameLayout(context).apply {
-            background = rect(Palette.alpha(color, 0.11f), 5f)
+            background = if (material) oval(Palette.alpha(color, 0.14f)) else rect(Palette.alpha(color, 0.11f), 5f)
             val image = ImageView(context)
             if (icon != null) {
                 image.setImageBitmap(icon)
@@ -278,7 +432,15 @@ class Ui(val context: Context, val p: Palette) {
     }
 
     /** The desktop checkbox: an 18 pt box and a 14 pt label, the whole row pressable. */
-    fun checkbox(label: String, checked: Boolean, enabled: Boolean = true, onToggle: () -> Unit): View = row(gap = 8).apply {
+    fun checkbox(label: String, checked: Boolean, enabled: Boolean = true, onToggle: () -> Unit): View = if (material) {
+        MaterialCheckBox(context).apply {
+            text = label
+            isChecked = checked
+            isEnabled = enabled
+            minHeight = dp(48)
+            setOnClickListener { onToggle() }
+        }
+    } else row(gap = 8).apply {
         minimumHeight = dp(48)
         val box = FrameLayout(context).apply {
             background = rect(if (checked) p.accent else p.bg, 4f, p.border)
@@ -299,7 +461,18 @@ class Ui(val context: Context, val p: Palette) {
         setPadding(dp(14), dp(12), dp(14), dp(12))
         minimumHeight = dp(48)
         addView(caption(title, hint, enabled), weighted())
-        addView(Track(context, this@Ui, on, enabled), size(36, 20))
+        if (material) {
+            addView(MaterialSwitch(context).apply {
+                isChecked = on
+                isEnabled = enabled
+                // The whole row toggles it, as in the InterMux look.
+                isClickable = false
+                isFocusable = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, wrap())
+        } else {
+            addView(Track(context, this@Ui, on, enabled), size(36, 20))
+        }
         isEnabled = enabled
         background = pressedBg(rect(p.panel, 0f), p.hover)
         accessibilityDelegate = checkableDelegate("android.widget.Switch", on)
@@ -328,6 +501,21 @@ class Ui(val context: Context, val p: Palette) {
 
     /** The desktop text field: label above, 38 pt box, BG fill, BORDER edge. */
     fun field(label: String, hint: String, value: String, numeric: Boolean = false): Pair<View, EditText> {
+        if (material) {
+            val box = TextInputLayout(context, null, M.textInputOutlinedStyle).apply {
+                this.hint = label
+                placeholderText = hint
+                val r = dpf(12f)
+                setBoxCornerRadii(r, r, r, r)
+            }
+            val edit = TextInputEditText(box.context).apply {
+                setText(value)
+                isSingleLine = true
+                inputType = if (numeric) InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            }
+            box.addView(edit, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            return box to edit
+        }
         val edit = EditText(context).apply {
             setText(value)
             setHint(hint)
