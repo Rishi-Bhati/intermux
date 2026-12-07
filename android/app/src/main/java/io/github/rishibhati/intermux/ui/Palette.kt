@@ -3,12 +3,11 @@ package io.github.rishibhati.intermux.ui
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
+import android.os.Build
 import android.view.ContextThemeWrapper
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.color.MaterialColors
 import io.github.rishibhati.intermux.R
-import androidx.appcompat.R.attr as A
-import com.google.android.material.R.attr as M
 
 /** The two looks: the desktop window's (PR #9, the default) and Material You. */
 enum class Look(val key: String) {
@@ -95,33 +94,38 @@ class Palette private constructor(
             )
         }
 
-        /** Material 3 roles from the wallpaper (12+) or the baseline palette (10, 11). */
+        /** Material You: wallpaper roles on Android 12+, the Material 3 baseline on 10 and 11. */
         private fun material(context: Context, dark: Boolean): Palette {
+            // The Material components read the same roles from this theme (the baseline on 10 and 11).
             val themed = DynamicColors.wrapContextIfAvailable(ContextThemeWrapper(context, R.style.Theme_InterMux_Material))
-            fun role(attr: Int) = MaterialColors.getColor(themed, attr, Color.MAGENTA)
-            // The status and network hues of the InterMux look, nudged towards the wallpaper's primary.
+            val roles = if (MaterialRoles.usesWallpaper(Build.VERSION.SDK_INT)) MaterialRoles.fromTheme(themed) else MaterialRoles.baseline(dark)
+            return fromRoles(roles, dark, themed)
+        }
+
+        /** Maps Material 3 roles onto the token names the screens use. */
+        internal fun fromRoles(r: MaterialRoles, dark: Boolean, themed: Context?): Palette {
+            // The status and network hues of the InterMux look, nudged towards the primary.
             val fixed = (if (dark) DARK else LIGHT).tones
-            fun hue(t: Tone) = MaterialColors.harmonizeWithPrimary(themed, fixed[t.ordinal])
-            val primary = role(A.colorPrimary)
+            fun hue(t: Tone) = MaterialColors.harmonize(fixed[t.ordinal], r.primary)
             return Palette(
                 dark = dark, material = true, themed = themed,
-                bg = role(M.colorSurface),
-                rail = role(M.colorSurface),
-                panel = role(M.colorSurfaceContainer),
-                hover = alpha(role(M.colorOnSurface), 0.10f),
-                active = role(M.colorSecondaryContainer),
-                line = role(M.colorOutlineVariant),
-                border = role(M.colorOutline),
+                bg = r.surface,
+                rail = r.surface,
+                panel = r.surfaceContainer,
+                hover = alpha(r.onSurface, 0.10f),
+                active = r.secondaryContainer,
+                line = r.outlineVariant,
+                border = r.outline,
                 tones = intArrayOf(
-                    role(M.colorOnSurface), role(M.colorOnSurfaceVariant), role(M.colorOutline), primary, primary,
-                    hue(Tone.GREEN), role(A.colorError), hue(Tone.AMBER), hue(Tone.CYAN), hue(Tone.VIOLET), hue(Tone.PINK),
+                    r.onSurface, r.onSurfaceVariant, r.outline, r.primary, r.primary,
+                    hue(Tone.GREEN), r.error, hue(Tone.AMBER), hue(Tone.CYAN), hue(Tone.VIOLET), hue(Tone.PINK),
                 ),
-                primaryEdge = primary, primaryHover = primary, onAccent = role(M.colorOnPrimary),
-                dangerFill = role(M.colorErrorContainer), dangerEdge = role(M.colorErrorContainer),
-                scrim = Color.argb(82, 0, 0, 0),
-                raised = role(M.colorSurfaceContainerHigh),
-                onDanger = role(M.colorOnErrorContainer),
-                sheet = role(M.colorSurfaceContainerLow),
+                primaryEdge = r.primary, primaryHover = r.primary, onAccent = r.onPrimary,
+                dangerFill = r.errorContainer, dangerEdge = r.errorContainer,
+                scrim = 82 shl 24,
+                raised = r.surfaceContainerHigh,
+                onDanger = r.onErrorContainer,
+                sheet = r.surfaceContainerLow,
             )
         }
 
@@ -136,6 +140,69 @@ class Palette private constructor(
 
         /** `color` at `alpha` (0..1), as the desktop's `.alpha()`. */
         fun alpha(color: Int, alpha: Float): Int =
-            Color.argb((Color.alpha(color) * alpha).toInt().coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+            ((((color ushr 24) * alpha).toInt().coerceIn(0, 255)) shl 24) or (color and 0xFFFFFF)
+    }
+}
+
+/** The Material 3 colour roles the Material You look uses, as ARGB ints. */
+data class MaterialRoles(
+    val primary: Int,
+    val onPrimary: Int,
+    val secondaryContainer: Int,
+    val surface: Int,
+    val surfaceContainerLow: Int,
+    val surfaceContainer: Int,
+    val surfaceContainerHigh: Int,
+    val onSurface: Int,
+    val onSurfaceVariant: Int,
+    val outline: Int,
+    val outlineVariant: Int,
+    val error: Int,
+    val errorContainer: Int,
+    val onErrorContainer: Int,
+) {
+    companion object {
+        /** Wallpaper colours exist from Android 12 (API 31); 10 and 11 get the baseline palette. */
+        fun usesWallpaper(sdk: Int): Boolean = sdk >= 31
+
+        /** The Material 3 baseline roles (the values of the Material library's own baseline theme). */
+        fun baseline(dark: Boolean): MaterialRoles = if (dark) {
+            MaterialRoles(
+                primary = 0xFFD0BCFF.toInt(), onPrimary = 0xFF381E72.toInt(), secondaryContainer = 0xFF4A4458.toInt(),
+                surface = 0xFF141218.toInt(), surfaceContainerLow = 0xFF1D1B20.toInt(), surfaceContainer = 0xFF211F26.toInt(),
+                surfaceContainerHigh = 0xFF2B2930.toInt(), onSurface = 0xFFE6E0E9.toInt(), onSurfaceVariant = 0xFFCAC4D0.toInt(),
+                outline = 0xFF938F99.toInt(), outlineVariant = 0xFF49454F.toInt(),
+                error = 0xFFF2B8B5.toInt(), errorContainer = 0xFF8C1D18.toInt(), onErrorContainer = 0xFFF9DEDC.toInt(),
+            )
+        } else {
+            MaterialRoles(
+                primary = 0xFF6750A4.toInt(), onPrimary = 0xFFFFFFFF.toInt(), secondaryContainer = 0xFFE8DEF8.toInt(),
+                surface = 0xFFFEF7FF.toInt(), surfaceContainerLow = 0xFFF7F2FA.toInt(), surfaceContainer = 0xFFF3EDF7.toInt(),
+                surfaceContainerHigh = 0xFFECE6F0.toInt(), onSurface = 0xFF1D1B20.toInt(), onSurfaceVariant = 0xFF49454F.toInt(),
+                outline = 0xFF79747E.toInt(), outlineVariant = 0xFFCAC4D0.toInt(),
+                error = 0xFFB3261E.toInt(), errorContainer = 0xFFF9DEDC.toInt(), onErrorContainer = 0xFF410E0B.toInt(),
+            )
+        }
+
+        /** The roles of a Material 3 theme context (with wallpaper colours applied on 12+). */
+        fun fromTheme(themed: Context): MaterialRoles {
+            fun role(attr: Int) = MaterialColors.getColor(themed, attr, Color.MAGENTA)
+            return MaterialRoles(
+                primary = role(androidx.appcompat.R.attr.colorPrimary),
+                onPrimary = role(com.google.android.material.R.attr.colorOnPrimary),
+                secondaryContainer = role(com.google.android.material.R.attr.colorSecondaryContainer),
+                surface = role(com.google.android.material.R.attr.colorSurface),
+                surfaceContainerLow = role(com.google.android.material.R.attr.colorSurfaceContainerLow),
+                surfaceContainer = role(com.google.android.material.R.attr.colorSurfaceContainer),
+                surfaceContainerHigh = role(com.google.android.material.R.attr.colorSurfaceContainerHigh),
+                onSurface = role(com.google.android.material.R.attr.colorOnSurface),
+                onSurfaceVariant = role(com.google.android.material.R.attr.colorOnSurfaceVariant),
+                outline = role(com.google.android.material.R.attr.colorOutline),
+                outlineVariant = role(com.google.android.material.R.attr.colorOutlineVariant),
+                error = role(androidx.appcompat.R.attr.colorError),
+                errorContainer = role(com.google.android.material.R.attr.colorErrorContainer),
+                onErrorContainer = role(com.google.android.material.R.attr.colorOnErrorContainer),
+            )
+        }
     }
 }

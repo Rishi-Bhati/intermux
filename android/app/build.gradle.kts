@@ -74,6 +74,12 @@ android {
         }
     }
 
+    androidResources {
+        // The app is English only for now; this drops the libraries' translations (owner decision
+        // 2026-12-07). Add locales here when the app itself is translated.
+        localeFilters += "en"
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
