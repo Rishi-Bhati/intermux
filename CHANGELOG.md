@@ -7,6 +7,14 @@ Earlier releases are described in [release_notes.md](release_notes.md).
 
 ## [Unreleased]
 
+### Added
+
+- **Reconnect open connections when moving an app (Linux).** A new Settings switch, on by default. When an app moves (Move without restarting, a route taken off an app, the watcher following a network, or routing an app that already runs), its open connections end and it reconnects on the new network: TCP is reset (`ss -K`), and UDP/QUIC gets an ICMP port unreachable for the flows that were open, for two minutes. Turn it off to keep downloads and SSH sessions on the old network until they close.
+
+### Changed
+
+- `nft` (nftables) is now a required tool, also for apps that InterMux starts in their own network. `conntrack` is optional.
+
 ## [3.0.0-beta.2.1] — 2026-12-06
 
 This is a small follow-up to 3.0.0-beta.2, for testing. 2.2.1 remains the stable release. Linux and Windows have the same features. Everything in 3.0.0-beta.2 still applies.
