@@ -94,7 +94,7 @@ object Shell {
                     gravity = Gravity.CENTER_HORIZONTAL
                     setPadding(ui.dp(4), 0, ui.dp(4), ui.dp(16))
                     addView(View(a).apply { background = ui.rect(p[tone], 4f) }, ui.size(8, 8))
-                    addView(ui.copy(word.substringBefore(' '), 11f, 600, tone))
+                    addView(ui.copy(word.substringBefore(' '), 11f, 600, tone).apply { gravity = Gravity.CENTER_HORIZONTAL })
                     contentDescription = word
                 }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             }
