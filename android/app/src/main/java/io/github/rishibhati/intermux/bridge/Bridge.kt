@@ -22,6 +22,9 @@ class Bridge(
     },
     private val deliver: (Runnable) -> Unit = Handler(Looper.getMainLooper())::post,
 ) {
+    /** Called before an op that routes an app (the user wants the VPN, even after a Stop). */
+    @Volatile var beforeRouting: (() -> Unit)? = null
+
     /** Called after every op that can change routes (the widgets refresh). */
     @Volatile var afterChange: (() -> Unit)? = null
 
@@ -66,6 +69,7 @@ class Bridge(
     }
 
     private fun handle(op: String, args: JSONObject): String = synchronized(this) {
+        if (op in ROUTING_OPS) beforeRouting?.let { runCatching { it() } }
         val reply = route(op, args)
         if (op in CHANGE_OPS) afterChange?.let { runCatching { it() } }
         reply
@@ -248,6 +252,9 @@ class Bridge(
     companion object {
         /** What a route says while the VPN is down (the engine uses the same words). */
         const val VPN_OFF_MESSAGE = "InterMux's VPN is off. Open InterMux to turn it back on."
+
+        /** Ops that put an app inside the VPN. */
+        val ROUTING_OPS: Set<String> = setOf("batch", "move_app", "restore_route", "start_app", "restore_now", "reconnect")
 
         /** Ops after which the routes may differ. */
         val CHANGE_OPS: Set<String> = setOf(

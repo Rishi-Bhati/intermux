@@ -53,14 +53,21 @@ class Core private constructor(app: Context) {
         widgets = WidgetUpdater(context, bridge)
         // Every route op (from the app, a widget or a shortcut) refreshes the widgets.
         bridge.afterChange = { widgets.poke() }
+        // Routing an app, moving it or starting it is the user asking for the VPN.
+        bridge.beforeRouting = { vpn.allowStart() }
         try {
             engine.init(File(context.filesDir, "engine").apply { mkdirs() }.path, EnginePlatform())
             AppLog.i("engine ${engine.kind} ${engine.version()}")
         } catch (e: Exception) {
             AppLog.e("engine init failed: ${e.message}")
         }
+        // A Stop or a revoke from before this process holds the VPN off until the user turns it on.
+        vpn.heldOff()?.let { if (!VpnState.active) VpnState.reason = it }
         VpnState.listen {
-            if (VpnState.active) Notifications.cancelVpnOff(context)
+            if (VpnState.active) {
+                Notifications.cancelVpnOff(context)
+                vpn.allowStart()
+            }
             pushPlatformState()
             widgets.poke()
             WidgetRates.sync(context)
@@ -88,7 +95,7 @@ class Core private constructor(app: Context) {
     private fun watchForeground() {
         val app = context as? android.app.Application ?: return
         app.registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
-            override fun onActivityStarted(activity: android.app.Activity) = vpn.retryAsync()
+            override fun onActivityStarted(activity: android.app.Activity) = vpn.autoRetryAsync()
             override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {}
             override fun onActivityResumed(activity: android.app.Activity) {}
             override fun onActivityPaused(activity: android.app.Activity) {}

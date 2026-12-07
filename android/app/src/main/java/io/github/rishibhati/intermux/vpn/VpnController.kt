@@ -12,6 +12,8 @@ import org.json.JSONObject
 
 /** Starts and stops the VPN service for the engine, the tile, the boot receiver and the notification. */
 class VpnController(private val context: Context, private val core: Core) {
+    private val prefs = context.getSharedPreferences("vpn", Context.MODE_PRIVATE)
+
     private val applyLock = Any()
     private val inFlight = java.util.concurrent.atomic.AtomicInteger()
     private val mainHandoff = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
@@ -43,6 +45,14 @@ class VpnController(private val context: Context, private val core: Core) {
             return
         }
         synchronized(applyLock) {
+            val held = heldOff()
+            if (packages.isNotEmpty() && held != null && !VpnState.active) {
+                // The user stopped it, or Android revoked it: only the user turns it back on (Turn on,
+                // a route op, the tile, a widget). Say it is off for that reason, without a notification.
+                AppLog.i("VPN held off ($held); not starting it on the engine's own request")
+                if (VpnState.reason != held) VpnState.set(false, emptyList(), reason = held)
+                return
+            }
             if (packages.isEmpty()) {
                 // Never establish with an empty allowed list: that would capture every app.
                 IntermuxVpnService.instance?.stopRouting(detach = true)
@@ -86,8 +96,36 @@ class VpnController(private val context: Context, private val core: Core) {
     /** True while an apply (VPN start or rebuild) is under way. */
     fun busy(): Boolean = inFlight.get() > 0
 
-    /** Asks the engine to send its allowed apps again. A no-op while the VPN is up. */
+    /** Why the VPN is held off (`stopped` or `revoked`), kept across process restarts; null when it may start. */
+    fun heldOff(): String? = prefs.getString(HELD_OFF, null)?.takeIf { VpnReason.holdsOff(it) }
+
+    /** Keeps the VPN off until the user turns it on again. */
+    fun holdOff(reason: String) {
+        if (VpnReason.holdsOff(reason)) prefs.edit().putString(HELD_OFF, reason).apply()
+    }
+
+    /** The user asked for routing (or the VPN came up): starts are allowed again. */
+    fun allowStart() {
+        if (prefs.contains(HELD_OFF)) prefs.edit().remove(HELD_OFF).apply()
+    }
+
+    /** The user asked (Turn on in the app, the notification, Always-on): start even after a Stop. */
     fun retryAsync() {
+        allowStart()
+        retryNow()
+    }
+
+    /**
+     * An InterMux screen came to the front, or the system restarted the service: retry only after
+     * InterMux's own failures, never after the user stopped the VPN or it was revoked.
+     */
+    fun autoRetryAsync() {
+        if (heldOff() != null || !VpnReason.autoRetry(VpnState.reason)) return
+        retryNow()
+    }
+
+    /** Asks the engine to send its allowed apps again. A no-op while the VPN is up. */
+    private fun retryNow() {
         // An apply under way (the engine's own start) is what a retry would only repeat.
         if (VpnState.active || inFlight.get() > 0 || VpnConsent.missing(context)) return
         Thread({ runCatching { core.engine.call(RETRY_REQUEST) } }, "intermux-retry").start()
@@ -95,6 +133,7 @@ class VpnController(private val context: Context, private val core: Core) {
 
     /** Notification Stop and tile Off: the VPN goes down, saved routes stay saved. */
     fun stopFromUser() {
+        holdOff(VpnReason.STOPPED)
         val service = IntermuxVpnService.instance
         if (service != null) {
             service.stopRouting(detach = true)
@@ -106,6 +145,7 @@ class VpnController(private val context: Context, private val core: Core) {
     /** Asks the engine to bring every saved route back (it calls [apply] again). Blocks. */
     fun restoreAll(requireSetting: Boolean = false) {
         if (VpnConsent.missing(context)) return
+        if (!requireSetting) allowStart()
         core.monitor.awaitAny(15000)
         val snapshot = JSONObject(core.bridge.callBlocking("snapshot"))
         if (!snapshot.optBoolean("ok")) return
@@ -133,6 +173,12 @@ class VpnController(private val context: Context, private val core: Core) {
 
     companion object {
         private const val RETRY_REQUEST = """{"op":"vpn_retry","args":{}}"""
+        private const val HELD_OFF = "held_off"
+
+        /** Before Core exists (boot): the boot path starts the routes as it always did. */
+        fun allowStart(context: Context) {
+            context.getSharedPreferences("vpn", Context.MODE_PRIVATE).edit().remove(HELD_OFF).apply()
+        }
 
         /**
          * The VPN could not be brought up although routes want it: the engine and the snapshot must

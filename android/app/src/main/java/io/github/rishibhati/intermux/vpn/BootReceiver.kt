@@ -16,6 +16,8 @@ class BootReceiver : BroadcastReceiver() {
         val pending = goAsync()
         Thread({
             try {
+                // The boot path starts the routes as before, even after a Stop before the reboot.
+                VpnController.allowStart(context)
                 Core.get(context)
             } catch (e: Exception) {
                 AppLog.e("boot start failed: ${e.message}")
