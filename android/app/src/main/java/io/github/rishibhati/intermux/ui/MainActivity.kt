@@ -201,6 +201,8 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (SimPermission.onResult(requestCode, permissions, grantResults)) return
         if (requestCode == REQ_LOCATION) core.monitor.refresh()
+        // The routing notification may have been hidden until now: post it again.
+        if (requestCode == REQ_NOTIFICATIONS) io.github.rishibhati.intermux.vpn.IntermuxVpnService.instance?.refreshNotification()
         refreshNow()
     }
 
@@ -569,6 +571,7 @@ class MainActivity : Activity() {
                     val lane = laneTitle(iface)
                     val undo = Undo("remove_route", JSONObject().put("iface", iface).put("app", pkg).toString())
                     showOffer("$name is routed through $lane." + cellularNote(iface), undo)
+                    askNotifications()
                 } else {
                     val err = entry?.optJSONObject("error")?.optString("message")
                         ?: parsed?.let { errorText(it) } ?: "Not routed"
@@ -667,6 +670,21 @@ class MainActivity : Activity() {
         run(u.op, args, name)
     }
 
+    /**
+     * Android 13 and up hide an app's notifications until it is allowed to post them, and the VPN's
+     * notification carries Stop. Asked once, with one line on why, after a route is created.
+     */
+    private fun askNotifications() {
+        if (Build.VERSION.SDK_INT < 33 || prefs.getBoolean("notif_asked", false)) return
+        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        prefs.edit().putBoolean("notif_asked", true).apply()
+        Overlays.confirm(
+            this, "Show InterMux's notification?",
+            "While the VPN runs, Android shows a notification with Stop and says when routed apps wait.",
+            "Continue", danger = false,
+        ) { requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFICATIONS) }
+    }
+
     /** A one-line note the first time an app is routed through mobile data. */
     private fun cellularNote(iface: String): String {
         val lane = snap?.lane(iface) ?: return ""
@@ -732,5 +750,6 @@ class MainActivity : Activity() {
         const val OFFER_MS = 8000L
         const val WIDE_DP = 720
         private const val REQ_LOCATION = 7
+        private const val REQ_NOTIFICATIONS = 8
     }
 }

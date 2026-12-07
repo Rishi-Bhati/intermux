@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import io.github.rishibhati.intermux.BuildInfo
+import io.github.rishibhati.intermux.widget.BoardWidget
 import io.github.rishibhati.intermux.widget.WidgetPrefs
 import io.github.rishibhati.intermux.widget.WidgetRates
 import org.json.JSONObject
@@ -28,9 +29,9 @@ object SettingsView {
             }, ui.fill())
         }
         val main = listOf(savedRoutes(a, s, enabled), recentlyRemoved(a, s, enabled), networks(a, s, enabled), recovery(a, enabled))
-        val side = listOf(alwaysOn(a), widgets(a), diagnostics(a, enabled), about(a, s))
+        val side = listOf(vpnControl(a, s, enabled), alwaysOn(a), widgets(a), diagnostics(a, enabled), about(a, s))
         if (!a.wide) {
-            (main.take(3) + side.take(2) + main.drop(3) + side.drop(2)).forEach { page.addView(it, ui.fill()) }
+            (side.take(1) + main.take(3) + side.drop(1).take(2) + main.drop(3) + side.drop(3)).forEach { page.addView(it, ui.fill()) }
             return page
         }
         page.addView(ui.row().apply {
@@ -178,6 +179,40 @@ object SettingsView {
         return section(a, "Always-on VPN", null, card)
     }
 
+    /**
+     * InterMux's VPN, on or off, from inside the app. Turn off is the notification's Stop (saved routes
+     * stay saved, nothing restarts it by itself); Turn on asks Android for consent first when needed.
+     */
+    private fun vpnControl(a: MainActivity, s: Snap?, enabled: Boolean): View {
+        val ui = a.ui
+        val control = s?.let { Words.vpnControl(it) } ?: Words.VpnControl("Checking…", Tone.FAINT, null)
+        val hint = when (control.button) {
+            "Turn off" -> "Routed apps go back to the default network. Your routes stay saved."
+            "Turn on" -> "Your routes are saved and come back when it is on."
+            else -> if (control.word.startsWith("Off")) "It starts by itself when you route an app." else "Android is starting it."
+        }
+        val button = control.button?.let { label ->
+            ui.button(label, if (label == "Turn on") ButtonKind.PRIMARY else ButtonKind.QUIET, enabled) {
+                if (label == "Turn off") {
+                    a.core.vpn.stopFromUser()
+                    a.say("InterMux's VPN is off. Your routes are saved.")
+                    a.refreshNow()
+                } else {
+                    a.turnOnVpn()
+                }
+            }
+        }
+        val card = padded(a).apply {
+            addView(ui.row(gap = 9).apply {
+                addView(ui.copy("InterMux VPN", 14f, 630, Tone.TEXT), ui.weighted())
+                addView(ui.badge(control.word, control.tone))
+            }, ui.fill())
+            addView(ui.copy(hint, 12.5f, 450, Tone.MUTED))
+            if (button != null) addView(ui.row().apply { addView(button) })
+        }
+        return section(a, "VPN", null, card)
+    }
+
     /** Home-screen widgets: the App switch prompt and live rates on the board. Its own block. */
     private fun widgets(a: MainActivity): View {
         val ui = a.ui
@@ -204,7 +239,13 @@ object SettingsView {
                 a.render()
             },
         )
-        return section(a, "Home-screen widgets", null, rows(a, items))
+        val all = if (BoardWidget.supported(a)) {
+            items + ui.settingRow("Network board", "Which network each routed app uses, on your home screen.", true,
+                ui.button("Add to home screen") {
+                    if (!BoardWidget.pin(a)) a.say("This home screen does not take widgets from apps.", problem = true)
+                })
+        } else items
+        return section(a, "Home-screen widgets", null, rows(a, all))
     }
 
     private fun recovery(a: MainActivity, enabled: Boolean): View {
