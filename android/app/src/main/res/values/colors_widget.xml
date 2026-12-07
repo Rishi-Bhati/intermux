@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Home-screen widget colours, InterMux look (ui/Palette.kt tokens). values-night has the dark set,
+     so the launcher switches light and dark by itself, even while InterMux is not running. -->
+<resources>
+    <color name="wg_panel">#FFFFFFFF</color>
+    <color name="wg_hover">#FFEEF0F3</color>
+    <color name="wg_active">#FFE4E9FF</color>
+    <color name="wg_line">#FFE1E4E8</color>
+    <color name="wg_border">#FFC6CCD5</color>
+    <color name="wg_text">#FF15171A</color>
+    <color name="wg_muted">#FF4F5763</color>
+    <color name="wg_faint">#FF69727E</color>
+    <color name="wg_accent">#FF3A5AFF</color>
+    <color name="wg_focus">#FF2C47D9</color>
+    <color name="wg_green">#FF0B8459</color>
+    <color name="wg_red">#FFC42B2B</color>
+    <color name="wg_amber">#FF9A5600</color>
+    <color name="wg_amber_edge">#669A5600</color>
+    <color name="wg_green_edge">#660B8459</color>
+    <color name="wg_cyan">#FF08799A</color>
+    <color name="wg_violet">#FF6447D0</color>
+    <color name="wg_pink">#FFA33F8D</color>
+    <color name="wg_on_accent">#FFFFFFFF</color>
+</resources>

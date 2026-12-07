@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="wg_panel">#FF121416</color>
+    <color name="wg_hover">#FF1B1E22</color>
+    <color name="wg_active">#FF1B2138</color>
+    <color name="wg_line">#FF282C32</color>
+    <color name="wg_border">#FF383E48</color>
+    <color name="wg_text">#FFE9EAEB</color>
+    <color name="wg_muted">#FFA8AFB9</color>
+    <color name="wg_faint">#FF89939E</color>
+    <color name="wg_accent">#FF3A5AFF</color>
+    <color name="wg_focus">#FFA9B7FF</color>
+    <color name="wg_green">#FF3FD69A</color>
+    <color name="wg_red">#FFFF9898</color>
+    <color name="wg_amber">#FFFFBC68</color>
+    <color name="wg_amber_edge">#99FFBC68</color>
+    <color name="wg_green_edge">#993FD69A</color>
+    <color name="wg_cyan">#FF55D4F3</color>
+    <color name="wg_violet">#FFB299FF</color>
+    <color name="wg_pink">#FFE7A8D8</color>
+    <color name="wg_on_accent">#FFFFFFFF</color>
+</resources>
