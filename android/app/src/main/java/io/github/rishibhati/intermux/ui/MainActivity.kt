@@ -121,8 +121,10 @@ class MainActivity : Activity() {
         root = FrameLayout(this)
         overlayLayer = FrameLayout(this)
         root.setOnApplyWindowInsetsListener { _, insets -> applyInsets(insets); insets }
-        setContentView(root)
+        // Choose the look and theme the window before the first frame, so neither look flashes
+        // the other look's background while the content is being built.
         theme()
+        setContentView(root)
         render()
     }
 

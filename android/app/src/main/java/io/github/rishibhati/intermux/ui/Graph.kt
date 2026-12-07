@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.view.View
 
 /**
@@ -42,7 +43,7 @@ class Graph(context: Context, private val ui: Ui, private val tone: Tone) : View
         val r = ui.dpf(5f)
         box.set(0.5f, 0.5f, w - 0.5f, h - 0.5f)
         paint.style = Paint.Style.FILL
-        paint.color = p.bg
+        paint.color = if (p.material) p.raised else p.bg
         canvas.drawRoundRect(box, r, r, paint)
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = ui.dpf(1f)
@@ -57,7 +58,7 @@ class Graph(context: Context, private val ui: Ui, private val tone: Tone) : View
             paint.style = Paint.Style.FILL
             paint.color = p.faint
             paint.textSize = ui.dpf(11f)
-            paint.typeface = Fonts.sans(context, 500)
+            paint.typeface = if (p.material) Typeface.create("sans-serif", Typeface.NORMAL) else Fonts.sans(context, 500)
             paint.textAlign = Paint.Align.CENTER
             canvas.drawText("Waiting for traffic samples", w / 2f, h / 2f + ui.dpf(4f), paint)
             return

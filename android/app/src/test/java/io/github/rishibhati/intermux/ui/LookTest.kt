@@ -17,6 +17,15 @@ class LookTest {
     }
 
     @Test
+    fun theLookPreferenceKeyAndValuesAreStable() {
+        // Saved preferences survive app updates: never rename these without a migration.
+        assertEquals("look", Look.PREF)
+        assertEquals(listOf("intermux", "material"), Look.entries.map { it.key })
+        assertEquals(Look.INTERMUX, Look.parse(Look.entries.first().key))
+        assertEquals(Look.MATERIAL, Look.parse(Look.entries.last().key))
+    }
+
+    @Test
     fun wallpaperColoursOnlyFromAndroid12() {
         assertFalse(MaterialRoles.usesWallpaper(29))
         assertFalse(MaterialRoles.usesWallpaper(30))
