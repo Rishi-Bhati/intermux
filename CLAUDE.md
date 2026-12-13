@@ -4,7 +4,7 @@
 
 - **Android work:** read `docs/android/HANDOFF.md` first. It is the state file: goals, owner decisions, what is built, what runs, and the queue.
 - **Desktop v3 work (Linux and Windows):** read `docs/v3-ux-status.md` first.
-- **Newsletter backend, website signup, or app signup prompt:** read `docs/newsletter-backend.md` first. It is the API/data contract and the split of remaining collection work.
+- **Newsletter, website signup, or app signup prompt:** InterMux uses **Bydel**, a separate project (multi-project email engine) in its own repo at `~/Documents/Stuff/bydel`. Nothing of Bydel lives in this repo. InterMux's side only: `docs/bydel-integration.md`.
 - Keep the state file you read current whenever work starts, finishes, or the owner decides something.
 
 ## Rules
