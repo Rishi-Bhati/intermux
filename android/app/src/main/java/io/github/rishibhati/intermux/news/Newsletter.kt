@@ -1,5 +1,6 @@
 package io.github.rishibhati.intermux.news
 
+import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -9,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import com.bydel.client.BydelAndroid
+import com.bydel.client.BydelStorage
 import com.bydel.client.HttpUrlConnectionClient
 import com.bydel.client.SharedPreferencesStorage
 import java.io.File
@@ -20,6 +22,21 @@ import java.util.concurrent.Executors
  * the app is about to offer it.
  */
 class Newsletter(private val context: Context) {
+    /** The open window. All calls come on the main thread. */
+    interface Screen {
+        /** The saved state has been read, moments after the start and without the network. */
+        fun newsReady()
+
+        /** The sign-up moved on from [before] by itself. */
+        fun newsChanged(before: Stage)
+
+        /** The answer to [subscribe]; [problem] is null when it was accepted. */
+        fun newsAnswered(email: String, problem: String?)
+
+        /** The answer to [cancel]. */
+        fun newsCancelled()
+    }
+
     private val prefs = context.getSharedPreferences("newsletter", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "intermux-news").apply { isDaemon = true } }
@@ -27,14 +44,18 @@ class Newsletter(private val context: Context) {
     private val version = (try { context.packageManager.getPackageInfo(context.packageName, 0).versionName } catch (e: Exception) { null })
         .orEmpty().substringBefore('+')
 
+    private val unfinished = UnfinishedStore(saved("newsletter", "unfinished"))
+
     /** Used on [worker] only. */
     private val desk by lazy {
-        NewsletterDesk(url, version, SharedPreferencesStorage(context), HttpUrlConnectionClient(TIMEOUT_MS, TIMEOUT_MS),
-            BydelAndroid.openChallengeUrl(context, url))
+        NewsletterDesk(url, version, saved(SharedPreferencesStorage.DEFAULT_PREFS_NAME, SharedPreferencesStorage.DEFAULT_KEY),
+            HttpUrlConnectionClient(TIMEOUT_MS, TIMEOUT_MS), unfinished, BydelAndroid.openChallengeUrl(context, url))
     }
+    private val board = NewsBoard()
+    val stage: Stage get() = board.stage
 
-    var stage = Stage.OFF
-        private set
+    /** Cancel was pressed and waits for a running request to end. */
+    val cancelling: Boolean get() = board.cancelling
 
     /** The offer is on the routes page. */
     var card = false
@@ -42,32 +63,48 @@ class Newsletter(private val context: Context) {
     var sending = false
         private set
 
-    /** What was typed, in memory only, so turning the phone does not lose it. */
+    /** What was typed and what is wrong with it, in memory only: closing the form or turning the phone loses neither. */
     var draftEmail = ""
     var draftName = ""
+    var problem: String? = null
 
-    /** Told the step before a change, or before the app learnt that it may ask; set while the screen is visible. */
-    var onChange: ((before: Stage) -> Unit)? = null
-    private var mayAsk = false
+    var screen: Screen? = null
     private var askedServer = false
-    private var checked = 0L
+    // Opening Settings may look at once; a waiting sign-up has just been tried by [NewsletterDesk.start].
+    private var checked = SystemClock.elapsedRealtime() - NewsRules.LOOK_MS
+    private var signUpPage = "$url/subscribe"
 
     init {
-        work { it.update() }
+        work({ screen?.newsReady() }) { it.update() }
+        work { it.start() }
     }
 
-    private fun work(done: (NewsUpdate) -> Unit = {}, step: (NewsletterDesk) -> NewsUpdate) {
+    /**
+     * Like the client's own storage, but on the disk before it returns: a wish may be forgotten
+     * only when its outcome is safe.
+     */
+    private fun saved(file: String, key: String) = object : BydelStorage {
+        private val prefs = context.getSharedPreferences(file, Context.MODE_PRIVATE)
+        override fun get(): String? = prefs.getString(key, null)
+
+        @SuppressLint("ApplySharedPref")
+        override fun set(value: String) {
+            prefs.edit().putString(key, value).commit()
+        }
+    }
+
+    /** Runs [step] after the ones before it. With [done] the caller tells the screen itself. */
+    private fun work(done: ((NewsUpdate) -> Unit)? = null, ofCancel: Boolean = false, step: (NewsletterDesk) -> NewsUpdate) {
         worker.execute {
             val update = try { step(desk) } catch (e: Exception) { null }
+            val page = try { desk.signUpPage() } catch (e: Exception) { signUpPage }
             main.post {
+                signUpPage = page
                 val before = stage
-                val changed = update != null && (update.stage != stage || update.mayAsk && !mayAsk)
-                if (update != null) {
-                    stage = update.stage
-                    mayAsk = update.mayAsk
-                }
-                done(update ?: NewsUpdate(stage, false, NewsRules.explain("")))
-                if (changed) onChange?.invoke(before)
+                val answer = update ?: NewsUpdate(stage, false, NewsRules.explain(""))
+                val changed = board.take(answer, ofCancel)
+                done?.invoke(answer)
+                if (changed && !ofCancel) screen?.newsChanged(before)
             }
         }
     }
@@ -76,10 +113,7 @@ class Newsletter(private val context: Context) {
     fun opened() {
         prefs.edit().putInt("opens", prefs.getInt("opens", 0) + 1).apply()
         // Left open last time without an answer: "Maybe later".
-        if (card) {
-            card = false
-            work { it.later() }
-        }
+        if (card) later()
     }
 
     /** A route works, so the user has seen what InterMux does. */
@@ -89,8 +123,10 @@ class Newsletter(private val context: Context) {
 
     /** Puts the card on the routes page if this is the moment. Call only as the page appears. */
     fun ask() {
+        // Before the saved state is read nobody knows; [Screen.newsReady] follows at once.
+        if (!board.known) return
         if (card || !NewsRules.ready(prefs.getInt("opens", 0), prefs.getBoolean("routed", false), stage, prefs.getString("asked", null), version)) return
-        if (mayAsk) {
+        if (board.mayAsk) {
             card = true
             prefs.edit().putString("asked", NewsRules.release(version)).apply()
             work { it.shown() }
@@ -107,47 +143,51 @@ class Newsletter(private val context: Context) {
 
     private fun dismiss(step: (NewsletterDesk) -> NewsUpdate) {
         card = false
-        mayAsk = false
+        board.answered()
         work(step = step)
     }
 
-    fun subscribe(email: String, name: String, done: (error: String?) -> Unit) {
+    fun subscribe(email: String, name: String) {
         if (sending) return
         sending = true
+        problem = null
+        val wish = Unfinished.SignUp(email.trim(), name.trim())
+        unfinished.save(wish)
         work({ update ->
             sending = false
+            problem = update.error
             if (update.error == null) {
                 card = false
                 draftEmail = ""
                 draftName = ""
                 checked = SystemClock.elapsedRealtime()
             }
-            done(update.error)
-        }) { it.subscribe(email, name) }
+            screen?.newsAnswered(wish.email, update.error)
+        }) { it.subscribe(wish.email, wish.name) }
     }
 
+    /** Remembered at once; it takes effect when a request already under way has ended. */
     fun cancel() {
-        stage = Stage.OFF
-        work { it.cancel() }
+        if (cancelling) return
+        unfinished.save(Unfinished.Cancel)
+        board.cancel()
+        work({ screen?.newsCancelled() }, ofCancel = true) { it.cancel() }
     }
 
     /** News about a sign-up under way: a confirmation, or a retry of one saved offline. */
-    fun check() {
-        val every = when (stage) {
-            Stage.BROWSER, Stage.CONFIRM -> CHECK_MS
-            Stage.QUEUED -> RETRY_MS
-            else -> return
-        }
+    fun check(moment: Moment) {
         val now = SystemClock.elapsedRealtime()
-        if (checked != 0L && now - checked < every) return
+        if (!NewsRules.due(stage, moment, now - checked)) return
         checked = now
-        // The client spaces the retries of a saved sign-up itself.
-        val force = stage != Stage.QUEUED
+        val force = NewsRules.force(stage)
         work { it.refresh(force) }
     }
 
-    /** A public page of the list: "subscribe" (the form) or "manage" (how to change or leave). */
-    fun openPage(from: Context, page: String): Boolean = openUrl(from, "$url/$page")
+    /** The page that finishes a sign-up in the browser. */
+    fun openSignUp(from: Context): Boolean = openUrl(from, signUpPage)
+
+    /** The public page that says how to change or leave. */
+    fun openManage(from: Context): Boolean = openUrl(from, "$url/manage")
 
     fun openPrivacy(from: Context): Boolean = openUrl(from, PRIVACY_URL)
 
@@ -175,7 +215,5 @@ class Newsletter(private val context: Context) {
         /** What happens to an address, linked beside every form. */
         const val PRIVACY_URL = "https://intermux.me/privacy"
         private const val TIMEOUT_MS = 15_000
-        private const val CHECK_MS = 30_000L
-        private const val RETRY_MS = 60_000L
     }
 }

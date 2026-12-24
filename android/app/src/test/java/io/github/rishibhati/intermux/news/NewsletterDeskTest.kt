@@ -15,6 +15,8 @@ import org.junit.Test
 class NewsletterDeskTest {
     private val url = Newsletter.PROJECT_URL
     private val storage = MemoryStorage()
+    private val wishes = MemoryStorage()
+    private val unfinished = UnfinishedStore(wishes)
     private val answers = ArrayDeque<Pair<Int, String>>()
     private val asked = ArrayList<BydelHttpRequest>()
     private val opened = ArrayList<String>()
@@ -24,9 +26,14 @@ class NewsletterDeskTest {
         BydelHttpResponse(status, emptyMap(), body)
     }
 
-    private fun desk() = NewsletterDesk(url, "3.0.0-beta.2.1", storage, http) { opened.add(it) }
+    private fun desk() = NewsletterDesk(url, "3.0.0-beta.2.1", storage, http, unfinished) { opened.add(it) }
     private fun say(status: Int, body: String) { answers.add(status to body) }
-    private fun kept() = storage.snapshot().orEmpty()
+    private fun kept() = storage.snapshot().orEmpty() + wishes.snapshot().orEmpty()
+    private fun state() = JSONObject(storage.snapshot()!!).getString("state")
+    private fun paths() = asked.map { it.url.removePrefix(url) }
+
+    /** Taps Subscribe with the app closed before anything was sent. */
+    private fun closedWhileSubscribing() = unfinished.save(Unfinished.SignUp("you@example.com", "Sam"))
 
     @Test
     fun neverAsksBeforeTheServerSaysSignUpIsOpen() {
@@ -109,10 +116,192 @@ class NewsletterDeskTest {
         assertTrue(desk.refresh(false).mayAsk)
         desk.shown()
         assertFalse(desk().update().mayAsk)
-        assertEquals("later", JSONObject(kept()).getString("state"))
+        assertEquals("later", state())
         desk().never()
         assertFalse(desk().update().mayAsk)
-        assertEquals("never", JSONObject(kept()).getString("state"))
+        assertEquals("never", state())
+    }
+
+    @Test
+    fun aSignUpInterruptedByClosingIsSentAtTheNextStart() {
+        closedWhileSubscribing()
+        val desk = desk()
+        assertEquals("shown as waiting before anything is sent", Stage.QUEUED, desk.update().stage)
+        assertTrue(asked.isEmpty())
+        say(200, """{"ok":true,"next":"check_email"}""")
+        assertEquals(NewsUpdate(Stage.CONFIRM, false), desk.start())
+        val body = JSONObject(asked.single().body!!)
+        assertEquals("you@example.com Sam", body.getString("email") + " " + body.getString("name"))
+        assertFalse(kept().contains("example.com") || kept().contains("Sam"))
+        asked.clear()
+        desk().start()
+        assertFalse("sent once", paths().contains("/v1/subscribe"))
+    }
+
+    @Test
+    fun anInterruptedSignUpThatWasAlreadyQueuedGoesOutOnce() {
+        desk().subscribe("you@example.com", "Sam")
+        closedWhileSubscribing()
+        asked.clear()
+        say(200, """{"ok":true,"next":"check_email"}""")
+        val desk = desk()
+        assertEquals(Stage.CONFIRM, desk.start().stage)
+        desk.refresh(true)
+        assertEquals(1, paths().count { it == "/v1/subscribe" })
+        assertFalse(kept().contains("example.com"))
+    }
+
+    @Test
+    fun anInterruptedSignUpWaitsWhenOfflineAndOpensNoBrowserByItself() {
+        closedWhileSubscribing()
+        assertEquals(Stage.QUEUED, desk().start().stage)
+        assertNull("the client's own queue has it now", unfinished.get())
+        assertEquals(Stage.QUEUED, desk().update().stage)
+        closedWhileSubscribing()
+        say(403, """{"ok":false,"error":"challenge_required","challenge_url":"$url/subscribe"}""")
+        assertEquals(Stage.BROWSER, desk().start().stage)
+        assertTrue(opened.isEmpty())
+    }
+
+    @Test
+    fun theAddressIsForgottenOnceTheServerHasAnswered() {
+        for (answer in listOf(200 to """{"ok":true,"next":"check_email"}""", 400 to """{"ok":false,"error":"disposable_email"}""")) {
+            answers.add(answer)
+            unfinished.save(Unfinished.SignUp("you@example.com", ""))
+            desk().subscribe("you@example.com", "")
+            assertNull(unfinished.get())
+            assertFalse(kept().contains("example.com"))
+        }
+    }
+
+    @Test
+    fun aCancelSurvivesClosingAndNothingIsSentAfterIt() {
+        desk().subscribe("you@example.com", "Sam")
+        asked.clear()
+        unfinished.save(Unfinished.Cancel)
+        val desk = desk()
+        assertEquals(Stage.OFF, desk.update().stage)
+        desk.start()
+        desk.refresh(false)
+        assertTrue(paths().toString(), "/v1/subscribe" !in paths())
+        assertFalse(kept().contains("example.com") || kept().contains("Sam"))
+        assertNull(unfinished.get())
+    }
+
+    @Test
+    fun aCancelStopsRequestsStillWaitingForTheirTurn() {
+        val desk = desk()
+        desk.subscribe("you@example.com", "")
+        asked.clear()
+        unfinished.save(Unfinished.Cancel)
+        assertEquals(Stage.QUEUED, desk.refresh(true).stage)
+        assertTrue(asked.isEmpty())
+        assertEquals(Stage.OFF, desk.cancel().stage)
+        // The same for a sign-up left from the last time.
+        closedWhileSubscribing()
+        val next = desk()
+        unfinished.save(Unfinished.Cancel)
+        next.start()
+        assertTrue(asked.isEmpty())
+        assertEquals(Stage.OFF, next.cancel().stage)
+        assertFalse(kept().contains("example.com"))
+    }
+
+    @Test
+    fun aCancelThatCameTooLateSaysSo() {
+        val desk = desk()
+        say(200, """{"ok":true,"next":"check_email"}""")
+        desk.subscribe("you@example.com", "")
+        unfinished.save(Unfinished.Cancel)
+        assertEquals(Stage.CONFIRM, desk.cancel().stage)
+        assertNull(unfinished.get())
+        assertEquals("Sign-up cancelled.", NewsRules.cancelled(Stage.OFF))
+        assertTrue(NewsRules.cancelled(Stage.CONFIRM).startsWith("It was already sent."))
+    }
+
+    @Test
+    fun untilACancelHasAnsweredOtherAnswersChangeNothing() {
+        val board = NewsBoard()
+        board.take(NewsUpdate(Stage.QUEUED, false))
+        board.cancel()
+        assertFalse(board.take(NewsUpdate(Stage.OFF, true)))
+        assertEquals(Stage.QUEUED, board.stage)
+        assertTrue(board.cancelling && !board.mayAsk)
+        assertTrue(board.take(NewsUpdate(Stage.OFF, false), ofCancel = true))
+        assertEquals(Stage.OFF, board.stage)
+        assertFalse(board.cancelling)
+    }
+
+    @Test
+    fun oneMoreStepLinksThePageToThisPhoneAndCanBeCancelled() {
+        val desk = desk()
+        say(403, """{"ok":false,"error":"challenge_required","challenge_url":"$url/subscribe"}""")
+        assertEquals(Stage.BROWSER, desk.subscribe("you@example.com", "").stage)
+        val id = JSONObject(storage.snapshot()!!).getString("install_id")
+        assertEquals("$url/subscribe?from=app&install_id=$id", desk.signUpPage())
+        assertEquals(Stage.OFF, desk.cancel().stage)
+        assertEquals(Stage.OFF, desk().update().stage)
+        assertEquals("later", state())
+        assertEquals("$url/subscribe?from=app&install_id=$id", desk().signUpPage())
+    }
+
+    @Test
+    fun noRequestWhenNoOfferIsComing() {
+        say(200, """{"ok":true,"project":{"public_signup":true}}""")
+        val desk = desk()
+        desk.refresh(false)
+        desk.shown()
+        desk.later()
+        asked.clear()
+        // A day later the client itself would ask again.
+        storage.set(JSONObject(storage.get()!!).put("last_sync_at", "2020-01-01T00:00:00.000Z").toString())
+        desk().refresh(false)
+        assertTrue(asked.isEmpty())
+    }
+
+    @Test
+    fun neverMeansNoRequestsAtAll() {
+        desk().never()
+        val desk = desk()
+        desk.start()
+        desk.refresh(false)
+        assertTrue(asked.isEmpty())
+    }
+
+    @Test
+    fun anUnsubscribeIsNoticedAtTheNextStart() {
+        val desk = desk()
+        say(200, """{"ok":true,"next":"done"}""")
+        assertEquals(Stage.SUBSCRIBED, desk.subscribe("you@example.com", "").stage)
+        say(200, """{"ok":true}""")
+        say(200, """{"ok":true,"state":"unsubscribed"}""")
+        assertEquals(Stage.OFF, desk().start().stage)
+        asked.clear()
+        desk().start()
+        assertTrue("not signed up: nothing to look for", asked.isEmpty())
+    }
+
+    @Test
+    fun looksForNewsOnlyWhenItHelps() {
+        val minute = 60_000L
+        for (stage in listOf(Stage.CONFIRM, Stage.BROWSER)) {
+            assertFalse(NewsRules.due(stage, Moment.RUNNING, 60 * minute))
+            assertTrue(NewsRules.due(stage, Moment.ARRIVED, minute) && NewsRules.due(stage, Moment.SETTINGS, minute))
+            assertFalse(NewsRules.due(stage, Moment.SETTINGS, minute / 3))
+        }
+        assertFalse(NewsRules.due(Stage.QUEUED, Moment.RUNNING, 14 * minute) || NewsRules.due(Stage.QUEUED, Moment.SETTINGS, 14 * minute))
+        assertTrue(NewsRules.due(Stage.QUEUED, Moment.RUNNING, 15 * minute) && NewsRules.due(Stage.QUEUED, Moment.ARRIVED, minute))
+        assertTrue(NewsRules.due(Stage.SUBSCRIBED, Moment.ARRIVED, minute))
+        assertFalse(NewsRules.due(Stage.SUBSCRIBED, Moment.SETTINGS, 60 * minute))
+        assertFalse(NewsRules.due(Stage.OFF, Moment.ARRIVED, 60 * minute))
+    }
+
+    @Test
+    fun saysWhatHappenedToASavedSignUp() {
+        assertTrue(NewsRules.news(Stage.QUEUED, Stage.OFF)!!.second)
+        assertTrue(NewsRules.news(Stage.QUEUED, Stage.BROWSER)!!.first.contains("browser"))
+        assertFalse(NewsRules.news(Stage.CONFIRM, Stage.SUBSCRIBED)!!.second)
+        assertNull(NewsRules.news(Stage.OFF, Stage.SUBSCRIBED))
     }
 
     @Test

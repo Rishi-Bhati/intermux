@@ -297,37 +297,27 @@ object Overlays {
             visibility = View.GONE
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        email.doAfter { news.draftEmail = it; error.visibility = View.GONE }
-        name.doAfter { news.draftName = it }
         lateinit var button: TextView
-        fun fail(message: String) {
-            error.text = message
-            error.visibility = View.VISIBLE
+        // Drawn from the state, so a form built again while a sign-up runs shows the same.
+        fun show() {
+            button.text = if (news.sending) "Subscribing…" else "Subscribe"
+            button.contentDescription = button.text
+            button.isEnabled = !news.sending
+            error.text = news.problem.orEmpty()
+            error.visibility = if (news.problem == null) View.GONE else View.VISIBLE
         }
+        email.doAfter { news.draftEmail = it; news.problem = null; show() }
+        name.doAfter { news.draftName = it }
         fun submit() {
             if (news.sending) return
             val address = email.text.toString().trim()
             if (!NewsRules.plausibleEmail(address)) {
                 email.requestFocus()
-                return fail(NewsRules.explain("invalid_email"))
+                news.problem = NewsRules.explain("invalid_email")
+            } else {
+                news.subscribe(address, name.text.toString())
             }
-            error.visibility = View.GONE
-            button.text = "Subscribing…"
-            button.isEnabled = false
-            news.subscribe(address, name.text.toString()) { problem ->
-                if (a.isDestroyed) return@subscribe
-                val open = c.isAttachedToWindow
-                if (problem == null) {
-                    if (a.newsOpen) a.closeOverlay()
-                    a.say(NewsRules.accepted(news.stage, address))
-                } else if (open) {
-                    button.text = "Subscribe"
-                    button.isEnabled = true
-                    fail(problem)
-                } else {
-                    a.say(problem, problem = true)
-                }
-            }
+            show()
         }
         button = ui.dialogButton("Subscribe", ButtonKind.PRIMARY) { submit() }
         name.setOnEditorActionListener { _, action, _ -> (action == EditorInfo.IME_ACTION_DONE).also { if (it) submit() } }
@@ -349,8 +339,9 @@ object Overlays {
             bottomMargin = -ui.dp(12)
         })
         c.addView(actions(a, cancel(a), button), ui.fill())
+        show()
         a.showOverlay(scrollable(a, c), top = true)
-        a.newsOpen = true
+        a.newsForm = ::show
         // The user pressed Subscribe to type an address.
         email.setSelection(email.length())
         email.postDelayed({

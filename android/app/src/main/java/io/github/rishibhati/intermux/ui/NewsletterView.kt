@@ -1,6 +1,8 @@
 package io.github.rishibhati.intermux.ui
 
+import android.content.Context
 import android.view.View
+import io.github.rishibhati.intermux.news.Newsletter
 import io.github.rishibhati.intermux.news.Stage
 
 /** The newsletter offer on the routes page and its panel in Settings (desktop `ui/newsletter.rs`). */
@@ -35,18 +37,21 @@ object NewsletterView {
     fun actions(a: MainActivity, stage: Stage): List<View> {
         val ui = a.ui
         val another = { ui.button("Use another address") { Overlays.newsletter(a) } }
-        val page = { label: String, page: String ->
-            ui.button(label) { if (!a.core.news.openPage(a, page)) a.say("No browser is installed.", problem = true) }
+        fun page(label: String, open: Newsletter.(Context) -> Boolean) =
+            ui.button(label) { if (!a.core.news.open(a)) a.say("No browser is installed.", problem = true) }
+        val cancel = {
+            if (a.core.news.cancelling) ui.button("Cancelling…", enabled = false) {}
+            else ui.button("Cancel sign-up") {
+                a.core.news.cancel()
+                a.render()
+            }
         }
         return when (stage) {
             Stage.OFF -> listOf(ui.button("Subscribe…") { Overlays.newsletter(a) })
-            Stage.QUEUED -> listOf(ui.button("Cancel sign-up") {
-                a.core.news.cancel()
-                a.say("Sign-up cancelled.")
-            })
-            Stage.BROWSER -> listOf(page("Open sign-up page", "subscribe"), another())
+            Stage.QUEUED -> listOf(cancel())
+            Stage.BROWSER -> listOf(page("Open sign-up page", Newsletter::openSignUp), another(), cancel())
             Stage.CONFIRM -> listOf(another())
-            Stage.SUBSCRIBED -> listOf(page("How to unsubscribe", "manage"))
+            Stage.SUBSCRIBED -> listOf(page("How to unsubscribe", Newsletter::openManage))
         }
     }
 }

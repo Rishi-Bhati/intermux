@@ -23,6 +23,8 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import io.github.rishibhati.intermux.Core
 import io.github.rishibhati.intermux.net.SimPermission
+import io.github.rishibhati.intermux.news.Moment
+import io.github.rishibhati.intermux.news.NewsRules
 import io.github.rishibhati.intermux.news.Newsletter
 import io.github.rishibhati.intermux.news.Stage
 import io.github.rishibhati.intermux.vpn.IntermuxVpnService
@@ -57,7 +59,7 @@ class Offer(val text: String, val undo: Undo?)
  * The one screen of the app: the routes dashboard, Details (a page on phones, a side column on
  * tablets) and Settings, with the desktop's status line and overlays.
  */
-class MainActivity : Activity() {
+class MainActivity : Activity(), Newsletter.Screen {
     internal lateinit var core: Core
     internal lateinit var ui: Ui
     internal lateinit var prefs: SharedPreferences
@@ -105,8 +107,8 @@ class MainActivity : Activity() {
     /** Updates rates and graphs in place when only the traffic numbers changed. */
     internal val rateUpdaters = ArrayList<(Snap) -> Unit>()
     private var pendingRender = false
-    /** The newsletter form is open; it comes back after a turn of the phone. */
-    internal var newsOpen = false
+    /** Redraws the open newsletter form; null without one. The form comes back after a turn of the phone. */
+    internal var newsForm: (() -> Unit)? = null
     private var firstSnapshot = 0L
     private var visible = false
     private var polling = false
@@ -139,6 +141,7 @@ class MainActivity : Activity() {
         paintWindow(Palette.of(this, look))
         setContentView(root)
         theme()
+        core.news.screen = this
         if (savedInstanceState == null) core.news.opened()
         render()
         if (savedInstanceState == null) takeLink(intent)
@@ -195,19 +198,22 @@ class MainActivity : Activity() {
         visible = true
         VpnConsent.attach(this)
         SimPermission.attach(this)
-        core.news.onChange = { before -> newsChanged(before) }
-        core.news.check()
+        core.news.check(Moment.ARRIVED)
         startPolling()
     }
 
     override fun onStop() {
         visible = false
         polling = false
-        core.news.onChange = null
         main.removeCallbacks(poll)
         VpnConsent.detach(this)
         SimPermission.detach(this)
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        if (core.news.screen === this) core.news.screen = null
+        super.onDestroy()
     }
 
     /** Rotation, window size and dark mode are handled here, so state and overlays survive. */
@@ -215,7 +221,7 @@ class MainActivity : Activity() {
         super.onConfigurationChanged(newConfig)
         // An open overlay/dialog belongs to the old theme; close it and let the caller reopen it.
         val closing = overlay != null || dialog != null
-        val news = newsOpen
+        val news = newsForm != null
         theme()
         if (closing) closeOverlay()
         render()
@@ -342,7 +348,7 @@ class MainActivity : Activity() {
         // A route that went away takes its errors and selection with it.
         rowErrors.keys.retainAll { k -> next.route(k) != null }
         if (next.routes.any { Words.routeStatus(it) == "routed" }) core.news.routed()
-        core.news.check()
+        core.news.check(if (page == Page.SETTINGS) Moment.SETTINGS else Moment.RUNNING)
         val hadCard = core.news.card
         if (firstSnapshot == 0L) {
             firstSnapshot = SystemClock.elapsedRealtime()
@@ -369,17 +375,30 @@ class MainActivity : Activity() {
         if (quiet) core.news.ask()
     }
 
-    private fun newsChanged(before: Stage) {
-        val now = core.news.stage
-        // The saved state can follow the first snapshot by a moment.
+    /** The saved state can follow the first snapshot by a moment. Later answers never add the card. */
+    override fun newsReady() {
         if (firstSnapshot != 0L && SystemClock.elapsedRealtime() - firstSnapshot < SETTLE_MS) askNews()
-        if (status == null && offer == null) {
-            if (before == Stage.CONFIRM && now == Stage.SUBSCRIBED) status = "You're subscribed to InterMux news." to false
-            // It was saved offline, and the server turned it down later.
-            if (before == Stage.QUEUED && now == Stage.OFF) status = "The sign-up you saved did not go through. Try again in Settings." to true
-        }
+        if (core.news.card) render()
+    }
+
+    override fun newsChanged(before: Stage) {
+        if (status == null && offer == null) status = NewsRules.news(before, core.news.stage)
         render()
     }
+
+    override fun newsAnswered(email: String, problem: String?) {
+        val form = newsForm
+        when {
+            problem == null -> {
+                if (form != null) closeOverlay()
+                say(NewsRules.accepted(core.news.stage, email))
+            }
+            form != null -> form()
+            else -> say(problem, problem = true)
+        }
+    }
+
+    override fun newsCancelled() = say(NewsRules.cancelled(core.news.stage))
 
     /** "Maybe later" or "Don't ask again" on the newsletter card. */
     internal fun dismissNews(answer: Newsletter.() -> Unit) {
@@ -525,7 +544,7 @@ class MainActivity : Activity() {
     internal fun openPage(p: Page) {
         page = p
         if (p == Page.SETTINGS && !wide) selection = null
-        if (p == Page.SETTINGS) core.news.check() else askNews()
+        if (p == Page.SETTINGS) core.news.check(Moment.SETTINGS) else askNews()
         render()
     }
 
@@ -609,13 +628,13 @@ class MainActivity : Activity() {
             card.setPadding(card.paddingLeft, ui.dp(24), card.paddingRight, card.paddingBottom)
             MaterialAlertDialogBuilder(ui.context).setView(card).create()
         }
-        d.setOnDismissListener { if (dialog === d) { dialog = null; newsOpen = false } }
+        d.setOnDismissListener { if (dialog === d) { dialog = null; newsForm = null } }
         dialog = d
         d.show()
     }
 
     internal fun closeOverlay() {
-        newsOpen = false
+        newsForm = null
         dialog?.let { d -> dialog = null; d.dismiss() }
         overlay?.let { overlayLayer.removeView(it) }
         overlay = null
