@@ -7,7 +7,15 @@
             android:exported="false"
             android:label="InterMux debug" />
 
-        <!-- Debug builds only: scripts/e2e-android.sh drives the bridge with it. Only adb holds DUMP. -->
+        <!-- Debug builds only: the emulator tests show every widget size on it. Only adb holds DUMP. -->
+        <activity
+            android:name=".debug.WidgetStageActivity"
+            android:exported="true"
+            android:label="InterMux widgets"
+            android:permission="android.permission.DUMP"
+            android:theme="@style/Theme.InterMux" />
+
+        <!-- Debug builds only: the emulator tests drive the bridge with it. Only adb holds DUMP. -->
         <receiver
             android:name=".debug.DebugOpReceiver"
             android:exported="true"
