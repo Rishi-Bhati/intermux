@@ -14,7 +14,9 @@ case "${1:-}" in
 esac
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-env_sh="${INTERMUX_ANDROID_ENV:-/run/media/rishi/1452477D5247629A/Users/Open/tests/intermux-android/env.sh}"
+default_aw=/mnt/data/Users/Open/tests/intermux-android
+[ -d "$default_aw" ] || default_aw=/run/media/rishi/1452477D5247629A/Users/Open/tests/intermux-android
+env_sh="${INTERMUX_ANDROID_ENV:-$default_aw/env.sh}"
 if [ -f "$env_sh" ]; then
   # shellcheck disable=SC1090
   . "$env_sh"

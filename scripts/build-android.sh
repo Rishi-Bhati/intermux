@@ -8,7 +8,9 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-AW="${INTERMUX_ANDROID_AW:-/run/media/rishi/1452477D5247629A/Users/Open/tests/intermux-android}"
+default_aw=/mnt/data/Users/Open/tests/intermux-android
+[ -d "$default_aw" ] || default_aw=/run/media/rishi/1452477D5247629A/Users/Open/tests/intermux-android
+AW="${INTERMUX_ANDROID_AW:-$default_aw}"
 
 variant=Debug
 engine=yes

@@ -41,5 +41,10 @@ android/local.properties
 *.aar
 android/app/libs/engine-sources.jar
 
+# Android release signing (never commit)
+android/signing.properties
+*.jks
+*.keystore
+
 # Notes, plans, handoffs, checkpoints and test media stay local. Never on GitHub.
 docs/
