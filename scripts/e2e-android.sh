@@ -3,7 +3,7 @@
 #   scripts/e2e-android.sh <app-debug.apk>
 # 1. InterMux starts twice, survives dark mode and a rotation.
 # 2. It routes a real app through mobile data while Wi-Fi is the default network. Which network the
-#    app used is read from the kernel's interface counters, not from InterMux.
+#    app used comes from the kernel's firewall counters, not from InterMux.
 # Needs jq and python3 here, and an emulator you can throw away with adb root (google_apis image).
 # Screenshots and the log go to ./e2e-android-out.
 set -euo pipefail   # so no "| grep -q": it would end adb early and count as a failure
@@ -108,7 +108,10 @@ echo "app $app, uid $uid"
 
 # get <uid> [host port path]: bytes that a program running as this app receives. 3003 is Android's inet group.
 get() { adb shell "su $1,$1,3003 sh /data/local/tmp/get.sh ${2:-10.0.2.2} ${3:-$port} ${4:-/file}" | tr -dc 0-9; }
-received() { adb shell cat "/sys/class/net/$1/statistics/rx_bytes" | tr -dc 0-9; }
+# received <interface>: bytes that arrived there from the test server. The interface's own total also
+# has the phone's background traffic, which can be megabytes. count_on adds the counting rule.
+count_on() { adb shell iptables -w -I INPUT -i "$1" -p tcp --sport "$port" || fail "cannot count traffic on $1"; }
+received() { adb shell iptables -w -L INPUT -v -n -x | tr -d '\r' | awk -v i="$1" -v p="spt:$port" '$0 ~ p {for (n = 1; n <= NF; n++) if ($n == i) print $2}'; }
 
 # uses <what> <uid> <interface> <other interface>: one download, and the counters say where it went.
 uses() {
@@ -118,7 +121,7 @@ uses() {
   a=$(($(received "$3") - a)); b=$(($(received "$4") - b))
   echo "      $1: got ${got:-0} bytes, $3 +$a, $4 +$b"
   [ "${got:-0}" -ge "$size" ] || fail "$1: the download did not finish"
-  { [ "$a" -ge "$size" ] && [ "$b" -lt $((size / 2)) ]; } || fail "$1"
+  { [ "$a" -ge "$size" ] && [ "$b" -lt 10000 ]; } || fail "$1"
   pass "$1"
 }
 # svc sometimes exits with a random code on Android 10 although it worked; each use waits for the effect.
@@ -136,6 +139,8 @@ wait_for 60 snap_is '[.interfaces[] | select(.state == "up" and (.kind == "wifi"
 wifi=$(snapshot | jq -r '.result.interfaces[] | select(.kind == "wifi") | .name')
 mobile=$(snapshot | jq -r '.result.interfaces[] | select(.kind == "mobile") | .name')
 echo "Wi-Fi $wifi, mobile data $mobile"
+count_on "$wifi"
+count_on "$mobile"
 
 uses "before any route the app uses Wi-Fi" "$uid" "$wifi" "$mobile"
 do_op "{\"op\":\"batch\",\"args\":{\"ops\":[{\"op\":\"adopt\",\"app\":\"$app\",\"name\":\"Test\",\"iface\":\"$mobile\"}]}}" "route the app"
