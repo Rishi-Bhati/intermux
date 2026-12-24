@@ -116,14 +116,16 @@ uses() {
   { [ "$a" -ge "$size" ] && [ "$b" -lt $((size / 2)) ]; } || fail "$1"
   pass "$1"
 }
+# svc sometimes exits with a random code on Android 10 although it worked; each use waits for the effect.
+switch() { adb shell svc "$1" "$2" || true; }
 blocked() { [ "$(get "$1")" = 0 ]; }
 answers() { [ "$(get "$1")" -ge "$size" ]; }
 routed_to() { snap_is "[.bindings[] | select(.app == \"$app\" and .iface == \"$1\" and .status == \"routed\")] | length == 1"; }
 waits() { snap_is "[.bindings[] | select(.app == \"$app\" and .status == \"waiting\")] | length == 1"; }
 do_op() { local reply; reply=$(op "$1"); jq -e '.ok and ((.result | type) != "array" or all(.result[]; .ok))' <<< "$reply" > /dev/null || fail "$2: $reply"; }
 
-adb shell svc wifi enable
-adb shell svc data enable
+switch wifi enable
+switch data enable
 wait_for 60 snap_is '[.interfaces[] | select(.state == "up" and (.kind == "wifi" or .kind == "mobile"))] | length == 2' ||
   fail "the emulator does not have both Wi-Fi and mobile data: $(snapshot | jq -c '.result.interfaces')"
 wifi=$(snapshot | jq -r '.result.interfaces[] | select(.kind == "wifi") | .name')
@@ -135,9 +137,9 @@ many() { local i t; for i in $(seq 25); do t=$(date +%s%3N); printf '%s/%sms ' "
 dump() { adb shell "timeout 60 tcpdump -i $1 -s 96 -w /data/local/tmp/$2.pcap" > /dev/null 2>&1 & sleep 1; }
 adb shell "command -v tcpdump" || echo "DIAG no tcpdump"
 many "direct, Wi-Fi" "$uid"
-adb shell svc wifi disable; sleep 5
+switch wifi disable; sleep 5
 many "direct, mobile" "$uid"
-adb shell svc wifi enable
+switch wifi enable
 wait_for 60 snap_is '[.interfaces[] | select(.state == "up")] | length == 2'; sleep 3
 do_op "{\"op\":\"batch\",\"args\":{\"ops\":[{\"op\":\"adopt\",\"app\":\"$app\",\"name\":\"Test\",\"iface\":\"$mobile\"}]}}" "route the app"
 wait_for 20 routed_to "$mobile"
@@ -167,12 +169,12 @@ uses "after a move the app uses Wi-Fi" "$uid" "$wifi" "$mobile"
 do_op "{\"op\":\"move_app\",\"args\":{\"app\":\"$app\",\"iface\":\"$wifi\",\"to\":\"$mobile\",\"running_policy\":\"adopt\"}}" "move back"
 wait_for 20 routed_to "$mobile" || fail "the route did not move back"
 
-adb shell svc data disable
+switch data disable
 wait_for 30 waits || fail "the route does not wait for mobile data"
 blocked "$uid" || fail "LEAK: the app got through while its network was gone"
 pass "a waiting app is blocked, nothing leaks"
 uses "other apps are not affected" 2000 "$wifi" "$mobile"
-adb shell svc data enable
+switch data enable
 wait_for 60 routed_to "$mobile" || fail "the route does not come back with mobile data"
 wait_for 20 answers "$uid" || fail "the app has no connection after mobile data came back"
 uses "the route comes back with its network" "$uid" "$mobile" "$wifi"
