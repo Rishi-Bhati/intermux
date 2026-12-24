@@ -10,6 +10,9 @@ Earlier releases are described in [release_notes.md](release_notes.md).
 ### Added
 
 - **Reconnect open connections when moving an app (Linux).** A new Settings switch, on by default. When an app moves (Move without restarting, a route taken off an app, the watcher following a network, or routing an app that already runs), its open connections end and it reconnects on the new network: TCP is reset (`ss -K`), and UDP/QUIC gets an ICMP port unreachable for the flows that were open, for two minutes. Turn it off to keep downloads and SSH sessions on the old network until they close.
+- **Reconnect open connections when moving an app (Android).** The same Settings switch, on by default, in both looks. The Move application dialog and the App switch widget's sheets say what happens to open connections, following the switch.
+- **Pings from routed apps (Android).** IPv4 and IPv6 pings now get replies through the app's network. Android does not tell InterMux which app sent a ping, so a ping gets no reply while routed apps use different networks, or while one of them waits for its network. It never leaves through another network.
+- **Open reporting portal (Android).** Settings → Diagnostics has the same button as on Linux.
 
 ### Changed
 

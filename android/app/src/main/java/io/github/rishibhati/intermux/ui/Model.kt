@@ -105,6 +105,7 @@ data class Snap(
     val settingsKnown: Boolean,
     val autoRestore: Boolean,
     val routeOnStart: Boolean,
+    val reconnectOnMove: Boolean,
     val canStopApps: Boolean,
     val liveMove: Boolean,
     val platform: String,
@@ -159,6 +160,7 @@ data class Snap(
                 settingsKnown = settings != null,
                 autoRestore = settings?.optBoolean("auto_restore", true) ?: true,
                 routeOnStart = settings?.optBoolean("route_on_start", false) ?: false,
+                reconnectOnMove = settings?.optBoolean("reconnect_on_move", true) ?: true,
                 canStopApps = json.optBoolean("can_stop_apps", false),
                 liveMove = json.optBoolean("live_move", true),
                 platform = json.optString("platform", "android"),
@@ -354,6 +356,11 @@ object Words {
         val lanes = snap.lanes.size
         return "$lanes ${if (lanes == 1) "interface" else "interfaces"}  /  $routed routed"
     }
+
+    /** What a move does to the app's open connections ("Reconnect open connections when moving an app"). */
+    fun moveNote(name: String, reconnect: Boolean): String =
+        if (reconnect) "$name reconnects on the new network."
+        else "$name keeps its open connections on the old network until they close."
 
     /** The status line while an op runs, as on the desktop. */
     fun busy(op: String, app: String, lane: String, to: String): String = when (op) {
