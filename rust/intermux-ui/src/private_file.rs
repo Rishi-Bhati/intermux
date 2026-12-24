@@ -42,6 +42,20 @@ impl PrivateFile {
         }
     }
 
+    /// Deletes the file if its text is still the one `matches` knows. Both copies are asked:
+    /// a new window may have written the file while this one was closing.
+    pub fn remove_if(&self, matches: impl Fn(&str) -> bool) {
+        let mut held = self.lock();
+        if held.as_deref().is_some_and(&matches) {
+            *held = None;
+        }
+        if let Some(path) = &self.path {
+            if fs::read_to_string(path).is_ok_and(|text| matches(&text)) {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Option<String>> {
         self.text.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -120,6 +134,24 @@ pub mod tests {
         let mut names: Vec<_> = fs::read_dir(path.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
         names.sort();
         assert_eq!(names, ["newsletter.json", "ui.json"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_the_text_that_was_meant_is_removed() {
+        let dir = folder("remove");
+        let path = dir.join("intent.json");
+        let closing = PrivateFile::open(path.clone());
+        closing.write("old");
+        closing.remove_if(|text| text == "other");
+        assert_eq!(closing.text().as_deref(), Some("old"));
+        let new = PrivateFile::open(path.clone());
+        new.write("new");
+        closing.remove_if(|text| text == "old");
+        assert_eq!(closing.text(), None);
+        assert_eq!(PrivateFile::open(path.clone()).text().as_deref(), Some("new"));
+        new.remove_if(|text| text == "new");
+        assert!(!path.exists());
         let _ = fs::remove_dir_all(dir);
     }
 
