@@ -76,7 +76,11 @@ export default function PrivacyPage() {
             <p>
               <strong>Leaving:</strong> every newsletter email has an unsubscribe link. After that you get no more of
               them, but your address stays on the server, marked as unsubscribed. To have it deleted, reply to any
-              InterMux email and ask.
+              InterMux email or write to{" "}
+              <a className={styles.textLink} href="mailto:intermux@rishibhati.in">
+                intermux@rishibhati.in
+              </a>{" "}
+              and ask.
             </p>
           </section>
           <section className={styles.section}>
