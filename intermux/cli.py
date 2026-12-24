@@ -113,6 +113,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--web", action="store_true", help="open the reporting portal instead of saving a file")
     p.add_argument("--out", metavar="DIR", help="folder for the saved zip (default: ~/intermux-reports)")
 
+    p = sub.add_parser("update", help="check whether a newer InterMux is published (installs nothing)")
+    p.add_argument("--check", action="store_true", help="check now; this is also what plain `update` does")
+
     p = sub.add_parser("passwordless", help="turn password prompts for InterMux on or off (opt-in, needs sudo)")
     p_sub = p.add_subparsers(dest="passwordless_action", metavar="ACTION")
 
@@ -702,6 +705,25 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_update(args: argparse.Namespace) -> int:
+    """Check for a newer version now and say how to get it. Never downloads or installs it."""
+    from intermux import updates
+
+    state, worked = updates.check(updates.state_path())
+    if not worked:
+        _error("could not check for updates; try again later")
+        return 1
+    offer = state.offer()
+    if offer is None:
+        _ok(f"InterMux {VERSION} is up to date")
+        return 0
+    first, *rest = updates.describe(offer, updates.install_method())
+    _info(first)
+    for line in rest:
+        print(f"    {line}")
+    return 0
+
+
 def _cmd_passwordless(args: argparse.Namespace) -> int:
     import json
     from intermux.system import passwordless
@@ -816,6 +838,7 @@ _HANDLERS: Dict[str, Handler] = {
     "release": _cmd_release,
     "check": _cmd_check,
     "report": _cmd_report,
+    "update": _cmd_update,
     "dns": _cmd_dns,
     "limit": _cmd_limit,
     "restart": _cmd_restart,
