@@ -22,6 +22,7 @@ pub(super) enum Section {
     Authorization,
     Recovery,
     Diagnostics,
+    Updates,
     About,
 }
 
@@ -31,7 +32,7 @@ pub(super) fn sections(windows: bool) -> Vec<Section> {
     if !windows {
         list.push(Section::Authorization);
     }
-    list.extend([Section::Recovery, Section::Diagnostics, Section::About]);
+    list.extend([Section::Recovery, Section::Diagnostics, Section::Updates, Section::About]);
     list
 }
 
@@ -127,7 +128,7 @@ fn section_head(title: &str, meta: Option<String>) -> El {
     head
 }
 
-fn section_block(key: &str, title: &str, meta: Option<String>, card: El) -> El {
+pub(super) fn section_block(key: &str, title: &str, meta: Option<String>, card: El) -> El {
     col()
         .key(key.to_string())
         .w_full()
@@ -150,7 +151,7 @@ fn status_pill(label: &str, color: &str) -> El {
 }
 
 /// A row title with its one-line hint below.
-fn caption(title: &str, hint: &str, enabled: bool) -> El {
+pub(super) fn caption(title: &str, hint: &str, enabled: bool) -> El {
     col()
         .gap(3.0)
         .grow(1.0)
@@ -199,7 +200,7 @@ fn track(on: bool, enabled: bool) -> El {
 }
 
 /// A whole panel row that flips a setting: the row is the switch, the track shows its state.
-fn switch_row(
+pub(super) fn switch_row(
     key: &str,
     title: &str,
     hint: &str,
@@ -309,7 +310,7 @@ fn quiet_row(message: &str, color: &str) -> El {
 }
 
 /// Panel rows separated by rules.
-fn rows(card: El, items: Vec<El>) -> El {
+pub(super) fn rows(card: El, items: Vec<El>) -> El {
     let mut card = card;
     for (index, item) in items.into_iter().enumerate() {
         if index > 0 {
@@ -687,6 +688,7 @@ pub(super) fn settings_page(state: &State) -> El {
         Section::Authorization => authorization(state, enabled),
         Section::Recovery => recovery(state, enabled),
         Section::Diagnostics => diagnostics(state, enabled),
+        Section::Updates => updates::section(state),
         Section::About => about(state),
     };
     let list = sections(on_windows(snapshot));
@@ -700,7 +702,7 @@ pub(super) fn settings_page(state: &State) -> El {
     let side = |section: &Section| {
         matches!(
             section,
-            Section::Authorization | Section::Diagnostics | Section::About
+            Section::Authorization | Section::Diagnostics | Section::Updates | Section::About
         )
     };
     let main = col()
@@ -866,6 +868,7 @@ mod tests {
             Section::RecentlyRemoved,
             Section::Recovery,
             Section::Diagnostics,
+            Section::Updates,
             Section::About,
         ] {
             assert!(linux.contains(&section) && windows.contains(&section));

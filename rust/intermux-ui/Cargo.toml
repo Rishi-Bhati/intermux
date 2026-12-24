@@ -16,6 +16,9 @@ intermux-common = { path = "../intermux-common" }
 # The zip writer for support reports checks entries with a CRC-32 (already in the dependency tree).
 crc32fast = "1"
 
+# The update check: one small GET over TLS.
+ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

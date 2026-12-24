@@ -29,6 +29,14 @@ pub const SCENES: &[Scene] = &[
     ("settings-windows", super::settings::scene_windows),
     ("settings-loading", super::settings::scene_loading),
     ("windows", windows),
+    ("update-notice", super::updates::scene_notice),
+    ("update-dialog", super::updates::scene_dialog),
+    ("update-dialog-package", super::updates::scene_dialog_package),
+    ("update-dialog-windows", super::updates::scene_dialog_windows),
+    ("update-dialog-portable", super::updates::scene_dialog_portable),
+    ("update-settings", super::updates::scene_settings),
+    ("update-settings-current", super::updates::scene_settings_current),
+    ("update-settings-failed", super::updates::scene_settings_failed),
 ];
 
 const DEMO_APPS: &[(&str, &str, &str, &[u8])] = &[
@@ -91,7 +99,7 @@ fn rate(down: f64, up: f64) -> Option<Rate> {
     })
 }
 
-fn dashboard(s: &mut State) {
+pub(super) fn dashboard(s: &mut State) {
     s.demo = true;
     s.apps_loaded = true;
     s.apps_only = true;

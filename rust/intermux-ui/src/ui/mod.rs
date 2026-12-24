@@ -5,6 +5,7 @@ mod fixtures;
 pub(crate) mod memory;
 mod pages;
 mod settings;
+mod updates;
 
 use crate::model::{Page, State};
 use rune::{
@@ -385,7 +386,7 @@ fn sidebar(state: &State) -> El {
 }
 
 /// The status line at the bottom: a connection problem, the operation running, a change that
-/// can be undone ("Firefox moved to Wi-Fi.  Undo  Dismiss"), or the last result.
+/// can be undone ("Firefox moved to Wi-Fi.  Undo  Dismiss"), the last result, or a newer InterMux.
 fn status(state: &State) -> Option<El> {
     let error = state.snapshot_error.as_deref().map(|message| (message, true));
     let busy = state.busy().map(|label| (label, false));
@@ -394,7 +395,9 @@ fn status(state: &State) -> Option<El> {
         .status
         .as_ref()
         .map(|(message, problem)| (message.as_str(), *problem));
-    let (message, problem) = error.or(busy).or(offer).or(action)?;
+    let Some((message, problem)) = error.or(busy).or(offer).or(action) else {
+        return updates::notice(state);
+    };
     let color = if problem { AMBER } else { FOCUS };
     let mut bar = row()
         .center_y()

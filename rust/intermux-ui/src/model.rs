@@ -1,5 +1,6 @@
 use crate::bridge::Input;
 use crate::ui::memory::{self, UiMemory};
+use crate::updates::{Update, Updates};
 use intermux_common::tray::request::MoveRequest;
 use rune::{Image, ImageCache, TextEdit, Waker};
 use serde::{Deserialize, Serialize};
@@ -533,6 +534,8 @@ pub enum Dialog {
     /// A file dropped outside the network cards: the networks it can be routed through.
     RouteThrough(App),
     Import,
+    /// How to get a newer InterMux.
+    Update(Update),
 }
 
 /// A change the status bar offers to undo.
@@ -696,6 +699,7 @@ pub struct State {
     pub window_focused: Option<bool>,
     /// A reply came after the window lost focus to an authorization prompt: take it back.
     refocus: bool,
+    pub updates: Updates,
 }
 
 impl State {
@@ -709,6 +713,7 @@ impl State {
             selection: memory.selected.as_deref().and_then(Selection::decode),
             memory,
             memory_path: path,
+            updates: Updates::restored(),
             ..State::default()
         };
         if state.page == Page::Vpn {

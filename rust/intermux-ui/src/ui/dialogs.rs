@@ -4,7 +4,7 @@ use super::*;
 use crate::model::{ConfirmAction, Dialog, Selection};
 use rune::FileDialogOptions;
 
-fn dismiss(state: &mut State) {
+pub(super) fn dismiss(state: &mut State) {
     if let Some(Dialog::Running { id, .. }) = state.dialog {
         state.running_choice(id, None);
     } else {
@@ -64,7 +64,7 @@ fn move_note(state: &State) -> &'static str {
     }
 }
 
-fn title(label: &str, detail: impl Into<String>) -> El {
+pub(super) fn title(label: &str, detail: impl Into<String>) -> El {
     col()
         .gap(6.0)
         .child(copy(label, 24.0, 700.0, TEXT).role("heading"))
@@ -351,6 +351,7 @@ pub(super) fn overlay(state: &State) -> El {
                     }
                 },
             ))),
+        Dialog::Update(update) => updates::dialog(state, update, card),
     };
     el().key("modal-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))

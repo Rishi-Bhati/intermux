@@ -5,6 +5,7 @@ mod cli;
 mod dropped;
 mod model;
 mod ui;
+mod updates;
 mod wincore;
 #[cfg(windows)]
 mod win;
@@ -123,6 +124,7 @@ fn main() -> ExitCode {
             }
             if !ready.swap(true, Ordering::AcqRel) {
                 *bridge.borrow_mut() = Some(bridge::Bridge::start(handle.clone()));
+                updates::start(handle.clone());
             }
         }
     });
