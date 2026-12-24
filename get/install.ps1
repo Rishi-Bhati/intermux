@@ -58,15 +58,18 @@ if ($Uninstall) {
 # Windows PowerShell 5.1 does not enable TLS 1.2 by default.
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
+# "linux-v3.0.0-beta.2.1", "v3.0.0" and "3.0.0" name a release by its version.
+function Get-PlainVersion($text) { "$text" -replace '^(linux-|windows-)?v?', '' }
+
 $headers = @{ 'User-Agent' = 'intermux-installer'; 'Accept' = 'application/vnd.github+json' }
 
 Write-Step 'Finding the InterMux release'
 $releases = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$Repo/releases?per_page=50"
-$want = if ($Version) { $Version.TrimStart('v') } else { '' }
+$want = if ($Version) { Get-PlainVersion $Version } else { '' }
 $release = $releases |
     Where-Object { -not $_.draft } |
     Where-Object { $_.assets.name -contains $AssetName } |
-    Where-Object { -not $want -or $_.tag_name.TrimStart('v') -eq $want } |
+    Where-Object { -not $want -or (Get-PlainVersion $_.tag_name) -eq $want } |
     Select-Object -First 1
 if (-not $release) {
     if ($want) { throw "No release $Version with $AssetName was found. See https://github.com/$Repo/releases" }
@@ -74,7 +77,7 @@ if (-not $release) {
 }
 $asset = $release.assets | Where-Object { $_.name -eq $AssetName } | Select-Object -First 1
 $tag = $release.tag_name
-$displayVersion = $tag.TrimStart('v')
+$displayVersion = Get-PlainVersion $tag
 
 Write-Step "Downloading $AssetName ($tag)"
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("intermux-" + [guid]::NewGuid().ToString('N') + '.exe')
