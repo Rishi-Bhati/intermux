@@ -29,6 +29,12 @@ pub const SCENES: &[Scene] = &[
     ("settings-windows", super::settings::scene_windows),
     ("settings-loading", super::settings::scene_loading),
     ("windows", windows),
+    ("newsletter", newsletter),
+    ("newsletter-error", newsletter_error),
+    ("newsletter-settings", super::newsletter::scene_settings),
+    ("newsletter-confirm", super::newsletter::scene_confirm),
+    ("newsletter-queued", super::newsletter::scene_queued),
+    ("newsletter-subscribed", super::newsletter::scene_subscribed),
 ];
 
 const DEMO_APPS: &[(&str, &str, &str, &[u8])] = &[
@@ -354,6 +360,18 @@ fn windows(s: &mut State) {
     let snap = snapshot(s);
     snap.platform = "windows".into();
     snap.vpn_available = false;
+}
+
+/// The one-time newsletter card above the networks.
+fn newsletter(s: &mut State) {
+    dashboard(s);
+    s.newsletter.card = true;
+}
+
+fn newsletter_error(s: &mut State) {
+    newsletter(s);
+    s.newsletter.email.text = "you@example".into();
+    s.newsletter.error = Some("Check the email address.".into());
 }
 
 fn empty(s: &mut State) {

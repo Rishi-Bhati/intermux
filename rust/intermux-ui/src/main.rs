@@ -4,6 +4,7 @@ mod bridge;
 mod cli;
 mod dropped;
 mod model;
+mod newsletter;
 mod ui;
 mod wincore;
 #[cfg(windows)]
@@ -109,10 +110,12 @@ fn main() -> ExitCode {
     }
 
     let bridge = Rc::new(RefCell::new(None));
+    let signup = Rc::new(RefCell::new(None));
     let ready = Arc::new(AtomicBool::new(false));
     let handle = app.handle();
     let app = app.on_ready({
         let bridge = Rc::clone(&bridge);
+        let signup = Rc::clone(&signup);
         let ready = Arc::clone(&ready);
         let handle = handle.clone();
         move |_| {
@@ -120,6 +123,7 @@ fn main() -> ExitCode {
                 let _ = pipe.write_all(b"1");
             }
             if !ready.swap(true, Ordering::AcqRel) {
+                *signup.borrow_mut() = newsletter::Worker::start(handle.clone());
                 *bridge.borrow_mut() = Some(bridge::Bridge::start(handle.clone()));
             }
         }
@@ -144,6 +148,7 @@ fn main() -> ExitCode {
     done.store(true, Ordering::Release);
     let _ = watchdog.join();
     bridge.borrow_mut().take();
+    signup.borrow_mut().take();
     finish(
         result,
         handle.window_error(),

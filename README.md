@@ -270,6 +270,7 @@ Run `intermux --help` or `intermux <command> --help` for details. The CLI refuse
 | `reset [--kill-apps] [--yes]` | Remove everything InterMux created. | `intermux reset --kill-apps --yes` |
 | `check` | Report missing dependencies. | `intermux check` |
 | `report [--web] [--out DIR]` | Save a bug report zip (default folder `~/intermux-reports`), or open the reporting portal with `--web`. | `intermux report` |
+| `newsletter` | Print the page where you can sign up for an email about new versions. | `intermux newsletter` |
 | `passwordless on [--user NAME]` | Turn on the opt-in mode that skips the password prompt for members of the `intermux` group (needs sudo). | `sudo intermux passwordless on` |
 | `passwordless off [--user NAME \| --all]` | Turn that mode off for one user, or for everyone (needs sudo). | `sudo intermux passwordless off --all` |
 | `passwordless status [--json]` | Show whether the password prompt is off for you. | `intermux passwordless status` |

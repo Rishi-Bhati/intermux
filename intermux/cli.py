@@ -12,7 +12,7 @@ import os
 import sys
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from intermux.config import VERSION
+from intermux.config import NEWSLETTER_URL, VERSION
 from intermux.errors import HelperError, InterMuxError, NotFoundError
 
 log = logging.getLogger("intermux.cli")
@@ -112,6 +112,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("report", help="save a bug report zip, or open the reporting portal")
     p.add_argument("--web", action="store_true", help="open the reporting portal instead of saving a file")
     p.add_argument("--out", metavar="DIR", help="folder for the saved zip (default: ~/intermux-reports)")
+
+    sub.add_parser("newsletter", help="print the page where you can get an email about new versions")
 
     p = sub.add_parser("passwordless", help="turn password prompts for InterMux on or off (opt-in, needs sudo)")
     p_sub = p.add_subparsers(dest="passwordless_action", metavar="ACTION")
@@ -702,6 +704,12 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_newsletter(args: argparse.Namespace) -> int:
+    """Print the sign-up page; nothing is opened or sent."""
+    _info(f"get an email about new versions: {NEWSLETTER_URL}/subscribe")
+    return 0
+
+
 def _cmd_passwordless(args: argparse.Namespace) -> int:
     import json
     from intermux.system import passwordless
@@ -816,6 +824,7 @@ _HANDLERS: Dict[str, Handler] = {
     "release": _cmd_release,
     "check": _cmd_check,
     "report": _cmd_report,
+    "newsletter": _cmd_newsletter,
     "dns": _cmd_dns,
     "limit": _cmd_limit,
     "restart": _cmd_restart,

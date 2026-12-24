@@ -1,0 +1,932 @@
+//! The newsletter sign-up: when the window may ask, and the conversation with the mailing list.
+//!
+//! Bydel's client holds the rules it shares with every other app (states, "Maybe later" timing,
+//! offline retry). It blocks on the network, so it lives on its own thread here and the window
+//! only sees [`Update`]s. Nothing is sent before the user asks to subscribe, except one request
+//! for the list's public settings when the window is about to ask.
+
+use crate::model::{Page, RouteStatus, State};
+use bydel_client::{
+    BuildChannel, Bydel, HttpClient, PromptState, Storage, SubscribeNext, SubscribeParams, SubscribeResult,
+};
+use rune::{AppHandle, TextEdit};
+use serde_json::Value;
+#[cfg(windows)]
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// The InterMux project on the mailing-list server. Installed copies keep calling this address,
+/// so it must stay reachable once a release carries it.
+pub const PROJECT_URL: &str = "https://bydel.rishi.website/p/intermux";
+/// Points a test run at another server.
+const URL_OVERRIDE: &str = "INTERMUX_NEWSLETTER_URL";
+/// What happens to an address, linked beside every form.
+pub const PRIVACY_URL: &str = "https://intermux.me/privacy";
+
+/// The window asks from this opening on, never on the first ones.
+pub const FIRST_OPEN: u32 = 3;
+/// How long after the first snapshot the card may still join the page without moving things
+/// under the pointer.
+const SETTLE: Duration = Duration::from_millis(1500);
+/// How often the window may look up whether a confirmation arrived.
+const CHECK_EVERY: Duration = Duration::from_secs(30);
+/// How often an unsent sign-up looks for its next retry; the client spaces the attempts itself.
+const RETRY_TICK: Duration = Duration::from_secs(60);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a closing window waits for a sign-up it is sending.
+const CLOSE_GRACE: Duration = Duration::from_secs(3);
+
+/// Where this copy's sign-up stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stage {
+    /// Not subscribed.
+    #[default]
+    Off,
+    /// Saved here; it goes out when the server can be reached.
+    Queued,
+    /// The server wants a check in the browser first.
+    Browser,
+    /// Waiting for the link in the confirmation email.
+    Confirm,
+    Subscribed,
+}
+
+/// What the window holds and draws.
+#[derive(Default)]
+pub struct Newsletter {
+    tx: Option<Sender<Command>>,
+    sending_flag: Arc<AtomicBool>,
+    pub stage: Stage,
+    /// The rules allow asking: open list, not answered before, long enough ago.
+    pub may_ask: bool,
+    /// The card is on the Routes page.
+    pub card: bool,
+    pub sending: bool,
+    /// "Use another address" shows the form again while a confirmation is pending.
+    pub again: bool,
+    pub email: TextEdit,
+    pub name: TextEdit,
+    pub error: Option<String>,
+    /// The address just sent, for the message; it is not saved anywhere.
+    sent_to: String,
+    checked: Option<Instant>,
+    first_snapshot: Option<Instant>,
+    asked_server: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// Refresh from the server; `force` skips the once-a-day limit.
+    Refresh { force: bool },
+    Shown,
+    Later,
+    Never,
+    Subscribe { email: String, name: String },
+    /// Drop a sign-up that has not been sent yet.
+    Cancel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Update {
+    pub stage: Stage,
+    pub may_ask: bool,
+    /// The answer to a Subscribe: accepted, or what to tell the user.
+    pub answer: Option<Result<(), String>>,
+}
+
+/// "3.0" for 3.0.0-beta.2: the window asks at most once per such release.
+pub fn release(version: &str) -> String {
+    version.split(['.', '-', '+']).take(2).collect::<Vec<_>>().join(".")
+}
+
+fn build_channel(version: &str) -> BuildChannel {
+    if version.contains("-beta") {
+        BuildChannel::Beta
+    } else {
+        BuildChannel::Stable
+    }
+}
+
+/// Enough to enable the button; the server decides.
+pub fn plausible_email(text: &str) -> bool {
+    let text = text.trim();
+    text.len() <= 254
+        && !text.chars().any(char::is_whitespace)
+        && text.split_once('@').is_some_and(|(user, host)| {
+            !user.is_empty()
+                && !host.contains('@')
+                && host.contains('.')
+                && host.split('.').all(|part| !part.is_empty())
+        })
+}
+
+fn explain(code: &str) -> String {
+    match code {
+        "invalid_email" => "Check the email address.",
+        "disposable_email" => "This address can't be used here. Try another one.",
+        "signup_closed" | "unknown_project" | "not_found" => "Sign-up isn't open right now. Try again later.",
+        _ => "Could not sign you up. Try again later.",
+    }
+    .into()
+}
+
+// ---- the client's side ------------------------------------------------------------------------
+
+/// Bydel's client with the file it keeps, used from one thread.
+struct Desk {
+    url: String,
+    storage: Arc<dyn Storage>,
+    http: Arc<dyn HttpClient>,
+    client: Bydel,
+    open: fn(&str),
+}
+
+impl Desk {
+    fn new(url: &str, storage: Arc<dyn Storage>, http: Arc<dyn HttpClient>, open: fn(&str)) -> Self {
+        let mut desk = Self {
+            url: url.into(),
+            client: Self::client(url, &storage, &http),
+            storage,
+            http,
+            open,
+        };
+        // Asked last time and closed without an answer: that was a "Maybe later".
+        if desk.client.state() == PromptState::NotAsked && desk.saved()["ask_count"].as_u64() > Some(0) {
+            desk.client.prompt().later();
+        }
+        desk
+    }
+
+    fn client(url: &str, storage: &Arc<dyn Storage>, http: &Arc<dyn HttpClient>) -> Bydel {
+        Bydel::builder()
+            .project_url(url)
+            .platform(if cfg!(windows) { "windows" } else { "linux" })
+            .version(crate::cli::VERSION)
+            .build_channel(build_channel(crate::cli::VERSION))
+            // No usage events: the server hears from this copy only about a sign-up.
+            .events(false)
+            .shared_storage(Arc::clone(storage))
+            .shared_http(Arc::clone(http))
+            .build()
+    }
+
+    /// The client's saved state (Bydel's client specification, "Schema v1 JSON Blob").
+    fn saved(&self) -> Value {
+        self.storage
+            .get()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    fn stage(&self) -> Stage {
+        let saved = self.saved();
+        let queued = saved["queue"]
+            .as_array()
+            .is_some_and(|queue| queue.iter().any(|item| item["kind"] == "subscribe"));
+        match self.client.state() {
+            PromptState::Subscribed => Stage::Subscribed,
+            PromptState::Pending if queued => Stage::Queued,
+            PromptState::Pending => Stage::Confirm,
+            _ if saved["challenge_pending"] == true => Stage::Browser,
+            _ => Stage::Off,
+        }
+    }
+
+    fn update(&mut self, answer: Option<Result<(), String>>) -> Update {
+        // Without the list's settings nobody knows whether sign-up is open, so don't ask.
+        let may_ask = self.client.config().is_some() && self.client.prompt().should_ask(true);
+        Update {
+            stage: self.stage(),
+            may_ask,
+            answer,
+        }
+    }
+
+    fn cancel(&mut self) {
+        let mut saved = self.saved();
+        let Some(queue) = saved["queue"].as_array_mut() else {
+            return;
+        };
+        let before = queue.len();
+        queue.retain(|item| item["kind"] != "subscribe");
+        if queue.len() == before {
+            return;
+        }
+        saved["state"] = match saved["pre_subscribe_state"].take() {
+            Value::Null => "not_asked".into(),
+            previous => previous,
+        };
+        self.storage.set(&saved.to_string());
+        self.client = Self::client(&self.url, &self.storage, &self.http);
+        // Whoever cancels has answered: don't bring the card back.
+        self.client.prompt().later();
+    }
+
+    fn run(&mut self, command: Command) -> Update {
+        let mut answer = None;
+        match command {
+            Command::Refresh { force: true } => {
+                self.client.sync_force();
+            }
+            Command::Refresh { force: false } => {
+                self.client.sync();
+            }
+            Command::Shown => self.client.prompt().shown(),
+            Command::Later => self.client.prompt().later(),
+            Command::Never => self.client.prompt().never(),
+            Command::Cancel => self.cancel(),
+            Command::Subscribe { email, name } => {
+                let mut params = SubscribeParams::new(email.trim());
+                if !name.trim().is_empty() {
+                    params = params.with_name(name.trim());
+                }
+                answer = Some(match self.client.prompt().subscribe(params) {
+                    SubscribeResult::Success {
+                        next: SubscribeNext::CheckEmail | SubscribeNext::Done,
+                    }
+                    | SubscribeResult::Queued => Ok(()),
+                    SubscribeResult::ChallengeRequired {
+                        challenge_url: Some(url),
+                    } => {
+                        (self.open)(&url);
+                        Ok(())
+                    }
+                    SubscribeResult::ChallengeRequired { challenge_url: None } => Err(explain("")),
+                    SubscribeResult::Error { error, .. } => Err(explain(&error)),
+                });
+            }
+        }
+        self.update(answer)
+    }
+}
+
+/// The sign-up thread; dropping it lets the thread end.
+pub struct Worker {
+    stop: Option<Sender<()>>,
+    sending: Arc<AtomicBool>,
+}
+
+impl Worker {
+    pub fn start(handle: AppHandle<State>) -> Option<Self> {
+        let path = crate::ui::memory::default_path()?.with_file_name("newsletter.json");
+        let url = project_url();
+        if !web_url(&url) {
+            return None;
+        }
+        let (tx, commands) = mpsc::channel();
+        let (stop, stopped) = mpsc::channel();
+        let sending = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&sending);
+        handle.update(move |state, _| {
+            state.newsletter.tx = Some(tx);
+            state.newsletter.sending_flag = flag;
+        });
+        let flag = Arc::clone(&sending);
+        thread::Builder::new()
+            .name("newsletter".into())
+            .spawn(move || {
+                let storage = bydel_client::FileStorage::new(&path);
+                let http = bydel_client::UreqClient::with_timeout(HTTP_TIMEOUT);
+                let desk = Desk::new(&url, Arc::new(storage), Arc::new(http), open_url);
+                serve(desk, &commands, &stopped, &flag, |update| {
+                    handle.update_if(move |state, _| state.newsletter_update(update, Instant::now()));
+                });
+            })
+            .ok()?;
+        Some(Self {
+            stop: Some(stop),
+            sending,
+        })
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop.take();
+        // Closing the window right after Subscribe must not lose it.
+        let until = Instant::now() + CLOSE_GRACE;
+        while self.sending.load(Ordering::Acquire) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+fn serve(
+    mut desk: Desk,
+    commands: &Receiver<Command>,
+    stopped: &Receiver<()>,
+    sending: &AtomicBool,
+    report: impl Fn(Update),
+) {
+    let first = desk.update(None);
+    let mut stage = first.stage;
+    report(first);
+    // Only a copy that signed up looks for news about it.
+    if stage != Stage::Off {
+        let update = desk.run(Command::Refresh { force: false });
+        stage = update.stage;
+        report(update);
+    }
+    loop {
+        let command = match commands.recv_timeout(RETRY_TICK) {
+            Ok(command) => command,
+            Err(RecvTimeoutError::Timeout) if stage == Stage::Queued => Command::Refresh { force: false },
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let subscribing = matches!(command, Command::Subscribe { .. });
+        if !subscribing && matches!(stopped.try_recv(), Err(mpsc::TryRecvError::Disconnected)) {
+            return;
+        }
+        let update = desk.run(command);
+        stage = update.stage;
+        if subscribing {
+            sending.store(false, Ordering::Release);
+        }
+        report(update);
+    }
+}
+
+/// Only web pages reach the system's opener; plain HTTP only on this machine (test servers).
+fn web_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")
+}
+
+fn project_url() -> String {
+    std::env::var(URL_OVERRIDE).unwrap_or_else(|_| PROJECT_URL.into())
+}
+
+/// A public page of the list: "subscribe" (the form) or "manage" (how to change or leave).
+pub fn open_page(page: &str) {
+    open_url(&format!("{}/{page}", project_url().trim_end_matches('/')));
+}
+
+/// Opens a page in the default browser.
+pub fn open_url(url: &str) {
+    if !web_url(url) {
+        return;
+    }
+    #[cfg(windows)]
+    let _ = crate::win::shell::open(Path::new(url));
+    #[cfg(not(windows))]
+    {
+        use std::process::{Command, Stdio};
+        let child = Command::new("xdg-open")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        if let Ok(mut child) = child {
+            thread::spawn(move || child.wait());
+        }
+    }
+}
+
+// ---- the window's side ------------------------------------------------------------------------
+
+impl State {
+    fn newsletter_send(&self, command: Command) {
+        if let Some(tx) = &self.newsletter.tx {
+            let _ = tx.send(command);
+        }
+    }
+
+    /// InterMux has shown what it does, and this release has not asked yet.
+    fn newsletter_ready(&self) -> bool {
+        self.memory.opens >= FIRST_OPEN
+            && self.memory.routed
+            && self.newsletter.stage == Stage::Off
+            && self.memory.newsletter_asked.as_deref() != Some(&release(crate::cli::VERSION))
+    }
+
+    /// Nothing else wants the user's attention.
+    fn newsletter_quiet(&self) -> bool {
+        self.page == Page::Routes
+            && self.snapshot.as_ref().is_some_and(|s| {
+                !s.engine.needs_setup
+                    && s.dependencies.is_empty()
+                    && !s.bindings
+                        .iter()
+                        .any(|b| matches!(b.route_status(), RouteStatus::Failed | RouteStatus::Waiting))
+            })
+            && self.snapshot_error.is_none()
+            && self.dialog.is_none()
+            && self.offer.is_none()
+            && self.status.is_none()
+            && self.drag.is_none()
+            && self.jobs.is_empty()
+            && self.busy().is_none()
+    }
+
+    /// Puts the card on the Routes page if this is the moment. Called only as the page appears,
+    /// so it never pushes the networks down while someone is about to click one.
+    pub fn newsletter_ask(&mut self) {
+        if self.newsletter.card || !self.newsletter_ready() || !self.newsletter_quiet() {
+            return;
+        }
+        if self.newsletter.may_ask {
+            self.newsletter.card = true;
+            self.memory.newsletter_asked = Some(release(crate::cli::VERSION));
+            self.remember_later();
+            self.newsletter_send(Command::Shown);
+        } else if !self.newsletter.asked_server {
+            // Is the list open? The answer counts the next time the page appears.
+            self.newsletter.asked_server = true;
+            self.newsletter_send(Command::Refresh { force: false });
+        }
+    }
+
+    /// Called for every snapshot.
+    pub fn newsletter_snapshot(&mut self, now: Instant) {
+        if !self.memory.routed && self.bindings().iter().any(|b| b.route_status() == RouteStatus::Routed) {
+            self.memory.routed = true;
+            self.remember_later();
+        }
+        if self.newsletter.first_snapshot.is_none() {
+            self.newsletter.first_snapshot = Some(now);
+            self.newsletter_ask();
+        }
+    }
+
+    pub fn newsletter_settings_opened(&mut self) {
+        self.newsletter_check(Instant::now());
+    }
+
+    /// Looks up whether a confirmation arrived: on opening Settings and on coming back to the window.
+    pub fn newsletter_check(&mut self, now: Instant) {
+        let waiting = matches!(self.newsletter.stage, Stage::Browser | Stage::Confirm);
+        let recent = self
+            .newsletter
+            .checked
+            .is_some_and(|at| now.saturating_duration_since(at) < CHECK_EVERY);
+        if waiting && !recent {
+            self.newsletter.checked = Some(now);
+            self.newsletter_send(Command::Refresh { force: true });
+        }
+    }
+
+    pub fn newsletter_can_subscribe(&self) -> bool {
+        !self.newsletter.sending && plausible_email(&self.newsletter.email.text)
+    }
+
+    pub fn newsletter_subscribe(&mut self) {
+        if self.newsletter.sending {
+            return;
+        }
+        if !plausible_email(&self.newsletter.email.text) {
+            self.newsletter.error = Some(explain("invalid_email"));
+            return;
+        }
+        let Some(tx) = &self.newsletter.tx else {
+            if self.demo {
+                self.status = Some(("Sample data. This action requires a live connection.".into(), false));
+            }
+            return;
+        };
+        let email = self.newsletter.email.text.trim().to_string();
+        let name = self.newsletter.name.text.trim().to_string();
+        self.newsletter.sending_flag.store(true, Ordering::Release);
+        if tx.send(Command::Subscribe { email: email.clone(), name }).is_err() {
+            self.newsletter.sending_flag.store(false, Ordering::Release);
+            self.newsletter.error = Some(explain(""));
+            return;
+        }
+        self.newsletter.sent_to = email;
+        self.newsletter.error = None;
+        self.newsletter.sending = true;
+    }
+
+    fn newsletter_dismiss(&mut self, command: Command) {
+        self.newsletter.card = false;
+        self.newsletter.error = None;
+        self.newsletter.may_ask = false;
+        self.newsletter_send(command);
+        self.status = Some(("OK. You can sign up any time in Settings.".into(), false));
+    }
+
+    pub fn newsletter_later(&mut self) {
+        self.newsletter_dismiss(Command::Later);
+    }
+
+    pub fn newsletter_never(&mut self) {
+        self.newsletter_dismiss(Command::Never);
+    }
+
+    pub fn newsletter_cancel(&mut self) {
+        self.newsletter.stage = Stage::Off;
+        self.newsletter_send(Command::Cancel);
+    }
+
+    /// Applies news from the sign-up thread; true when the window must be drawn again.
+    pub fn newsletter_update(&mut self, update: Update, now: Instant) -> bool {
+        let before = self.newsletter.stage;
+        self.newsletter.may_ask = update.may_ask;
+        self.newsletter.stage = update.stage;
+        if update.stage == Stage::Subscribed && before == Stage::Confirm && self.status.is_none() {
+            self.status = Some(("You're subscribed to InterMux news.".into(), false));
+        }
+        if update.stage == Stage::Off && before == Stage::Queued {
+            // It was saved offline, and the server turned it down later.
+            self.newsletter.error = Some("The sign-up you saved did not go through. Try again.".into());
+        }
+        let mut changed = before != update.stage;
+        if let Some(answer) = update.answer {
+            changed = true;
+            self.newsletter.sending = false;
+            match answer {
+                Ok(()) => {
+                    let to = std::mem::take(&mut self.newsletter.sent_to);
+                    self.status = Some((
+                        match update.stage {
+                            Stage::Queued => {
+                                "Saved. InterMux will finish signing you up when it can reach the server.".into()
+                            }
+                            Stage::Browser => "One more step: finish signing up in your browser.".into(),
+                            Stage::Subscribed => "You're subscribed to InterMux news.".into(),
+                            _ => format!("Almost done. Confirm with the link we sent to {to}."),
+                        },
+                        false,
+                    ));
+                    self.newsletter.card = false;
+                    self.newsletter.again = false;
+                    self.newsletter.error = None;
+                    self.newsletter.checked = Some(now);
+                    self.newsletter.email = TextEdit::default();
+                    self.newsletter.name = TextEdit::default();
+                }
+                Err(message) => self.newsletter.error = Some(message),
+            }
+        }
+        // The first report can follow the first snapshot by a moment.
+        if !self.newsletter.card
+            && self
+                .newsletter
+                .first_snapshot
+                .is_some_and(|at| now.saturating_duration_since(at) < SETTLE)
+        {
+            self.newsletter_ask();
+            changed |= self.newsletter.card;
+        }
+        changed
+    }
+
+    /// Test and scene access: a window wired to `tx` instead of the real thread.
+    #[cfg(test)]
+    pub fn newsletter_attach(&mut self, tx: Sender<Command>) {
+        self.newsletter.tx = Some(tx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Binding, Dialog, Snapshot};
+    use bydel_client::{HttpError, HttpRequest, HttpResponse, MemoryStorage};
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    /// Answers each request from a script and keeps what was asked.
+    #[derive(Default)]
+    struct Server {
+        answers: Mutex<Vec<(u16, Value)>>,
+        asked: Mutex<Vec<HttpRequest>>,
+    }
+
+    impl HttpClient for Server {
+        fn execute(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+            self.asked.lock().unwrap().push(request);
+            let mut answers = self.answers.lock().unwrap();
+            if answers.is_empty() {
+                return Err(HttpError::new("offline"));
+            }
+            let (status, body) = answers.remove(0);
+            Ok(HttpResponse {
+                status,
+                headers: Vec::new(),
+                body: Some(body.to_string()),
+            })
+        }
+    }
+
+    impl Server {
+        fn say(&self, status: u16, body: Value) {
+            self.answers.lock().unwrap().push((status, body));
+        }
+        fn paths(&self) -> Vec<String> {
+            let asked = self.asked.lock().unwrap();
+            asked.iter().map(|r| r.url.replace(PROJECT_URL, "")).collect()
+        }
+    }
+
+    static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    fn desk_on(storage: &MemoryStorage) -> (Desk, Arc<Server>) {
+        let server = Arc::new(Server::default());
+        let open = |url: &str| OPENED.lock().unwrap().push(url.into());
+        let desk = Desk::new(PROJECT_URL, Arc::new(storage.clone()), server.clone(), open);
+        (desk, server)
+    }
+
+    fn subscribe(desk: &mut Desk) -> Update {
+        desk.run(Command::Subscribe {
+            email: " you@example.com ".into(),
+            name: String::new(),
+        })
+    }
+
+    #[test]
+    fn a_release_is_its_first_two_numbers() {
+        assert_eq!(release("3.0.0-beta.2.1"), "3.0");
+        assert_eq!(release("3.1"), "3.1");
+        assert_eq!(release("4.0.2+a3"), "4.0");
+    }
+
+    #[test]
+    fn addresses_are_checked_loosely() {
+        for good in ["you@example.com", " a+b@mail.example.co.uk "] {
+            assert!(plausible_email(good), "{good}");
+        }
+        for bad in ["", "you", "you@", "@example.com", "you@example", "a b@example.com", "a@b@c.com", "a@.com", "a@b."] {
+            assert!(!plausible_email(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_web_pages_are_opened() {
+        assert!(web_url(PROJECT_URL) && web_url(PRIVACY_URL) && web_url("http://127.0.0.1:8795/p/x"));
+        for bad in ["http://example.com", "file:///etc/passwd", "http://127.0.0.1.example.com", "calc.exe", ""] {
+            assert!(!web_url(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn it_never_asks_before_the_server_says_sign_up_is_open() {
+        let (mut desk, server) = desk_on(&MemoryStorage::new());
+        assert!(!desk.update(None).may_ask, "nothing known yet");
+        server.say(404, json!({"ok": false, "error": "unknown_project"}));
+        assert!(!desk.run(Command::Refresh { force: false }).may_ask, "no such project");
+        server.say(200, json!({"ok": true, "project": {"public_signup": false}}));
+        assert!(!desk.run(Command::Refresh { force: false }).may_ask, "closed");
+        server.say(200, json!({"ok": true, "project": {"public_signup": true}}));
+        assert!(desk.run(Command::Refresh { force: true }).may_ask);
+        assert_eq!(server.paths(), ["/v1/config"; 3], "asking sends nothing about this copy");
+    }
+
+    #[test]
+    fn subscribing_sends_only_what_it_needs_and_waits_for_the_email() {
+        let storage = MemoryStorage::new();
+        let (mut desk, server) = desk_on(&storage);
+        server.say(200, json!({"ok": true, "next": "check_email"}));
+        let update = subscribe(&mut desk);
+        assert_eq!((update.stage, update.answer, update.may_ask), (Stage::Confirm, Some(Ok(())), false));
+        let body: Value = serde_json::from_str(server.asked.lock().unwrap()[0].body.as_deref().unwrap()).unwrap();
+        let mut keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["build_channel", "email", "install_id", "platform", "version"]);
+        assert_eq!(body["email"], "you@example.com");
+        assert!(!storage.snapshot().unwrap().contains("example.com"), "the address is not kept");
+        server.say(200, json!({"ok": true}));
+        server.say(200, json!({"ok": true, "state": "subscribed", "channel": "beta"}));
+        assert_eq!(desk.run(Command::Refresh { force: true }).stage, Stage::Subscribed);
+    }
+
+    #[test]
+    fn an_offline_sign_up_is_kept_and_can_be_cancelled() {
+        let storage = MemoryStorage::new();
+        let (mut desk, _) = desk_on(&storage);
+        let update = subscribe(&mut desk);
+        assert_eq!((update.stage, update.answer), (Stage::Queued, Some(Ok(()))));
+        // Still there after a restart, and gone, address included, once cancelled.
+        let (mut desk, server) = desk_on(&storage);
+        assert_eq!(desk.update(None).stage, Stage::Queued);
+        assert_eq!(desk.run(Command::Cancel).stage, Stage::Off);
+        assert!(!storage.snapshot().unwrap().contains("example.com"));
+        server.say(200, json!({"ok": true, "project": {"public_signup": true}}));
+        assert!(!desk.run(Command::Refresh { force: true }).may_ask, "cancelling was an answer");
+        assert_eq!(server.paths(), ["/v1/config"], "the cancelled sign-up is not sent");
+    }
+
+    #[test]
+    fn an_offline_sign_up_goes_out_later() {
+        let storage = MemoryStorage::new();
+        let (mut desk, server) = desk_on(&storage);
+        subscribe(&mut desk);
+        server.say(200, json!({"ok": true, "next": "check_email"}));
+        assert_eq!(desk.run(Command::Refresh { force: true }).stage, Stage::Confirm);
+        assert!(!storage.snapshot().unwrap().contains("example.com"));
+    }
+
+    #[test]
+    fn the_browser_check_opens_only_the_projects_own_page() {
+        let (mut desk, server) = desk_on(&MemoryStorage::new());
+        let page = format!("{PROJECT_URL}/subscribe?from=app");
+        server.say(403, json!({"ok": false, "error": "challenge_required", "challenge_url": page}));
+        let update = subscribe(&mut desk);
+        assert_eq!((update.stage, update.answer), (Stage::Browser, Some(Ok(()))));
+        server.say(
+            403,
+            json!({"ok": false, "error": "challenge_required", "challenge_url": "https://evil.example/x"}),
+        );
+        assert!(matches!(subscribe(&mut desk).answer, Some(Err(_))));
+        assert_eq!(*OPENED.lock().unwrap(), [page]);
+    }
+
+    #[test]
+    fn refusals_are_explained_in_words() {
+        let (mut desk, server) = desk_on(&MemoryStorage::new());
+        for (status, code, words) in [
+            (400, "disposable_email", "can't be used"),
+            (404, "unknown_project", "isn't open"),
+            (403, "signup_closed", "isn't open"),
+            (400, "something_new", "Try again later"),
+        ] {
+            server.say(status, json!({"ok": false, "error": code}));
+            let update = subscribe(&mut desk);
+            assert_eq!(update.stage, Stage::Off);
+            let Some(Err(message)) = update.answer else {
+                panic!("{code} accepted")
+            };
+            assert!(message.contains(words) && !message.contains(code), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_card_left_unanswered_counts_as_maybe_later() {
+        let storage = MemoryStorage::new();
+        let (mut desk, server) = desk_on(&storage);
+        server.say(200, json!({"ok": true}));
+        assert!(desk.run(Command::Refresh { force: false }).may_ask);
+        desk.run(Command::Shown);
+        drop(desk);
+        let (mut desk, _) = desk_on(&storage);
+        assert!(!desk.update(None).may_ask);
+        assert_eq!(desk.client.state(), PromptState::Later);
+    }
+
+    #[test]
+    fn dont_ask_again_is_final() {
+        let storage = MemoryStorage::new();
+        let (mut desk, server) = desk_on(&storage);
+        server.say(200, json!({"ok": true}));
+        desk.run(Command::Refresh { force: false });
+        desk.run(Command::Never);
+        let (mut desk, _) = desk_on(&storage);
+        assert!(!desk.update(None).may_ask);
+        assert_eq!(desk.client.state(), PromptState::Never);
+    }
+
+    /// A window that has been useful: third opening, one working route, list open.
+    fn useful() -> (State, mpsc::Receiver<Command>) {
+        let (tx, sent) = mpsc::channel();
+        let mut state = State::default();
+        state.newsletter_attach(tx);
+        state.memory.opens = FIRST_OPEN;
+        state.newsletter.may_ask = true;
+        state.snapshot = Some(Snapshot {
+            bindings: vec![Binding {
+                status: "routed".into(),
+                ..Binding::default()
+            }],
+            ..Snapshot::default()
+        });
+        (state, sent)
+    }
+
+    #[test]
+    fn it_asks_once_when_the_page_appears() {
+        let (mut state, sent) = useful();
+        state.newsletter_snapshot(Instant::now());
+        assert!(state.newsletter.card && state.memory.routed);
+        assert_eq!(sent.try_iter().collect::<Vec<_>>(), [Command::Shown]);
+        state.newsletter_later();
+        assert!(!state.newsletter.card);
+        assert_eq!(sent.try_iter().collect::<Vec<_>>(), [Command::Later]);
+        // Not again in this release, whatever the rules say.
+        state.status = None;
+        state.newsletter.may_ask = true;
+        state.change_page(Page::Settings);
+        state.change_page(Page::Routes);
+        assert!(!state.newsletter.card);
+    }
+
+    #[test]
+    fn it_waits_until_intermux_has_been_useful() {
+        let (mut state, sent) = useful();
+        state.memory.opens = FIRST_OPEN - 1;
+        state.newsletter_snapshot(Instant::now());
+        let (mut fresh, fresh_sent) = useful();
+        fresh.snapshot = Some(Snapshot::default());
+        fresh.newsletter_snapshot(Instant::now());
+        assert!(!state.newsletter.card && !fresh.newsletter.card);
+        assert_eq!(sent.try_iter().count() + fresh_sent.try_iter().count(), 0, "nor contacts the server");
+    }
+
+    #[test]
+    fn it_gives_way_to_anything_else() {
+        let busy: [fn(&mut State); 5] = [
+            |s| s.status = Some(("Saved".into(), false)),
+            |s| s.dialog = Some(Dialog::Import),
+            |s| s.page = Page::Vpn,
+            |s| s.snapshot_error = Some("Reconnecting".into()),
+            |s| s.snapshot.as_mut().unwrap().bindings[0].status = "waiting".into(),
+        ];
+        for (index, set) in busy.iter().enumerate() {
+            let (mut state, _sent) = useful();
+            state.memory.routed = true;
+            set(&mut state);
+            state.newsletter_snapshot(Instant::now());
+            assert!(!state.newsletter.card, "case {index}");
+        }
+    }
+
+    #[test]
+    fn it_never_joins_a_page_in_use() {
+        let (mut state, sent) = useful();
+        state.newsletter.may_ask = false;
+        let start = Instant::now();
+        state.newsletter_snapshot(start);
+        assert_eq!(sent.try_iter().collect::<Vec<_>>(), [Command::Refresh { force: false }]);
+        let open = Update {
+            stage: Stage::Off,
+            may_ask: true,
+            answer: None,
+        };
+        // The server answered late: the card waits for the next visit to the page.
+        assert!(!state.newsletter_update(open, start + Duration::from_secs(4)));
+        assert!(!state.newsletter.card);
+        state.change_page(Page::Settings);
+        state.change_page(Page::Routes);
+        assert!(state.newsletter.card);
+    }
+
+    #[test]
+    fn an_error_keeps_the_form_and_success_clears_it() {
+        let (mut state, sent) = useful();
+        state.newsletter.card = true;
+        state.newsletter.email.text = "you@example".into();
+        state.newsletter_subscribe();
+        assert!(state.newsletter.error.is_some() && sent.try_iter().count() == 0);
+        state.newsletter.email.text = "you@example.com".into();
+        state.newsletter_subscribe();
+        state.newsletter_subscribe();
+        assert_eq!(sent.try_iter().count(), 1, "one press, one request");
+        let answer = |stage, answer| Update {
+            stage,
+            may_ask: false,
+            answer: Some(answer),
+        };
+        state.newsletter_update(answer(Stage::Off, Err("No".into())), Instant::now());
+        assert!(state.newsletter.card && !state.newsletter.sending);
+        assert_eq!(state.newsletter.email.text, "you@example.com");
+        state.newsletter_subscribe();
+        state.newsletter_update(answer(Stage::Confirm, Ok(())), Instant::now());
+        assert!(!state.newsletter.card && state.newsletter.email.text.is_empty());
+        assert!(state.status.as_ref().unwrap().0.contains("you@example.com"));
+    }
+
+    #[test]
+    fn a_pending_confirmation_is_looked_up_now_and_then() {
+        let (mut state, sent) = useful();
+        let start = Instant::now();
+        state.newsletter_check(start);
+        state.newsletter.stage = Stage::Confirm;
+        state.newsletter_check(start);
+        state.newsletter_check(start + Duration::from_secs(5));
+        state.newsletter_check(start + CHECK_EVERY);
+        assert_eq!(sent.try_iter().collect::<Vec<_>>(), vec![Command::Refresh { force: true }; 2]);
+    }
+
+    /// Against a running server, with the real network client and file:
+    /// `INTERMUX_NEWSLETTER_URL=http://127.0.0.1:8795/p/intermux cargo test -- --ignored live_server`
+    #[test]
+    #[ignore = "needs a server; signs up INTERMUX_NEWSLETTER_EMAIL or you@example.com"]
+    fn live_server() {
+        let dir = std::env::temp_dir().join(format!("intermux-newsletter-{}", std::process::id()));
+        let path = dir.join("newsletter.json");
+        let url = std::env::var(URL_OVERRIDE).expect("the server to test against");
+        let desk = || {
+            Desk::new(
+                &url,
+                Arc::new(bydel_client::FileStorage::new(&path)),
+                Arc::new(bydel_client::UreqClient::with_timeout(HTTP_TIMEOUT)),
+                |_| {},
+            )
+        };
+        let mut first = desk();
+        assert!(first.run(Command::Refresh { force: false }).may_ask);
+        let email = std::env::var("INTERMUX_NEWSLETTER_EMAIL").unwrap_or_else(|_| "you@example.com".into());
+        let update = first.run(Command::Subscribe {
+            email,
+            name: String::new(),
+        });
+        assert_eq!((update.stage, update.answer), (Stage::Confirm, Some(Ok(()))));
+        // A restart remembers it.
+        assert_eq!(desk().update(None).stage, Stage::Confirm);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -22,6 +22,7 @@ pub(super) enum Section {
     Authorization,
     Recovery,
     Diagnostics,
+    Newsletter,
     About,
 }
 
@@ -31,7 +32,12 @@ pub(super) fn sections(windows: bool) -> Vec<Section> {
     if !windows {
         list.push(Section::Authorization);
     }
-    list.extend([Section::Recovery, Section::Diagnostics, Section::About]);
+    list.extend([
+        Section::Recovery,
+        Section::Diagnostics,
+        Section::Newsletter,
+        Section::About,
+    ]);
     list
 }
 
@@ -137,7 +143,7 @@ fn section_block(key: &str, title: &str, meta: Option<String>, card: El) -> El {
 }
 
 /// A status word with a dot on a faint tint of its colour.
-fn status_pill(label: &str, color: &str) -> El {
+pub(super) fn status_pill(label: &str, color: &str) -> El {
     row()
         .h(22.0)
         .px(7.0)
@@ -687,6 +693,7 @@ pub(super) fn settings_page(state: &State) -> El {
         Section::Authorization => authorization(state, enabled),
         Section::Recovery => recovery(state, enabled),
         Section::Diagnostics => diagnostics(state, enabled),
+        Section::Newsletter => section_block("newsletter", "Newsletter", None, newsletter::settings_card(state)),
         Section::About => about(state),
     };
     let list = sections(on_windows(snapshot));
@@ -700,7 +707,7 @@ pub(super) fn settings_page(state: &State) -> El {
     let side = |section: &Section| {
         matches!(
             section,
-            Section::Authorization | Section::Diagnostics | Section::About
+            Section::Authorization | Section::Diagnostics | Section::Newsletter | Section::About
         )
     };
     let main = col()
@@ -866,6 +873,7 @@ mod tests {
             Section::RecentlyRemoved,
             Section::Recovery,
             Section::Diagnostics,
+            Section::Newsletter,
             Section::About,
         ] {
             assert!(linux.contains(&section) && windows.contains(&section));

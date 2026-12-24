@@ -1,4 +1,5 @@
 use crate::bridge::Input;
+use crate::newsletter::Newsletter;
 use crate::ui::memory::{self, UiMemory};
 use rune::{Image, ImageCache, TextEdit, Waker};
 use serde::{Deserialize, Serialize};
@@ -689,6 +690,7 @@ pub struct State {
     notices_seen: bool,
     /// Whether the OS window has keyboard focus; `None` until the platform says.
     pub window_focused: Option<bool>,
+    pub newsletter: Newsletter,
     /// A reply came after the window lost focus to an authorization prompt: take it back.
     refocus: bool,
 }
@@ -697,7 +699,8 @@ impl State {
     /// The window's state with its remembered size, page, Details panel, selection and lane order.
     pub fn restored() -> Self {
         let path = memory::default_path();
-        let memory = path.as_deref().map(memory::load).unwrap_or_default();
+        let mut memory = path.as_deref().map(memory::load).unwrap_or_default();
+        memory.opens = memory.opens.saturating_add(1);
         let mut state = State {
             page: Page::from_name(&memory.page),
             details_open: memory.details_open.unwrap_or(true),
@@ -709,6 +712,7 @@ impl State {
         if state.page == Page::Vpn {
             state.page = Page::Routes;
         }
+        state.remember_later();
         state
     }
 
@@ -1000,6 +1004,11 @@ impl State {
         self.drag = None;
         if page == Page::Vpn {
             self.request("vpn_list", json!({}));
+        }
+        match page {
+            Page::Routes => self.newsletter_ask(),
+            Page::Settings => self.newsletter_settings_opened(),
+            _ => {}
         }
         self.remember_later();
     }
@@ -1570,6 +1579,7 @@ impl State {
             self.selection.clone(),
             self.public_ips.clone(),
             self.offer.clone(),
+            self.newsletter.card,
         );
         self.apply(request, response);
         before.0 != self.snapshot
@@ -1578,6 +1588,7 @@ impl State {
             || before.3 != self.selection
             || before.4 != self.public_ips
             || before.5 != self.offer
+            || before.6 != self.newsletter.card
     }
 
     fn apply(&mut self, request: Request, response: Result<Value, Failure>) {
@@ -2063,6 +2074,7 @@ impl State {
                 .any(|b| b.key() == *key || route_key(&b.iface, &b.app) == *key)
         });
         self.snapshot = Some(snapshot);
+        self.newsletter_snapshot(Instant::now());
     }
 
     fn show_notices(&mut self, notices: &[Notice]) {

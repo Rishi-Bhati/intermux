@@ -16,6 +16,11 @@ pub struct UiMemory {
     pub lane_order: Vec<String>,
     pub last_notice: Option<u64>,
     pub last_dns: Option<String>,
+    /// How many times the window was opened, whether a route has ever worked, and the release
+    /// ("3.0") that last showed the newsletter card: it waits until InterMux has been useful.
+    pub opens: u32,
+    pub routed: bool,
+    pub newsletter_asked: Option<String>,
 }
 
 /// `%LOCALAPPDATA%\InterMux\ui.json` on Windows, `$XDG_CONFIG_HOME/intermux/ui.json` (or
@@ -97,6 +102,9 @@ mod tests {
             lane_order: vec!["eth0".into(), "wlan0".into()],
             last_notice: Some(17),
             last_dns: Some("9.9.9.9".into()),
+            opens: 4,
+            routed: true,
+            newsletter_asked: Some("3.0".into()),
         };
         save(&path, &memory).unwrap();
         assert_eq!(load(&path), memory);

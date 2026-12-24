@@ -3,6 +3,7 @@ mod dashboard;
 mod dialogs;
 mod fixtures;
 pub(crate) mod memory;
+mod newsletter;
 mod pages;
 mod settings;
 
@@ -150,23 +151,32 @@ fn field(
         .gap(6.0)
         .min_w(0.0)
         .child(copy(label, 13.0, 600.0, TEXT))
-        .child(
-            text_input(edit, TextStyle::new(14.0, 400.0))
-                .key(key.to_string())
-                .label(label)
-                .single_line()
-                .h(38.0)
-                .w_full()
-                .padding(10.0)
-                .radius(5.0)
-                .border(1.0, ink(BORDER))
-                .fill(ink(BG))
-                .color(ink(TEXT))
-                .placeholder(placeholder, ink(FAINT))
-                .caret(ink(TEXT), ink(ACCENT))
-                .focus_ring(2.0, 2.0, ink(FOCUS))
-                .on_edit(access),
-        )
+        .child(text_box(key, label, placeholder, edit, access))
+}
+
+/// The input of a [`field`], without its label.
+fn text_box(
+    key: &str,
+    label: &str,
+    placeholder: &str,
+    edit: &TextEdit,
+    access: fn(&mut State) -> &mut TextEdit,
+) -> El {
+    text_input(edit, TextStyle::new(14.0, 400.0))
+        .key(key.to_string())
+        .label(label)
+        .single_line()
+        .h(38.0)
+        .w_full()
+        .padding(10.0)
+        .radius(5.0)
+        .border(1.0, ink(BORDER))
+        .fill(ink(BG))
+        .color(ink(TEXT))
+        .placeholder(placeholder, ink(FAINT))
+        .caret(ink(TEXT), ink(ACCENT))
+        .focus_ring(2.0, 2.0, ink(FOCUS))
+        .on_edit(access)
 }
 
 fn badge(label: &str, color: &str) -> El {
@@ -498,6 +508,9 @@ pub fn view(state: &State, ctx: &mut Cx<State>) -> El {
             .wrap(),
         );
     }
+    if state.page == Page::Routes && state.newsletter.card {
+        body = body.child(newsletter::card(state));
+    }
     let mut main = col().w(0.0).grow(1.0).min_w(0.0).h_full().child(
         scroll(body.child(content))
             .w_full()
@@ -524,6 +537,9 @@ pub fn view(state: &State, ctx: &mut Cx<State>) -> El {
         .h_full()
         .on_window_focus(|s: &mut State, focused, tx| {
             s.window_focused = Some(focused);
+            if focused {
+                s.newsletter_check(Instant::now());
+            }
             tx.live_only();
         })
         .on_layout_tx(|s: &mut State, [_, _, width, height], tx| {
@@ -582,6 +598,10 @@ pub fn poll(state: &mut State, _clock: f64, tx: &mut Tx) -> bool {
 pub fn on_key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
         return actions::escape(state, tx);
+    }
+    // Typing an address never reaches the page's shortcuts (Delete removes the selected route).
+    if tx.focused().is_some_and(newsletter::is_field) {
+        return false;
     }
     if state.dialog.is_some() || state.page != Page::Routes {
         if matches!(event.key, Key::Function(5)) {
