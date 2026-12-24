@@ -51,6 +51,13 @@ jobs:
         shell: pwsh
         run: ./scripts/e2e-windows.ps1 -Engine dist/e2e/intermux-net.exe -Wintun dist/e2e/wintun.dll -Fakenet dist/e2e/fakenet.exe
 
+      - name: Engine tests on Windows
+        if: ${{ !cancelled() }}
+        working-directory: windows/engine
+        env:
+          CGO_ENABLED: "0"
+        run: go test ./...
+
   build-windows:
     name: Build and smoke-test InterMux.exe
     runs-on: windows-latest   # a real Windows VM; the runner account is an administrator

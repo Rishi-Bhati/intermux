@@ -18,6 +18,7 @@ $installDir = Join-Path $env:ProgramFiles "InterMux"
 $work = Join-Path ([IO.Path]::GetTempPath()) "intermux-e2e"
 $log = Join-Path $env:ProgramData "InterMux\logs\engine.log"
 $url = "http://1.1.1.1/"
+$ntp = "162.159.200.123:123"   # a public time server: a real reply shows that UDP left through the default network
 $B = "E2E VPN B"
 $C = "E2E VPN C"
 $script:failed = @()
@@ -84,6 +85,27 @@ function Stop-Net([string]$Name) {
     $script:nets[$Name].WaitForExit()
 }
 
+# Reply to a datagram sent by one app: a network's label, "time" from the real server, or "".
+function Get-UdpVia([string]$Exe) {
+    $out = & $Exe udp $ntp 2>$null
+    if ($LASTEXITCODE -ne 0) { return "" }
+    return (($out | Out-String).Trim())
+}
+
+function Start-Stream([string]$Exe, [string]$Label) {
+    $file = Join-Path $work "stream.txt"
+    if (Test-Path $file) { Remove-Item $file -Force }
+    $p = Start-Process -FilePath $Exe -PassThru -WindowStyle Hidden -ArgumentList "-s", "-N", "-4", "${url}stream" -RedirectStandardOutput $file
+    $null = $p.Handle   # keeps the exit code readable
+    Check "a long download runs on $Label" (Wait-Until { (Get-Content $file -ErrorAction SilentlyContinue) -contains $Label })
+    return $p
+}
+
+function Restart-Engine {
+    Restart-Service InterMuxEngine -Force
+    Check "the engine answers after a restart" (Wait-Until { try { (Send-Engine "ping").pong } catch { $false } } 20)
+}
+
 function Get-Pin([string]$Id) { (Send-Engine "status").pins | Where-Object { $_.id -eq $Id } }
 
 try {
@@ -96,9 +118,11 @@ try {
     $routed = Join-Path $work "routed.exe"
     $other = Join-Path $work "other.exe"
     $udp = Join-Path $work "udp.exe"
+    $otherUdp = Join-Path $work "other-udp.exe"
     Copy-Item "$env:SystemRoot\System32\curl.exe" $routed -Force
     Copy-Item "$env:SystemRoot\System32\curl.exe" $other -Force
     Copy-Item $Fakenet $udp -Force
+    Copy-Item $Fakenet $otherUdp -Force
 
     Write-Host "== networks"
     Start-Net $B "network-b" "10.77.1.2"
@@ -117,12 +141,14 @@ try {
 
     $direct = Get-Via $other
     Check "before any route the app uses the default network" ($direct -ne "" -and $direct -notlike "network-*") $direct
+    $udpVisible = (Get-UdpVia $otherUdp) -eq "time"
+    if (-not $udpVisible) { Write-Host "SKIP  UDP leak checks: this machine gets no reply from $ntp, so a leak could not be seen" }
 
     Write-Host "== route two apps"
     $pin = (Send-Engine "pin_exe" @{ app = $routed; iface = $B }).pin
     $udpPin = (Send-Engine "pin_exe" @{ app = $udp; iface = $C }).pin
     Check "TCP of the routed app leaves through B" ((Get-Via $routed) -eq "network-b") (Get-Via $routed)
-    $reply = (& $udp udp "1.1.1.1:7777" 2>&1 | Out-String).Trim()
+    $reply = Get-UdpVia $udp
     Check "UDP of the second app leaves through C" ($reply -eq "network-c") $reply
     $o = Get-Via $other
     Check "an app without a route keeps the default network" ($o -ne "" -and $o -notlike "network-*") $o
@@ -132,44 +158,64 @@ try {
     Check "traffic of the route is counted" ($count.rx_bytes -gt 0 -and $count.tx_bytes -gt 0) ($count | ConvertTo-Json -Compress)
 
     Write-Host "== live move"
-    $stream = Start-Process -FilePath $routed -PassThru -WindowStyle Hidden -ArgumentList "-s", "-N", "-4", "${url}stream" `
-        -RedirectStandardOutput (Join-Path $work "stream.txt")
-    $null = $stream.Handle   # keeps the exit code readable
-    Check "a long download runs on B" (Wait-Until { (Get-Content (Join-Path $work "stream.txt") -ErrorAction SilentlyContinue) -contains "network-b" })
+    $stream = Start-Stream $routed "network-b"
     $null = Send-Engine "move_route" @{ id = $pin.id; iface = $C }
     Check "the open connection ends on a move" ($stream.WaitForExit(8000)) "still open after 8 s"
     Check "new connections use C" ((Get-Via $routed) -eq "network-c")
     if (-not $stream.HasExited) { $stream.Kill() }
 
     $null = Send-Engine "set_settings" @{ reconnect_on_move = $false }
-    $stream = Start-Process -FilePath $routed -PassThru -WindowStyle Hidden -ArgumentList "-s", "-N", "-4", "${url}stream" `
-        -RedirectStandardOutput (Join-Path $work "stream2.txt")
-    $null = Wait-Until { (Get-Content (Join-Path $work "stream2.txt") -ErrorAction SilentlyContinue) -contains "network-c" }
+    $stream = Start-Stream $routed "network-c"
     $null = Send-Engine "move_route" @{ id = $pin.id; iface = $B }
     Check "with the setting off the open connection stays" (-not $stream.WaitForExit(3000))
     Check "with the setting off new connections still move" ((Get-Via $routed) -eq "network-b")
     if (-not $stream.HasExited) { $stream.Kill() }
     $null = Send-Engine "set_settings" @{ reconnect_on_move = $true }
 
-    Write-Host "== the network goes away"
+    Write-Host "== the networks go away"
+    $stream = Start-Stream $routed "network-b"
     Stop-Net $B
-    Check "the route waits" (Wait-Until { (Get-Pin $pin.id).waiting })
     $leak = Get-Via $routed
-    Check "a waiting app is blocked, nothing leaks" ($leak -eq "") $leak
+    Check "nothing leaks the moment the network goes" ($leak -eq "") $leak
+    Check "the open connection ends with its network" ($stream.WaitForExit(8000)) "still open after 8 s"
+    if (-not $stream.HasExited) { $stream.Kill() }
+    Stop-Net $C
+    Check "both routes wait" (Wait-Until { (Get-Pin $pin.id).waiting -and (Get-Pin $udpPin.id).waiting })
+    $leak = Get-Via $routed
+    Check "a waiting app is blocked, no TCP leaks" ($leak -eq "") $leak
+    if ($udpVisible) {
+        $leak = Get-UdpVia $udp
+        Check "a waiting app is blocked, no UDP leaks" ($leak -eq "") $leak
+    }
     $o = Get-Via $other
     Check "other apps are not affected" ($o -ne "" -and $o -notlike "network-*") $o
     Start-Net $B "network-b" "10.77.1.2"
-    Check "the route comes back with its network" (Wait-Until { (Get-Via $routed) -eq "network-b" } 20)
+    Start-Net $C "network-c" "10.77.2.2"
+    Check "the TCP route comes back with its network" (Wait-Until { (Get-Via $routed) -eq "network-b" } 20)
+    Check "the UDP route comes back with its network" (Wait-Until { (Get-UdpVia $udp) -eq "network-c" } 20)
+    # A VPN that reconnects at once: its route may not even have started to wait.
+    Stop-Net $B
+    Start-Net $B "network-b" "10.77.1.2"
+    Check "the route works after a quick reconnect" (Wait-Until { (Get-Via $routed) -eq "network-b" } 20)
 
     Write-Host "== service restart"
-    Restart-Service InterMuxEngine -Force
-    $null = Wait-Until { try { (Send-Engine "ping").pong } catch { $false } } 20
-    Check "the route survives a service restart" ((Get-Via $routed) -eq "network-b")
+    Restart-Engine
+    Check "the route survives a service restart" (Wait-Until { (Get-Via $routed) -eq "network-b" })
+    # What happens at every sign-in: the engine is up before the VPN.
+    Stop-Net $B
+    Restart-Engine
+    $leak = Get-Via $routed
+    Check "a restarted engine blocks the app while its network is missing" ($leak -eq "") $leak
+    Start-Net $B "network-b" "10.77.1.2"
+    Check "the route works once its network appears" (Wait-Until { (Get-Via $routed) -eq "network-b" } 20)
+    $starts = @(try { Get-Content $log -ErrorAction Stop | Select-String "engine .* starting" } catch { Write-Host $_ })
+    Check "every engine start is in the log" ($starts.Count -eq 3) "$($starts.Count) of 3"
 
     Write-Host "== restore off"
     $null = Send-Engine "set_route_options" @{ id = $udpPin.id; restore = $false }
     Stop-Net $C
     Check "with restore off the route is removed" (Wait-Until { $null -eq (Get-Pin $udpPin.id) })
+    if ($udpVisible) { Check "its app is back on the default network" (Wait-Until { (Get-UdpVia $udp) -eq "time" }) }
 
     Write-Host "== remove the route"
     $null = Send-Engine "remove_route" @{ id = $pin.id }
@@ -188,7 +234,10 @@ try {
 } finally {
     foreach ($p in $script:nets.Values) { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
     Stop-Service InterMuxEngine -Force -ErrorAction SilentlyContinue
-    if ($script:failed.Count -and (Test-Path $log)) { Write-Host "== engine.log"; Get-Content $log -Tail 60 | Write-Host }
+    if ($script:failed.Count) {
+        Write-Host "== engine.log"
+        try { Get-Content $log -Tail 60 -ErrorAction Stop | Write-Host } catch { Write-Host "cannot read it: $_" }
+    }
     sc.exe delete InterMuxEngine | Out-Null
 }
 if ($script:failed.Count) {

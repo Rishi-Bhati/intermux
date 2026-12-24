@@ -3,7 +3,8 @@
 // reply which network an app really used. It is never shipped.
 //
 //	fakenet serve <adapter name> <label> <ipv4>   runs until it is killed; prints "ready"
-//	fakenet udp <host:port>                       sends one datagram and prints the reply
+//	fakenet udp <host:port>                       sends a time request and prints the reply: a label, or
+//	                                              "time" when a real NTP server answered
 package main
 
 import (
@@ -49,16 +50,22 @@ func probeUDP(target string) error {
 		return err
 	}
 	defer c.Close()
+	request := make([]byte, 48) // NTP version 3, client
+	request[0] = 0x1b
 	buf := make([]byte, 1500)
 	// A datagram may be lost, so try a few times.
 	for i := 0; i < 3; i++ {
-		if _, err = c.Write([]byte("hello")); err != nil {
+		if _, err = c.Write(request); err != nil {
 			return err
 		}
 		_ = c.SetReadDeadline(time.Now().Add(1500 * time.Millisecond))
 		var n int
 		if n, err = c.Read(buf); err == nil {
-			fmt.Println(string(buf[:n]))
+			if n == len(request) {
+				fmt.Println("time")
+			} else {
+				fmt.Println(string(buf[:n]))
+			}
 			return nil
 		}
 	}
