@@ -100,7 +100,7 @@ jobs:
           retention-days: 7
 
   emulator:
-    name: Install and start on Android ${{ matrix.api }}
+    name: Route an app on Android ${{ matrix.api }}
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -125,7 +125,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Start the app and check that it stays up
+      - name: Start InterMux and route an app
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
