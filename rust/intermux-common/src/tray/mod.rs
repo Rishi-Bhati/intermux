@@ -15,6 +15,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const LIMIT_PRESETS: [f64; 6] = [1.0, 5.0, 10.0, 25.0, 50.0, 100.0];
 /// What an app without a route uses, in the window's words.
 pub const DEFAULT_NETWORK: &str = "Default network";
+/// Shown while the daemon (Linux) or the engine (Windows) does not answer.
+const NOT_RUNNING: &str = "InterMux's background service is not running";
 
 /// One network the tray lists.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -348,8 +350,8 @@ pub fn build(snap: &Snapshot, busy: &BTreeSet<String>, autostart: bool) -> View 
             icon = IconState::Attention;
         }
     } else {
-        menu.push(Node::Label("Daemon not running".into()));
-        lines.push("Daemon not running".into());
+        menu.push(Node::Label(NOT_RUNNING.into()));
+        lines.push(NOT_RUNNING.into());
     }
     menu.extend([
         Node::Separator,
@@ -661,7 +663,11 @@ mod tests {
     fn disconnected() {
         let view = build(&Snapshot::default(), &BTreeSet::new(), true);
         assert_eq!(view.icon, IconState::Idle);
-        assert_eq!(labels(&view.menu)[1], "Daemon not running");
+        assert_eq!(
+            labels(&view.menu)[1],
+            "InterMux's background service is not running"
+        );
+        assert_eq!(view.tooltip, NOT_RUNNING);
         assert!(matches!(view.menu[4], Node::Check { checked: true, .. }));
     }
 
