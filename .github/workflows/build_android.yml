@@ -69,7 +69,6 @@ jobs:
 
       - name: Downloads through a real tun
         working-directory: windows/engine
-        continue-on-error: true
         run: |
           go test -c -o "$RUNNER_TEMP/droid.test" ./internal/droid
           sudo "$RUNNER_TEMP/droid.test" -test.run TestRealTun -test.v

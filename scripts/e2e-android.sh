@@ -89,9 +89,14 @@ head -c "$size" /dev/zero > "$www/file"
 python3 -m http.server "$port" --bind 127.0.0.1 --directory "$www" > "$out/server.txt" 2>&1 &
 server=$!
 # 10.0.2.2 is this machine as the emulator sees it, from Wi-Fi and from mobile data.
+# The request comes from a fifo that stays open: nc on Android 10 drops data it has not read yet when
+# both sides have closed the connection.
 adb shell "cat > /data/local/tmp/get.sh; chmod 755 /data/local/tmp/get.sh" << 'S'
-printf 'GET %s HTTP/1.0\r\nHost: %s\r\n\r\n' "$3" "$1" | timeout 20 nc "$1" "$2" | wc -c
+exec 3<>/data/local/tmp/request
+printf 'GET %s HTTP/1.0\r\nHost: %s\r\n\r\n' "$3" "$1" >&3
+timeout 20 nc "$1" "$2" <&3 | wc -c
 S
+adb shell "rm -f /data/local/tmp/request; mkfifo /data/local/tmp/request; chmod 666 /data/local/tmp/request"
 
 app=
 for p in com.android.chrome com.google.android.youtube com.google.android.apps.maps; do
@@ -134,8 +139,6 @@ echo "Wi-Fi $wifi, mobile data $mobile"
 
 # TEMPORARY diagnosis of short downloads
 many() { local i t; for i in $(seq 25); do t=$(date +%s%3N); printf '%s/%sms ' "$(get "$2")" $(($(date +%s%3N) - t)); done; echo "<- DIAG $1"; }
-dump() { adb shell "timeout 60 tcpdump -i $1 -s 96 -w /data/local/tmp/$2.pcap" > /dev/null 2>&1 & sleep 1; }
-adb shell "command -v tcpdump" || echo "DIAG no tcpdump"
 many "direct, Wi-Fi" "$uid"
 switch wifi disable; sleep 5
 many "direct, mobile" "$uid"
@@ -143,15 +146,12 @@ switch wifi enable
 wait_for 60 snap_is '[.interfaces[] | select(.state == "up")] | length == 2'; sleep 3
 do_op "{\"op\":\"batch\",\"args\":{\"ops\":[{\"op\":\"adopt\",\"app\":\"$app\",\"name\":\"Test\",\"iface\":\"$mobile\"}]}}" "route the app"
 wait_for 20 routed_to "$mobile"
-dump "$mobile" mobile; dump tun0 tun
 many "routed, mobile" "$uid"
 do_op "{\"op\":\"move_app\",\"args\":{\"app\":\"$app\",\"iface\":\"$mobile\",\"to\":\"$wifi\",\"running_policy\":\"adopt\"}}" "move to Wi-Fi"
 wait_for 20 routed_to "$wifi"
 many "routed, Wi-Fi" "$uid"
-adb shell killall -INT tcpdump || true; sleep 2
-adb pull /data/local/tmp/mobile.pcap "$out/" || true; adb pull /data/local/tmp/tun.pcap "$out/" || true
-adb logcat -d > "$out/logcat.txt"
-exit 1
+do_op "{\"op\":\"remove_route\",\"args\":{\"app\":\"$app\",\"iface\":\"$wifi\"}}" "remove the route"
+wait_for 20 snap_is '.engine.vpn_active | not'
 
 uses "before any route the app uses Wi-Fi" "$uid" "$wifi" "$mobile"
 do_op "{\"op\":\"batch\",\"args\":{\"ops\":[{\"op\":\"adopt\",\"app\":\"$app\",\"name\":\"Test\",\"iface\":\"$mobile\"}]}}" "route the app"
