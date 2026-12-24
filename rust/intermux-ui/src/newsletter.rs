@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(windows)]
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -412,13 +412,25 @@ fn drop_queued(saved: &mut Value) {
 }
 
 /// The sign-up thread; dropping it lets the thread end.
-pub struct Worker {
+struct Worker {
     stop: Option<Sender<()>>,
     intents: Arc<Intents>,
 }
 
+/// Not a part of the window: that is gone when [`finish`] runs.
+static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
+
+pub fn start(handle: AppHandle<State>) {
+    *WORKER.lock().unwrap_or_else(PoisonError::into_inner) = Worker::start(handle);
+}
+
+/// The last step of a closing window: a sign-up or a cancel just pressed gets a moment to go out.
+pub fn finish() {
+    WORKER.lock().unwrap_or_else(PoisonError::into_inner).take();
+}
+
 impl Worker {
-    pub fn start(handle: AppHandle<State>) -> Option<Self> {
+    fn start(handle: AppHandle<State>) -> Option<Self> {
         let path = crate::ui::memory::default_path()?.with_file_name("newsletter.json");
         let url = project_url();
         if !web_url(&url) {
@@ -837,7 +849,6 @@ mod tests {
     use crate::model::{Binding, Dialog, Snapshot};
     use bydel_client::{HttpError, HttpRequest, HttpResponse, MemoryStorage};
     use serde_json::json;
-    use std::sync::Mutex;
 
     /// Answers each request from a script and keeps what was asked.
     #[derive(Default)]
@@ -1161,6 +1172,36 @@ mod tests {
         serve(desk, &commands, &stopped, report, |_| {});
         assert_eq!(server.paths(), ["/v1/subscribe"]);
         assert_eq!(reports.into_inner().unwrap().last().unwrap().stage, Stage::Queued);
+    }
+
+    #[test]
+    fn a_closing_window_waits_for_what_was_just_pressed() {
+        let intents = Arc::<Intents>::default();
+        let close = || {
+            let (stop, stopped) = mpsc::channel();
+            *WORKER.lock().unwrap() = Some(Worker {
+                stop: Some(stop),
+                intents: Arc::clone(&intents),
+            });
+            let start = Instant::now();
+            finish();
+            assert_eq!(stopped.try_recv(), Err(mpsc::TryRecvError::Disconnected), "the thread is told");
+            start.elapsed()
+        };
+        assert!(close() < Duration::from_millis(200), "nothing to wait for");
+        intents.save(&you());
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(300));
+                intents.done(&you());
+            });
+            let took = close();
+            assert!(took >= Duration::from_millis(250) && took < CLOSE_GRACE, "{took:?}");
+        });
+        // An answer that does not come holds nobody up; the record is there for the next start.
+        intents.save(&Intent::Cancel);
+        assert!(close() < CLOSE_GRACE + Duration::from_secs(1));
+        assert_eq!(intents.waiting(), Some(Intent::Cancel));
     }
 
     #[test]
