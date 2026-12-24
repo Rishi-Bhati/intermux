@@ -240,7 +240,11 @@ fn connection_picker(state: &State) -> El {
                     630.0,
                     if enabled { TEXT } else { MUTED },
                 ))
-                .child(mono(super::dashboard::subtitle(iface), 12.0, MUTED).truncate().min_w(0.0))
+                .child(
+                    mono(super::dashboard::subtitle(iface), 12.0, MUTED)
+                        .truncate()
+                        .min_w(0.0),
+                )
                 .child(spacer())
                 .child(copy(
                     if selected {
@@ -452,7 +456,10 @@ pub(super) fn composer(state: &State) -> El {
 fn queue_row(state: &State, job: &Job) -> El {
     let id = job.id;
     let pending = matches!(job.phase, JobPhase::Held | JobPhase::Failed);
-    let running = matches!(job.phase, JobPhase::Queued | JobPhase::Checking | JobPhase::Sending);
+    let running = matches!(
+        job.phase,
+        JobPhase::Queued | JobPhase::Checking | JobPhase::Sending
+    );
     let idle = state.busy().is_none() && !running;
     let policy = match job.policy.as_str() {
         "close" => "Close and reopen",
@@ -502,7 +509,11 @@ fn queue_row(state: &State, job: &Job) -> El {
     }
     actions = actions.child(button(
         format!("remove-job-{id}"),
-        if job.outcome.is_none() { "Remove" } else { "Dismiss" },
+        if job.outcome.is_none() {
+            "Remove"
+        } else {
+            "Dismiss"
+        },
         Button::Quiet,
         idle,
         move |s| s.dismiss_job(id),
@@ -683,7 +694,9 @@ pub(super) fn vpn(state: &State) -> El {
                     "Refresh",
                     Button::Quiet,
                     available && idle,
-                    |s| { s.request("vpn_list", json!({})); },
+                    |s| {
+                        s.request("vpn_list", json!({}));
+                    },
                 ))
                 .child(button(
                     "vpn-import",
@@ -782,7 +795,15 @@ pub(super) fn setup(state: &State) -> El {
             },
         )));
     if let Some((message, problem)) = &state.status {
-        card = card.child(copy(message.clone(), 13.0, 500.0, if *problem { AMBER } else { FOCUS }).wrap());
+        card = card.child(
+            copy(
+                message.clone(),
+                13.0,
+                500.0,
+                if *problem { AMBER } else { FOCUS },
+            )
+            .wrap(),
+        );
     }
     row()
         .key("intermux-setup")

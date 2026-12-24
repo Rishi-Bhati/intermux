@@ -32,11 +32,10 @@ pub(super) fn shows_choice(binding: &Binding, choice: &str, profiles: bool) -> b
 
 /// Whether the app can open a separate profile.
 pub(super) fn has_profiles(state: &State, path: &str, name: &str) -> bool {
-    state
-        .apps
-        .iter()
-        .find(|a| a.path == path)
-        .map_or_else(|| crate::model::is_browser(path, name), App::supports_profiles)
+    state.apps.iter().find(|a| a.path == path).map_or_else(
+        || crate::model::is_browser(path, name),
+        App::supports_profiles,
+    )
 }
 
 /// Sends the adds that are due now, or asks to be woken when the batch window closes.
@@ -55,7 +54,10 @@ pub(super) fn route(state: &mut State, app: App, iface: &str, tx: &mut Tx) {
         Ok(wait) => flush_after(state, wait, tx),
         Err(reason) => {
             let lane = state.lane_title(iface);
-            state.status = Some((format!("{name} was not routed through {lane}: {reason}."), true));
+            state.status = Some((
+                format!("{name} was not routed through {lane}: {reason}."),
+                true,
+            ));
         }
     }
 }
@@ -81,7 +83,10 @@ pub(super) fn begin_move(state: &mut State, key: &str, to: &str) {
 }
 
 pub(super) fn move_targets(state: &State, key: &str) -> Vec<(String, String)> {
-    let from = state.binding(key).map(|b| b.iface.clone()).unwrap_or_default();
+    let from = state
+        .binding(key)
+        .map(|b| b.iface.clone())
+        .unwrap_or_default();
     state
         .lanes()
         .into_iter()
@@ -96,7 +101,11 @@ fn app_menu(state: &State, key: &str) -> PopupMenu {
     };
     let saved = state.saved_routes();
     let status = b.route_status();
-    let start = if status == RouteStatus::Routed { "Restart" } else { "Start" };
+    let start = if status == RouteStatus::Routed {
+        "Restart"
+    } else {
+        "Start"
+    };
     let mut moves = PopupMenu::new();
     for (name, title) in move_targets(state, key) {
         moves = moves.item(PopupItem::new(format!("move:{name}"), title));
@@ -105,19 +114,25 @@ fn app_menu(state: &State, key: &str) -> PopupMenu {
     let mut choices = PopupMenu::new();
     for (id, title) in CHOICES {
         if shows_choice(b, id, profiles) {
-            choices = choices.item(
-                PopupItem::new(format!("choice:{id}"), title).checked(b.choice() == id),
-            );
+            choices = choices
+                .item(PopupItem::new(format!("choice:{id}"), title).checked(b.choice() == id));
         }
     }
     PopupMenu::new()
-        .item(PopupItem::new("start", start).enabled(!matches!(status, RouteStatus::Starting | RouteStatus::Waiting)))
+        .item(PopupItem::new("start", start).enabled(!matches!(
+            status,
+            RouteStatus::Starting | RouteStatus::Waiting
+        )))
         .item(PopupItem::new("close", "Stop").enabled(b.running))
         .submenu_enabled("Move to", moves, !move_targets(state, key).is_empty())
         .item(PopupItem::new("remove", "Remove route").enabled(state.can_remove(b)))
         .separator()
         .submenu_enabled("When already running", choices, saved)
-        .item(PopupItem::new("restore", "Restore automatically").checked(b.restore).enabled(saved))
+        .item(
+            PopupItem::new("restore", "Restore automatically")
+                .checked(b.restore)
+                .enabled(saved),
+        )
         .separator()
         .item(PopupItem::new("open_log", "Open log").enabled(b.log_path.is_some()))
         .item(PopupItem::new("force_quit", "Force quit…").enabled(b.running))
@@ -133,7 +148,10 @@ fn lane_menu(state: &State, iface: &str) -> PopupMenu {
         .item(PopupItem::new("dns", "Edit DNS").enabled(lane.dns_editable()))
         .item(PopupItem::new("limit", "Speed limit").enabled(lane.limit_editable()))
         .item(PopupItem::new("check_ip", "Check public IP").enabled(can_check_ip(state, iface)))
-        .item(PopupItem::new("restore_now", "Restore now").enabled(waiting(state, iface) && state.saved_routes()))
+        .item(
+            PopupItem::new("restore_now", "Restore now")
+                .enabled(waiting(state, iface) && state.saved_routes()),
+        )
         .item(PopupItem::new("remove_all", remove_all_label(state)).enabled(has_routes))
         .separator()
         .item(PopupItem::new("up", "Move up"))
@@ -169,11 +187,15 @@ pub(super) fn lane_context_menu(state: &mut State, iface: &str, tx: &mut Tx) {
     if popup_menu_supported() {
         let menu = lane_menu(state, iface);
         let iface = iface.to_string();
-        tx.popup_menu(menu, format!("iface:{iface}"), move |s: &mut State, picked, tx| {
-            if let Some(id) = picked {
-                lane_action(s, &iface, id, tx);
-            }
-        });
+        tx.popup_menu(
+            menu,
+            format!("iface:{iface}"),
+            move |s: &mut State, picked, tx| {
+                if let Some(id) = picked {
+                    lane_action(s, &iface, id, tx);
+                }
+            },
+        );
     }
 }
 
@@ -210,7 +232,11 @@ pub(super) fn focus_key(selection: &Selection) -> String {
 /// clicked button kept focus and was disabled or removed by its own change.
 pub(super) fn keep_focus(state: &State, key: &str, action: &str, tx: &mut Tx) {
     let lane = state.binding(key).map(|b| b.iface.clone()).or_else(|| {
-        state.jobs.iter().find(|j| j.key() == key).map(|j| j.iface.clone())
+        state
+            .jobs
+            .iter()
+            .find(|j| j.key() == key)
+            .map(|j| j.iface.clone())
     });
     let target = match action {
         "remove" | "dismiss" | "forget" => lane.map(|lane| focus_key(&Selection::Interface(lane))),
@@ -223,7 +249,10 @@ pub(super) fn keep_focus(state: &State, key: &str, action: &str, tx: &mut Tx) {
 
 /// One action on an app, from a Details button, a menu or a key.
 pub(super) fn app_action(state: &mut State, key: &str, action: &str, tx: &mut Tx) {
-    if let Some(id) = key.strip_prefix("job:").and_then(|id| id.parse::<u64>().ok()) {
+    if let Some(id) = key
+        .strip_prefix("job:")
+        .and_then(|id| id.parse::<u64>().ok())
+    {
         match action {
             "retry" => {
                 let wait = state.retry_job(id, Instant::now());
@@ -346,7 +375,11 @@ pub(super) fn visible_rows(state: &State) -> Vec<Selection> {
         for binding in state.bindings().iter().filter(|b| b.iface == lane.name) {
             rows.push(Selection::App(binding.key()));
         }
-        for job in state.jobs.iter().filter(|j| j.iface == lane.name && !j.queued) {
+        for job in state
+            .jobs
+            .iter()
+            .filter(|j| j.iface == lane.name && !j.queued)
+        {
             rows.push(Selection::App(job.key()));
         }
     }
@@ -356,10 +389,13 @@ pub(super) fn visible_rows(state: &State) -> Vec<Selection> {
 fn selected_lane(state: &State) -> Option<String> {
     match state.selection.as_ref()? {
         Selection::Interface(name) => Some(name.clone()),
-        Selection::App(key) => state
-            .binding(key)
-            .map(|b| b.iface.clone())
-            .or_else(|| state.jobs.iter().find(|j| j.key() == *key).map(|j| j.iface.clone())),
+        Selection::App(key) => state.binding(key).map(|b| b.iface.clone()).or_else(|| {
+            state
+                .jobs
+                .iter()
+                .find(|j| j.key() == *key)
+                .map(|j| j.iface.clone())
+        }),
     }
 }
 
@@ -424,7 +460,9 @@ pub(super) fn key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             }
             'n' => {
                 let iface = selected_lane(state).filter(|name| {
-                    state.interface(name).is_some_and(crate::model::Interface::routable)
+                    state
+                        .interface(name)
+                        .is_some_and(crate::model::Interface::routable)
                 });
                 state.compose(iface);
                 tx.focus("app-search", true);
@@ -443,7 +481,8 @@ pub(super) fn key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                     if state.interface(to).is_some_and(|l| l.routable()) {
                         begin_move(state, &key, to);
                     } else {
-                        state.status = Some((format!("{} is not connected.", state.lane_title(to)), true));
+                        state.status =
+                            Some((format!("{} is not connected.", state.lane_title(to)), true));
                     }
                 }
                 true
@@ -475,7 +514,13 @@ const DRAG_START: f32 = 6.0;
 
 /// An app row dragged onto another card moves it; dropped anywhere that is not a card (or on the
 /// Default network zone) its route is removed; dropped on its own card nothing happens.
-pub(super) fn drag(state: &mut State, source: &DragSource, name: &str, drag: &mut Drag, tx: &mut Tx) {
+pub(super) fn drag(
+    state: &mut State,
+    source: &DragSource,
+    name: &str,
+    drag: &mut Drag,
+    tx: &mut Tx,
+) {
     let point = drag.window_point();
     match drag.phase {
         Phase::Down => {
@@ -554,7 +599,10 @@ pub(super) fn drop_files(state: &mut State, iface: Option<&str>, files: &[std::p
     if let Some(iface) = iface
         && !state.interface(iface).is_some_and(|l| l.routable())
     {
-        state.status = Some((format!("{} is not connected.", state.lane_title(iface)), true));
+        state.status = Some((
+            format!("{} is not connected.", state.lane_title(iface)),
+            true,
+        ));
         return;
     }
     if state.page != Page::Routes && iface.is_none() && state.page != Page::Compose {
@@ -576,13 +624,33 @@ mod tests {
     fn file_drops_take_only_applications() {
         let never = |_: &Path| false;
         let always = |_: &Path| true;
-        assert!(is_app_file(true, &PathBuf::from(r"C:\Apps\Firefox.EXE"), never));
-        assert!(is_app_file(true, &PathBuf::from(r"C:\Users\me\Desktop\Zoom.lnk"), never));
+        assert!(is_app_file(
+            true,
+            &PathBuf::from(r"C:\Apps\Firefox.EXE"),
+            never
+        ));
+        assert!(is_app_file(
+            true,
+            &PathBuf::from(r"C:\Users\me\Desktop\Zoom.lnk"),
+            never
+        ));
         assert!(!is_app_file(true, &PathBuf::from(r"C:\notes.txt"), always));
-        assert!(is_app_file(false, &PathBuf::from("/usr/share/applications/firefox.desktop"), never));
+        assert!(is_app_file(
+            false,
+            &PathBuf::from("/usr/share/applications/firefox.desktop"),
+            never
+        ));
         assert!(is_app_file(false, &PathBuf::from("/usr/bin/vlc"), always));
-        assert!(!is_app_file(false, &PathBuf::from("/home/me/notes.txt"), never));
-        assert!(!is_app_file(false, &PathBuf::from("/home/me/setup.exe"), never));
+        assert!(!is_app_file(
+            false,
+            &PathBuf::from("/home/me/notes.txt"),
+            never
+        ));
+        assert!(!is_app_file(
+            false,
+            &PathBuf::from("/home/me/setup.exe"),
+            never
+        ));
     }
 
     #[cfg(unix)]
@@ -631,7 +699,14 @@ mod tests {
         let (mut state, requests) = two_lanes();
         let mut tx = Tx::default();
         let press = |state: &mut State, key: Key, tx: &mut Tx| {
-            super::key(state, &KeyEvent { key, mods: rune::Mods::default() }, tx)
+            super::key(
+                state,
+                &KeyEvent {
+                    key,
+                    mods: rune::Mods::default(),
+                },
+                tx,
+            )
         };
         assert!(press(&mut state, Key::Down, &mut tx));
         assert_eq!(state.selection, Some(Selection::Interface("eth0".into())));
@@ -678,7 +753,9 @@ mod tests {
         let (mut state, requests) = two_lanes();
         let vlc = route_key("wlan0", "/usr/bin/vlc");
         // No card under the pointer counts as the Default network.
-        state.lane_rects.insert("eth0".into(), [0.0, 0.0, 100.0, 50.0]);
+        state
+            .lane_rects
+            .insert("eth0".into(), [0.0, 0.0, 100.0, 50.0]);
         let target = hit_target(&state.lane_rects, [500.0, 500.0]).unwrap_or(DropTarget::Default);
         assert_eq!(
             state.drop_outcome(&DragSource::Route(vlc.clone()), &target),
@@ -688,17 +765,28 @@ mod tests {
         // A file dropped off the cards resolves, then opens "Route <app> through…".
         state.demo = true;
         drop_files(&mut state, None, &[PathBuf::from("/usr/bin/mpv")]);
-        assert!(matches!(&state.dialog, Some(Dialog::RouteThrough(app)) if app.path == "/usr/bin/mpv"));
+        assert!(
+            matches!(&state.dialog, Some(Dialog::RouteThrough(app)) if app.path == "/usr/bin/mpv")
+        );
         // A file dropped on a card is routed through it.
         state.dialog = None;
         drop_files(&mut state, Some("eth0"), &[PathBuf::from("/usr/bin/mpv")]);
-        assert!(state.jobs.iter().any(|j| j.iface == "eth0" && j.app.path == "/usr/bin/mpv"));
+        assert!(
+            state
+                .jobs
+                .iter()
+                .any(|j| j.iface == "eth0" && j.app.path == "/usr/bin/mpv")
+        );
     }
 
     #[test]
     fn live_files_go_through_resolve_app_with_their_card() {
         let (mut state, requests) = two_lanes();
-        drop_files(&mut state, Some("eth0"), &[PathBuf::from("/usr/share/applications/mpv.desktop")]);
+        drop_files(
+            &mut state,
+            Some("eth0"),
+            &[PathBuf::from("/usr/share/applications/mpv.desktop")],
+        );
         let resolve = sent(&requests);
         assert_eq!(resolve.op, "resolve_app");
         assert_eq!(resolve.args["path"], "/usr/share/applications/mpv.desktop");
@@ -706,11 +794,21 @@ mod tests {
             resolve,
             Ok(json!({"name": "mpv", "path": "/usr/bin/mpv", "bindable": true})),
         );
-        assert!(state.jobs.iter().any(|j| j.iface == "eth0" && j.app.name == "mpv"));
+        assert!(
+            state
+                .jobs
+                .iter()
+                .any(|j| j.iface == "eth0" && j.app.name == "mpv")
+        );
         // Dropped on a card that is down: refused before anything is sent.
         state.snapshot.as_mut().unwrap().interfaces[0].state = "down".into();
         drop_files(&mut state, Some("eth0"), &[PathBuf::from("/usr/bin/mpv")]);
         assert!(requests.try_recv().is_err());
-        assert!(state.status.as_ref().is_some_and(|(text, _)| text.contains("not connected")));
+        assert!(
+            state
+                .status
+                .as_ref()
+                .is_some_and(|(text, _)| text.contains("not connected"))
+        );
     }
 }

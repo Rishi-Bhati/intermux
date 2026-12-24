@@ -5,9 +5,9 @@ use super::wide;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST};
 use windows::Win32::System::Services::{
-    CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatus, SC_HANDLE, SC_MANAGER_CONNECT,
-    SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START, SERVICE_START_PENDING, SERVICE_STATUS,
-    SERVICE_STOP_PENDING, SERVICE_STOPPED, StartServiceW,
+    CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatus, SC_HANDLE,
+    SC_MANAGER_CONNECT, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START,
+    SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STOP_PENDING, SERVICE_STOPPED, StartServiceW,
 };
 use windows::core::PCWSTR;
 
@@ -58,7 +58,8 @@ pub fn status(name: &str) -> Result<Status, String> {
     };
     let mut info = SERVICE_STATUS::default();
     // SAFETY: `info` is a valid out structure.
-    unsafe { QueryServiceStatus(service.0, &mut info) }.map_err(|e| format!("Could not read the service state: {e}"))?;
+    unsafe { QueryServiceStatus(service.0, &mut info) }
+        .map_err(|e| format!("Could not read the service state: {e}"))?;
     Ok(match info.dwCurrentState {
         s if s == SERVICE_RUNNING => Status::Running,
         s if s == SERVICE_STOPPED => Status::Stopped,

@@ -3,17 +3,34 @@
 use super::wide;
 use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HWND, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
-use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW};
-use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW, SW_HIDE, SW_SHOWNORMAL};
+use windows::Win32::UI::Shell::{
+    SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    MB_ICONINFORMATION, MB_OK, MessageBoxW, SW_HIDE, SW_SHOWNORMAL,
+};
 use windows::core::{PCWSTR, w};
 
 /// Opens a file or folder with its default handler (`ShellExecuteW "open"`).
 pub fn open(path: &std::path::Path) -> Result<(), String> {
     let target = wide(path.as_os_str());
     // SAFETY: both strings are NUL terminated and outlive the call.
-    let result = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(target.as_ptr()), None, None, SW_SHOWNORMAL) };
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(target.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
     // ShellExecuteW reports success with a value above 32.
-    if result.0 as usize > 32 { Ok(()) } else { Err(format!("Windows could not open {}", path.display())) }
+    if result.0 as usize > 32 {
+        Ok(())
+    } else {
+        Err(format!("Windows could not open {}", path.display()))
+    }
 }
 
 #[derive(Debug)]
@@ -47,7 +64,9 @@ pub fn run_elevated(exe: &std::path::Path, args: &str) -> Result<u32, Elevated> 
     }
     let process = info.hProcess;
     if process.is_invalid() {
-        return Err(Elevated::Failed("Windows did not return the setup process.".into()));
+        return Err(Elevated::Failed(
+            "Windows did not return the setup process.".into(),
+        ));
     }
     // SAFETY: the process handle is valid until closed below.
     unsafe {
@@ -67,6 +86,11 @@ pub fn message(title: &str, text: &str) {
     let (title, text) = (wide(title), wide(text));
     // SAFETY: both strings are NUL terminated and outlive the call.
     unsafe {
-        MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OK | MB_ICONINFORMATION,
+        );
     }
 }

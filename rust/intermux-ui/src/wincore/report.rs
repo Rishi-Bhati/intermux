@@ -31,7 +31,11 @@ pub fn entry_name(name: &str) -> String {
         .split(['/', '\\'])
         .filter(|part| !part.is_empty() && *part != "." && *part != ".." && !part.contains(':'))
         .collect();
-    if parts.is_empty() { "file".into() } else { parts.join("/") }
+    if parts.is_empty() {
+        "file".into()
+    } else {
+        parts.join("/")
+    }
 }
 
 fn dos_time_date(civil: (i64, u32, u32, u32, u32, u32)) -> (u16, u16) {
@@ -49,7 +53,10 @@ pub enum ZipError {
 }
 
 /// A zip archive of `entries` (name, bytes), stored without compression.
-pub fn write_zip(entries: &[(String, Vec<u8>)], when: (i64, u32, u32, u32, u32, u32)) -> Result<Vec<u8>, ZipError> {
+pub fn write_zip(
+    entries: &[(String, Vec<u8>)],
+    when: (i64, u32, u32, u32, u32, u32),
+) -> Result<Vec<u8>, ZipError> {
     if entries.len() > u16::MAX as usize {
         return Err(ZipError::TooMany);
     }
@@ -126,7 +133,8 @@ mod tests {
         let mut out = Vec::new();
         for _ in 0..count {
             assert_eq!(u32_at(at), 0x0201_4B50);
-            let (crc, size, name_len) = (u32_at(at + 16), u32_at(at + 24) as usize, u16_at(at + 28));
+            let (crc, size, name_len) =
+                (u32_at(at + 16), u32_at(at + 24) as usize, u16_at(at + 28));
             let local = u32_at(at + 42) as usize;
             let name = String::from_utf8(data[at + 46..at + 46 + name_len].to_vec()).unwrap();
             assert_eq!(u32_at(local), 0x0403_4B50);
@@ -149,8 +157,14 @@ mod tests {
 
     #[test]
     fn the_report_name_has_a_sortable_timestamp() {
-        assert_eq!(report_file_name((2026, 12, 5, 14, 25, 30)), "intermux-report-20261205-142530.zip");
-        assert_eq!(report_file_name((2026, 1, 2, 3, 4, 5)), "intermux-report-20260102-030405.zip");
+        assert_eq!(
+            report_file_name((2026, 12, 5, 14, 25, 30)),
+            "intermux-report-20261205-142530.zip"
+        );
+        assert_eq!(
+            report_file_name((2026, 1, 2, 3, 4, 5)),
+            "intermux-report-20260102-030405.zip"
+        );
     }
 
     #[test]
@@ -166,7 +180,10 @@ mod tests {
     #[test]
     fn the_archive_reads_back_with_matching_checksums() {
         let entries = vec![
-            ("logs/bridge.log".to_string(), b"line one\nline two\n".to_vec()),
+            (
+                "logs/bridge.log".to_string(),
+                b"line one\nline two\n".to_vec(),
+            ),
             ("status.json".to_string(), br#"{"ok":true}"#.to_vec()),
             ("empty.txt".to_string(), Vec::new()),
             ("naïve.txt".to_string(), "é".as_bytes().to_vec()),

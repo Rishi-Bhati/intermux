@@ -21,7 +21,8 @@ use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use windows::Win32::Foundation::{HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
 use windows::Win32::System::Console::{
-    ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+    STD_OUTPUT_HANDLE,
 };
 
 /// A GUI-subsystem exe has no console; attach to the parent's so `--version` can print to it.
@@ -49,13 +50,18 @@ pub fn keep_std_handles() {
 
 /// UTF-16 with a terminating NUL, for `PCWSTR` arguments.
 pub fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
-    text.as_ref().encode_wide().chain(std::iter::once(0)).collect()
+    text.as_ref()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 /// Text from a NUL-terminated UTF-16 buffer.
 pub fn from_wide(buffer: &[u16]) -> String {
     let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-    OsString::from_wide(&buffer[..end]).to_string_lossy().into_owned()
+    OsString::from_wide(&buffer[..end])
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Closes a Win32 handle when dropped.

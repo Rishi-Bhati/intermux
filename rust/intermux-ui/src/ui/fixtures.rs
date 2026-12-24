@@ -221,7 +221,9 @@ fn unix_now() -> f64 {
 }
 
 fn snapshot(s: &mut State) -> &mut Snapshot {
-    s.snapshot.as_mut().expect("the dashboard scene has a snapshot")
+    s.snapshot
+        .as_mut()
+        .expect("the dashboard scene has a snapshot")
 }
 
 /// An app's Details: Remove route beside the PR #9 buttons, and its remembered choices.
@@ -447,7 +449,12 @@ mod tests {
         click(&mut runtime, "iface:usb0");
         click(&mut runtime, "route-app");
         assert_eq!(runtime.state.composer.iface, "usb0");
-        let vlc = runtime.state.apps.iter().position(|a| a.name == "VLC").unwrap();
+        let vlc = runtime
+            .state
+            .apps
+            .iter()
+            .position(|a| a.name == "VLC")
+            .unwrap();
         click(&mut runtime, &format!("choose-app-{vlc}"));
         click(&mut runtime, "start-app");
         assert_eq!(runtime.state.page, Page::Routes);
@@ -459,7 +466,11 @@ mod tests {
         runtime.update(|s, _| {
             s.flush_routes(Instant::now() + Duration::from_secs(2));
         });
-        assert!(requests_of(&requests).iter().any(|r| r.op == "running_apps"));
+        assert!(
+            requests_of(&requests)
+                .iter()
+                .any(|r| r.op == "running_apps")
+        );
     }
 
     #[test]
@@ -472,7 +483,10 @@ mod tests {
             .into_iter()
             .find(|r| r.op == "remove_route")
             .expect("remove sent");
-        assert_eq!(remove.args, json!({"iface": "wlan0", "app": DEMO_APPS[0].1}));
+        assert_eq!(
+            remove.args,
+            json!({"iface": "wlan0", "app": DEMO_APPS[0].1})
+        );
         runtime.update(move |s, _| {
             s.receive(remove, Ok(json!({})));
         });
@@ -480,7 +494,11 @@ mod tests {
         let text = runtime.a11y_json();
         assert!(text.contains("Removed the route for Firefox"), "{text}");
         click(&mut runtime, "undo");
-        assert!(requests_of(&requests).iter().any(|r| r.op == "restore_route"));
+        assert!(
+            requests_of(&requests)
+                .iter()
+                .any(|r| r.op == "restore_route")
+        );
     }
 
     #[test]
@@ -496,7 +514,9 @@ mod tests {
         runtime.update(move |s, _| {
             s.receive(remove, Ok(json!({})));
             if let Some(snapshot) = s.snapshot.as_mut() {
-                snapshot.bindings.retain(|b| b.key() != route_key("wlan0", DEMO_APPS[0].1));
+                snapshot
+                    .bindings
+                    .retain(|b| b.key() != route_key("wlan0", DEMO_APPS[0].1));
             }
         });
         runtime.frame(1.0 / 60.0);
@@ -510,7 +530,11 @@ mod tests {
             },
         });
         runtime.frame(1.0 / 60.0);
-        assert!(requests_of(&requests).iter().any(|r| r.op == "restore_route"));
+        assert!(
+            requests_of(&requests)
+                .iter()
+                .any(|r| r.op == "restore_route")
+        );
     }
 
     #[test]
@@ -534,7 +558,11 @@ mod tests {
             runtime.pointer_up(x, y);
         }
         runtime.frame(1.0 / 60.0);
-        assert!(requests_of(&requests).iter().any(|r| r.op == "start_app" && r.args["iface"] == "usb0"));
+        assert!(
+            requests_of(&requests)
+                .iter()
+                .any(|r| r.op == "start_app" && r.args["iface"] == "usb0")
+        );
     }
 
     #[test]
@@ -550,7 +578,10 @@ mod tests {
         let key = route_key("wlan0", DEMO_APPS[0].1);
         click(&mut runtime, &format!("restore-now:{key}"));
         let sent = requests_of(&requests);
-        let restore = sent.iter().find(|r| r.op == "restore_now").expect("restore_now");
+        let restore = sent
+            .iter()
+            .find(|r| r.op == "restore_now")
+            .expect("restore_now");
         assert_eq!(restore.args, json!({"iface": "wlan0"}));
     }
 
@@ -619,7 +650,15 @@ mod tests {
             let on = "ends its open connections, so it reconnects on the new network";
             let off = "keeps its open connections on the old network until they close";
             assert!(dialog_text(&runtime).contains(on), "on by default");
-            runtime.update(|s, _| s.snapshot.as_mut().unwrap().settings.as_mut().unwrap().reconnect_on_move = false);
+            runtime.update(|s, _| {
+                s.snapshot
+                    .as_mut()
+                    .unwrap()
+                    .settings
+                    .as_mut()
+                    .unwrap()
+                    .reconnect_on_move = false
+            });
             runtime.frame(1.0 / 60.0);
             let text = dialog_text(&runtime);
             assert!(text.contains(off) && !text.contains(on), "off: {text}");
@@ -675,7 +714,10 @@ mod tests {
         runtime.pointer_up(to.0 - 200.0, to.1);
         runtime.frame(1.0 / 60.0);
         assert!(runtime.state.drag.is_none());
-        assert!(runtime.find("drop:default").is_none(), "the zone shows only while dragging");
+        assert!(
+            runtime.find("drop:default").is_none(),
+            "the zone shows only while dragging"
+        );
         let moved = requests_of(&requests)
             .into_iter()
             .find(|r| r.op == "move_app")
@@ -690,14 +732,22 @@ mod tests {
         let qbit = route_key("enp3s0", DEMO_APPS[1].1);
         let from = runtime.find(&qbit).unwrap();
         // The zone sits along the bottom of the window while a drag lasts.
-        drag_to(&mut runtime, (from.0 - 200.0, from.1), (from.0 - 200.0, 740.0));
+        drag_to(
+            &mut runtime,
+            (from.0 - 200.0, from.1),
+            (from.0 - 200.0, 740.0),
+        );
         assert_eq!(
             runtime.state.drag.as_ref().unwrap().target,
             Some(DropTarget::Default)
         );
         runtime.pointer_up(from.0 - 200.0, 740.0);
         runtime.frame(1.0 / 60.0);
-        assert!(requests_of(&requests).iter().any(|r| r.op == "remove_route"));
+        assert!(
+            requests_of(&requests)
+                .iter()
+                .any(|r| r.op == "remove_route")
+        );
         assert!(runtime.state.dialog.is_none());
     }
 
@@ -722,7 +772,13 @@ mod tests {
         assert!(runtime.find("route-through-usb0").is_some());
         click(&mut runtime, "route-through-usb0");
         assert!(runtime.state.dialog.is_none());
-        assert!(runtime.state.jobs.iter().any(|j| j.iface == "usb0" && j.app.name == "VLC"));
+        assert!(
+            runtime
+                .state
+                .jobs
+                .iter()
+                .any(|j| j.iface == "usb0" && j.app.name == "VLC")
+        );
     }
 
     #[test]
@@ -742,7 +798,10 @@ mod tests {
         click(&mut runtime, "route-restore");
         click(&mut runtime, "choice-close");
         let sent = requests_of(&requests);
-        let options: Vec<_> = sent.iter().filter(|r| r.op == "set_route_options").collect();
+        let options: Vec<_> = sent
+            .iter()
+            .filter(|r| r.op == "set_route_options")
+            .collect();
         assert_eq!(options[0].args["restore"], false);
         assert_eq!(options[1].args["running_choice"], "close");
     }
@@ -757,20 +816,39 @@ mod tests {
         let mut runtime = runtime(state);
         click(&mut runtime, "setting-route-on-start");
         let sent = requests_of(&requests);
-        let set = sent.iter().find(|r| r.op == "set_settings").expect("settings sent");
+        let set = sent
+            .iter()
+            .find(|r| r.op == "set_settings")
+            .expect("settings sent");
         assert_eq!(set.args, json!({"route_on_start": true}));
         // Settings lists Recently removed newest first; the bridges keep the newest last.
-        let newest = runtime.state.snapshot.as_ref().unwrap().recently_removed.last().unwrap().app.clone();
+        let newest = runtime
+            .state
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .recently_removed
+            .last()
+            .unwrap()
+            .app
+            .clone();
         click(&mut runtime, "restore-removed-0");
         let sent = requests_of(&requests);
-        let restore = sent.into_iter().find(|r| r.op == "restore_route").expect("restore sent");
+        let restore = sent
+            .into_iter()
+            .find(|r| r.op == "restore_route")
+            .expect("restore sent");
         assert_eq!(restore.args["app"], newest.as_str());
         runtime.update(move |s, _| {
             s.receive(restore, Ok(json!({})));
         });
         runtime.frame(1.0 / 60.0);
         click(&mut runtime, "forget-removed-1");
-        assert!(requests_of(&requests).iter().any(|r| r.op == "forget_route"));
+        assert!(
+            requests_of(&requests)
+                .iter()
+                .any(|r| r.op == "forget_route")
+        );
     }
 
     #[test]
@@ -856,9 +934,7 @@ mod tests {
         };
         assert_eq!(check.op, "running_apps");
         state.receive(check, Ok(json!({(app.clone()): 1})));
-        assert!(
-            matches!(state.dialog, Some(Dialog::Running { id, count: 1 }) if id == ids[0])
-        );
+        assert!(matches!(state.dialog, Some(Dialog::Running { id, count: 1 }) if id == ids[0]));
         state.running_choice(ids[0], Some("adopt"));
         let crate::bridge::Input::Request(batch) = requests.try_recv().unwrap() else {
             panic!("expected a request");
@@ -875,8 +951,14 @@ mod tests {
                 {"ok": false, "error": {"code": "failed", "message": "Interface disappeared"}}
             ])),
         );
-        assert_eq!(state.jobs[0].outcome.as_deref(), Some("Moved without restarting"));
-        assert_eq!(state.jobs[1].error.as_deref(), Some("Interface disappeared"));
+        assert_eq!(
+            state.jobs[0].outcome.as_deref(),
+            Some("Moved without restarting")
+        );
+        assert_eq!(
+            state.jobs[1].error.as_deref(),
+            Some("Interface disappeared")
+        );
         assert_eq!(state.jobs[1].outcome, None);
     }
 

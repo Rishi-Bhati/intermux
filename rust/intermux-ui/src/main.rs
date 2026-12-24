@@ -5,9 +5,9 @@ mod cli;
 mod dropped;
 mod model;
 mod ui;
-mod wincore;
 #[cfg(windows)]
 mod win;
+mod wincore;
 
 use model::State;
 use rune::{App, AppSpec};
@@ -87,11 +87,17 @@ fn main() -> ExitCode {
         ui::memory::default_path()
             .map(|path| ui::memory::load(&path))
             .and_then(|memory| memory.window)
-            .map_or(DEFAULT_SIZE, |[w, h]| (w.max(MIN_SIZE.0), h.max(MIN_SIZE.1)))
+            .map_or(DEFAULT_SIZE, |[w, h]| {
+                (w.max(MIN_SIZE.0), h.max(MIN_SIZE.1))
+            })
     } else {
         DEFAULT_SIZE
     };
-    let init: fn() -> State = if remembered { State::restored } else { State::default };
+    let init: fn() -> State = if remembered {
+        State::restored
+    } else {
+        State::default
+    };
     let spec = AppSpec {
         min_size: Some(MIN_SIZE),
         scenes: ui::SCENES,

@@ -10,20 +10,25 @@ use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{ERROR_SERVICE_DOES_NOT_EXIST, HLOCAL, LocalFree, WIN32_ERROR};
-use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+use windows::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
 use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoUninitialize, IPersistFile,
+};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW,
-    RegDeleteKeyW, RegSetValueExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+    RegCreateKeyExW, RegDeleteKeyW, RegSetValueExW,
 };
 use windows::Win32::System::Services::{
-    ChangeServiceConfig2W, ChangeServiceConfigW, ControlService, CreateServiceW, DeleteService, OpenSCManagerW,
-    OpenServiceW, SC_ACTION, SC_ACTION_RESTART, SC_ACTION_RUN_COMMAND, SC_MANAGER_ALL_ACCESS,
-    SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION, SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG,
-    SERVICE_FAILURE_ACTIONS_FLAG,
-    SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW, SERVICE_STATUS,
-    SERVICE_WIN32_OWN_PROCESS, SetServiceObjectSecurity,
+    ChangeServiceConfig2W, ChangeServiceConfigW, ControlService, CreateServiceW, DeleteService,
+    OpenSCManagerW, OpenServiceW, SC_ACTION, SC_ACTION_RESTART, SC_ACTION_RUN_COMMAND,
+    SC_MANAGER_ALL_ACCESS, SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION,
+    SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, SERVICE_CONTROL_STOP,
+    SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONS_FLAG,
+    SERVICE_FAILURE_ACTIONSW, SERVICE_STATUS, SERVICE_WIN32_OWN_PROCESS, SetServiceObjectSecurity,
 };
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::{BOOL, Interface, PCWSTR, PWSTR};
@@ -49,7 +54,11 @@ fn quoted(path: &Path) -> String {
 }
 
 fn win32(error: WIN32_ERROR, what: &str) -> Result<(), String> {
-    if error.0 == 0 { Ok(()) } else { Err(format!("{what} failed (Windows error {})", error.0)) }
+    if error.0 == 0 {
+        Ok(())
+    } else {
+        Err(format!("{what} failed (Windows error {})", error.0))
+    }
 }
 
 fn api<T>(result: windows::core::Result<T>, what: &str) -> Result<T, String> {
@@ -67,7 +76,9 @@ fn relaunch_elevated(flag: &str) -> u8 {
     if std::env::args().any(|arg| arg == "--elevated") {
         return NOT_ELEVATED;
     }
-    let Ok(exe) = std::env::current_exe() else { return 1 };
+    let Ok(exe) = std::env::current_exe() else {
+        return 1;
+    };
     let quiet = if is_quiet() { " --quiet" } else { "" };
     match shell::run_elevated(&exe, &format!("{flag} --elevated{quiet}")) {
         Ok(code) => code.min(255) as u8,
@@ -98,7 +109,11 @@ pub fn run_setup() -> u8 {
         return code;
     }
     let log = Log::new(paths::setup_log());
-    log.line(&format!("setup of InterMux {} with engine {}", env!("CARGO_PKG_VERSION"), payload::ENGINE_VERSION));
+    log.line(&format!(
+        "setup of InterMux {} with engine {}",
+        env!("CARGO_PKG_VERSION"),
+        payload::ENGINE_VERSION
+    ));
     match install(&log) {
         Ok(()) => {
             log.line("setup finished");
@@ -144,15 +159,19 @@ fn replace_file(target: &Path, data: &[u8]) -> Result<(), String> {
     }
     // Clear away copies moved aside earlier; one that still runs (a tray in another session) stays,
     // and this one gets the next free name.
-    let aside: Vec<_> = (0..10).map(|n| target.with_extension(format!("old{n}"))).collect();
+    let aside: Vec<_> = (0..10)
+        .map(|n| target.with_extension(format!("old{n}")))
+        .collect();
     for old in aside.iter().chain([&target.with_extension("old")]) {
         let _ = std::fs::remove_file(old);
     }
     let old = aside.iter().find(|old| !old.exists()).unwrap_or(&aside[0]);
     if target.exists() {
-        std::fs::rename(target, old).map_err(|e| format!("could not replace {}: {e}", target.display()))?;
+        std::fs::rename(target, old)
+            .map_err(|e| format!("could not replace {}: {e}", target.display()))?;
     }
-    std::fs::rename(&new, target).map_err(|e| format!("could not place {}: {e}", target.display()))?;
+    std::fs::rename(&new, target)
+        .map_err(|e| format!("could not place {}: {e}", target.display()))?;
     let _ = std::fs::remove_file(&old);
     Ok(())
 }
@@ -170,8 +189,11 @@ fn copy_self(target: &Path) -> Result<(), String> {
 
 fn open_manager() -> Result<service::Scm, String> {
     // SAFETY: null machine and database select the local active database.
-    api(unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS) }, "opening the service manager")
-        .map(service::Scm)
+    api(
+        unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS) },
+        "opening the service manager",
+    )
+    .map(service::Scm)
 }
 
 fn open_service(manager: &service::Scm) -> Result<Option<service::Scm>, String> {
@@ -190,7 +212,9 @@ fn stop_service(handle: &service::Scm) -> Result<(), String> {
     let _ = unsafe { ControlService(handle.0, SERVICE_CONTROL_STOP, &mut status) };
     let deadline = Instant::now() + STOP_WAIT;
     while Instant::now() < deadline {
-        if service::status(SERVICE_NAME).is_ok_and(|s| matches!(s, service::Status::Stopped | service::Status::Missing)) {
+        if service::status(SERVICE_NAME)
+            .is_ok_and(|s| matches!(s, service::Status::Stopped | service::Status::Missing))
+        {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -204,12 +228,18 @@ fn secure_service(handle: &service::Scm) -> Result<(), String> {
     // SAFETY: `sddl` is NUL terminated; the descriptor is freed with LocalFree below.
     api(
         unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()), SDDL_REVISION_1, &mut descriptor, None)
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(sddl.as_ptr()),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                None,
+            )
         },
         "reading the service permissions",
     )?;
     // SAFETY: the handle has WRITE_DAC rights (SERVICE_ALL_ACCESS) and the descriptor is valid.
-    let result = unsafe { SetServiceObjectSecurity(handle.0, DACL_SECURITY_INFORMATION, descriptor) };
+    let result =
+        unsafe { SetServiceObjectSecurity(handle.0, DACL_SECURITY_INFORMATION, descriptor) };
     // SAFETY: the descriptor was allocated by the conversion above.
     unsafe {
         let _ = LocalFree(Some(HLOCAL(descriptor.0)));
@@ -219,18 +249,35 @@ fn secure_service(handle: &service::Scm) -> Result<(), String> {
 
 fn describe_service(handle: &service::Scm, engine: &Path) -> Result<(), String> {
     let mut description = wide(DESCRIPTION);
-    let info = SERVICE_DESCRIPTIONW { lpDescription: PWSTR(description.as_mut_ptr()) };
+    let info = SERVICE_DESCRIPTIONW {
+        lpDescription: PWSTR(description.as_mut_ptr()),
+    };
     // SAFETY: `info` points at live buffers for the duration of the call.
     api(
-        unsafe { ChangeServiceConfig2W(handle.0, SERVICE_CONFIG_DESCRIPTION, Some(&info as *const _ as *const c_void)) },
+        unsafe {
+            ChangeServiceConfig2W(
+                handle.0,
+                SERVICE_CONFIG_DESCRIPTION,
+                Some(&info as *const _ as *const c_void),
+            )
+        },
         "setting the service description",
     )?;
     // Restart twice, then run `recover` so the routes and the adapter go back to normal.
     let mut command = wide(format!("{} recover", quoted(engine)));
     let mut actions = [
-        SC_ACTION { Type: SC_ACTION_RESTART, Delay: 5_000 },
-        SC_ACTION { Type: SC_ACTION_RESTART, Delay: 15_000 },
-        SC_ACTION { Type: SC_ACTION_RUN_COMMAND, Delay: 0 },
+        SC_ACTION {
+            Type: SC_ACTION_RESTART,
+            Delay: 5_000,
+        },
+        SC_ACTION {
+            Type: SC_ACTION_RESTART,
+            Delay: 15_000,
+        },
+        SC_ACTION {
+            Type: SC_ACTION_RUN_COMMAND,
+            Delay: 0,
+        },
     ];
     let failure = SERVICE_FAILURE_ACTIONSW {
         dwResetPeriod: 86_400,
@@ -241,14 +288,28 @@ fn describe_service(handle: &service::Scm, engine: &Path) -> Result<(), String> 
     };
     // SAFETY: `failure` and the buffers it points to live through the call.
     api(
-        unsafe { ChangeServiceConfig2W(handle.0, SERVICE_CONFIG_FAILURE_ACTIONS, Some(&failure as *const _ as *const c_void)) },
+        unsafe {
+            ChangeServiceConfig2W(
+                handle.0,
+                SERVICE_CONFIG_FAILURE_ACTIONS,
+                Some(&failure as *const _ as *const c_void),
+            )
+        },
         "setting the service recovery actions",
     )?;
     // A non-zero exit of the service restarts it too, not only a crash.
-    let flag = SERVICE_FAILURE_ACTIONS_FLAG { fFailureActionsOnNonCrashFailures: BOOL(1) };
+    let flag = SERVICE_FAILURE_ACTIONS_FLAG {
+        fFailureActionsOnNonCrashFailures: BOOL(1),
+    };
     // SAFETY: `flag` lives through the call.
     api(
-        unsafe { ChangeServiceConfig2W(handle.0, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, Some(&flag as *const _ as *const c_void)) },
+        unsafe {
+            ChangeServiceConfig2W(
+                handle.0,
+                SERVICE_CONFIG_FAILURE_ACTIONS_FLAG,
+                Some(&flag as *const _ as *const c_void),
+            )
+        },
         "setting the service restart flag",
     )
 }
@@ -304,7 +365,12 @@ fn install_service(manager: &service::Scm, engine: &Path) -> Result<service::Scm
 
 // ---- Start menu shortcut and the Apps & features entry ----
 
-fn create_shortcut(link_path: &Path, target: &Path, arguments: &str, description: &str) -> Result<(), String> {
+fn create_shortcut(
+    link_path: &Path,
+    target: &Path,
+    arguments: &str,
+    description: &str,
+) -> Result<(), String> {
     if let Some(dir) = link_path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -337,14 +403,25 @@ fn set_text(key: HKEY, name: &str, value: &str) -> Result<(), String> {
     let (name, value) = (wide(name), wide(value));
     // SAFETY: the data slice covers exactly the UTF-16 buffer, terminator included.
     let bytes = unsafe { std::slice::from_raw_parts(value.as_ptr().cast::<u8>(), value.len() * 2) };
-    win32(unsafe { RegSetValueExW(key, PCWSTR(name.as_ptr()), None, REG_SZ, Some(bytes)) }, "writing a registry value")
+    win32(
+        unsafe { RegSetValueExW(key, PCWSTR(name.as_ptr()), None, REG_SZ, Some(bytes)) },
+        "writing a registry value",
+    )
 }
 
 fn set_number(key: HKEY, name: &str, value: u32) -> Result<(), String> {
     let name = wide(name);
     win32(
         // SAFETY: the data is the four bytes of the value.
-        unsafe { RegSetValueExW(key, PCWSTR(name.as_ptr()), None, REG_DWORD, Some(&value.to_le_bytes())) },
+        unsafe {
+            RegSetValueExW(
+                key,
+                PCWSTR(name.as_ptr()),
+                None,
+                REG_DWORD,
+                Some(&value.to_le_bytes()),
+            )
+        },
         "writing a registry value",
     )
 }
@@ -376,7 +453,11 @@ fn register_uninstaller(dir: &Path, size_kb: u32) -> Result<(), String> {
         set_text(key, "Publisher", "InterMux")?;
         set_text(key, "InstallLocation", &dir.to_string_lossy())?;
         set_text(key, "DisplayIcon", &exe.to_string_lossy())?;
-        set_text(key, "UninstallString", &format!("{} --uninstall", quoted(&exe)))?;
+        set_text(
+            key,
+            "UninstallString",
+            &format!("{} --uninstall", quoted(&exe)),
+        )?;
         set_number(key, "NoModify", 1)?;
         set_number(key, "NoRepair", 1)?;
         set_number(key, "EstimatedSize", size_kb)
@@ -411,7 +492,10 @@ fn wait_for_engine(log: &Log) -> Result<(), String> {
                 return if version == payload::ENGINE_VERSION {
                     Ok(())
                 } else {
-                    Err(format!("the engine reports version {version}, expected {}", payload::ENGINE_VERSION))
+                    Err(format!(
+                        "the engine reports version {version}, expected {}",
+                        payload::ENGINE_VERSION
+                    ))
                 };
             }
             Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(300)),
@@ -425,7 +509,8 @@ fn install(log: &Log) -> Result<(), String> {
         return Err("this InterMux.exe was built without the engine".into());
     }
     let dir = paths::install_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
     tray::stop(TRAY_WAIT);
     let manager = open_manager()?;
     if let Some(existing) = open_service(&manager)? {
@@ -446,8 +531,18 @@ fn install(log: &Log) -> Result<(), String> {
 
     let size_kb = ((payload::ENGINE_EXE.len() + payload::WINTUN_DLL.len()) / 1024) as u32 + 20_000;
     let app = paths::installed_app();
-    create_shortcut(&paths::start_menu_shortcut(), &app, "", "Route apps through the network adapter you choose")?;
-    create_shortcut(&paths::tray_shortcut(), &app, "--tray", "Quick access to InterMux from the notification area")?;
+    create_shortcut(
+        &paths::start_menu_shortcut(),
+        &app,
+        "",
+        "Route apps through the network adapter you choose",
+    )?;
+    create_shortcut(
+        &paths::tray_shortcut(),
+        &app,
+        "--tray",
+        "Quick access to InterMux from the notification area",
+    )?;
     register_uninstaller(&dir, size_kb)?;
     Ok(())
 }
@@ -459,7 +554,10 @@ fn uninstall(log: &Log) -> Result<(), String> {
         // Put routes and the adapter back before the engine file goes away.
         let engine = paths::installed_engine();
         if engine.is_file() {
-            let _ = std::process::Command::new(&engine).arg("recover").creation_flags(CREATE_NO_WINDOW).status();
+            let _ = std::process::Command::new(&engine)
+                .arg("recover")
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
         }
         // SAFETY: the handle is valid and has DELETE access.
         api(unsafe { DeleteService(handle.0) }, "deleting the service")?;
@@ -478,14 +576,18 @@ fn uninstall(log: &Log) -> Result<(), String> {
 
 /// Deletes a folder; when this exe runs from inside it, a helper finishes the job after we exit.
 fn remove_folder(dir: &Path) -> Result<(), String> {
-    let inside = std::env::current_exe().ok().is_some_and(|me| me.starts_with(dir));
+    let inside = std::env::current_exe()
+        .ok()
+        .is_some_and(|me| me.starts_with(dir));
     if !inside {
         let deadline = Instant::now() + FOLDER_WAIT;
         loop {
             match std::fs::remove_dir_all(dir) {
                 Ok(()) => return Ok(()),
                 Err(_) if !dir.exists() => return Ok(()),
-                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(500)),
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(500))
+                }
                 Err(e) => return Err(format!("could not remove {}: {e}", dir.display())),
             }
         }

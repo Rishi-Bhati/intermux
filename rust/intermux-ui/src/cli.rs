@@ -62,6 +62,9 @@ mod tests {
 
     #[test]
     fn version_line_names_the_crate_version() {
-        assert_eq!(version_line(), format!("InterMux {}", env!("CARGO_PKG_VERSION")));
+        assert_eq!(
+            version_line(),
+            format!("InterMux {}", env!("CARGO_PKG_VERSION"))
+        );
     }
 }

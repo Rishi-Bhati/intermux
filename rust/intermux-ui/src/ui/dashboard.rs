@@ -1,8 +1,8 @@
 use super::actions;
 use super::*;
 use crate::model::{
-    Binding, DragSource, DropTarget, Interface, Job, JobPhase, Rate, RouteStatus,
-    Selection, rate_text, status_word,
+    Binding, DragSource, DropTarget, Interface, Job, JobPhase, Rate, RouteStatus, Selection,
+    rate_text, status_word,
 };
 use rune::{LineCap, Shape, canvas};
 use std::collections::VecDeque;
@@ -166,9 +166,11 @@ fn group(state: &State, iface: &Interface) -> El {
                     .child(mono(subtitle(iface), 11.0, MUTED).truncate()),
             )
             .child(match &hint {
-                Some((text, ok)) => copy(text.clone(), 12.0, 650.0, if *ok { FOCUS } else { AMBER })
-                    .truncate()
-                    .min_w(0.0),
+                Some((text, ok)) => {
+                    copy(text.clone(), 12.0, 650.0, if *ok { FOCUS } else { AMBER })
+                        .truncate()
+                        .min_w(0.0)
+                }
                 None if state.narrow => el(),
                 None => rates_line(iface.rates.as_ref()),
             })
@@ -207,7 +209,10 @@ fn group(state: &State, iface: &Interface) -> El {
         })
         .on_drop_rejected(|s: &mut State, _, _| {
             s.file_hover = None;
-            s.status = Some(("Not an application. Drop a program or its shortcut.".into(), true));
+            s.status = Some((
+                "Not an application. Drop a program or its shortcut.".into(),
+                true,
+            ));
         })
         .on_drop_rejected_hover(move |s: &mut State, over, _| {
             s.file_hover = over.then(|| crate::model::FileHover {
@@ -270,10 +275,16 @@ fn row_fix(state: &State, app: &Binding) -> Option<El> {
     if let Some(error) = state.row_errors.get(&key) {
         let (label, help) = error.retry_button();
         return Some(
-            button_tx(format!("retry:{key}"), label, Button::Quiet, idle, move |s, tx| {
-                actions::keep_focus(s, &key, "retry", tx);
-                actions::app_action(s, &key, "retry", tx);
-            })
+            button_tx(
+                format!("retry:{key}"),
+                label,
+                Button::Quiet,
+                idle,
+                move |s, tx| {
+                    actions::keep_focus(s, &key, "retry", tx);
+                    actions::app_action(s, &key, "retry", tx);
+                },
+            )
             .help(help),
         );
     }
@@ -347,8 +358,7 @@ fn app_row(state: &State, app: &Binding, iface: &Interface) -> El {
         .on_press(move |s: &mut State| s.select(Selection::App(key.clone())))
         // Double-click: start the app if it isn't running (never restarts it).
         .on_double_press_tx(move |s: &mut State, _| {
-            if s
-                .binding(&twice)
+            if s.binding(&twice)
                 .is_some_and(|b| b.route_status() == RouteStatus::NotRunning)
             {
                 s.start_or_restart(&twice);
@@ -364,7 +374,10 @@ fn job_status(job: &Job) -> (String, &'static str) {
         JobPhase::Held | JobPhase::Queued => ("Waiting to start".into(), FAINT),
         JobPhase::Checking => ("Checking…".into(), FAINT),
         JobPhase::Sending => ("Starting…".into(), FAINT),
-        JobPhase::Done => (job.outcome.clone().unwrap_or_else(|| "Started".into()), GREEN),
+        JobPhase::Done => (
+            job.outcome.clone().unwrap_or_else(|| "Started".into()),
+            GREEN,
+        ),
         JobPhase::Failed => {
             let error = job.error.clone().unwrap_or_else(|| "Not routed".into());
             if job.code == crate::model::NEEDS_RESTART {
@@ -443,7 +456,10 @@ pub(super) fn drag_layers(state: &State) -> Vec<El> {
         return Vec::new();
     };
     let DragSource::Route(key) = &drag.source;
-    let path = state.binding(key).map(|b| b.app.clone()).unwrap_or_default();
+    let path = state
+        .binding(key)
+        .map(|b| b.app.clone())
+        .unwrap_or_default();
     let target = drag.target.clone().unwrap_or(DropTarget::Default);
     let over = target == DropTarget::Default;
     let (title, title_color) = match state.drop_hint(&DropTarget::Default).filter(|_| over) {
@@ -592,9 +608,7 @@ fn details(state: &State) -> Option<El> {
             .iter()
             .find(|job| job.key() == *key)
             .map(|job| job_details(state, job)),
-        Some(Selection::App(key)) => state
-            .binding(key)
-            .map(|app| app_details(state, app)),
+        Some(Selection::App(key)) => state.binding(key).map(|app| app_details(state, app)),
         Some(Selection::Interface(name)) => state
             .interface(name)
             .map(|iface| interface_details(state, iface)),
@@ -623,50 +637,122 @@ fn interface_details(state: &State, iface: &Interface) -> El {
     if actions::waiting(state, &name) && state.saved_routes() {
         let name = name.clone();
         actions = actions.child(
-            button("interface-restore-now", "Restore now", Button::Quiet, !busy, move |s| {
-                s.request("restore_now", json!({"iface": name}));
-            })
+            button(
+                "interface-restore-now",
+                "Restore now",
+                Button::Quiet,
+                !busy,
+                move |s| {
+                    s.request("restore_now", json!({"iface": name}));
+                },
+            )
             .help("Route the apps waiting for this network again now"),
         );
     }
     actions = actions
-        .child(button("interface-verify", "Check public IP", Button::Quiet, checkable, {
-            let name = name.clone();
-            move |s| { s.request("verify", json!({"iface": name})); }
-        }))
-        .child(button("interface-dns", "Edit DNS", Button::Quiet, !busy && iface.dns_editable(), {
-            let iface = iface.clone();
-            move |s| s.edit_interface(iface.clone(), true)
-        }))
-        .child(button("interface-limit", "Speed limit", Button::Quiet, !busy && iface.limit_editable(), {
-            let iface = iface.clone();
-            move |s| s.edit_interface(iface.clone(), false)
-        }))
-        .child(button_tx("interface-remove", actions::remove_all_label(state), Button::Quiet, !busy && has_routes, move |s, tx| {
-            actions::lane_action(s, &name, "remove_all", tx);
-        }));
-    panel().padding(15.0).gap(13.0)
-        .child(row().gap(9.0).center_y().child(mark(iface, true)).child(col().gap(2.0).grow(1.0).min_w(0.0)
-            .child(copy(kind(iface), 20.0, 720.0, TEXT))
-            .child(mono(subtitle(iface), 11.0, MUTED).truncate()))
-            .child(badge(status, status_color)))
+        .child(button(
+            "interface-verify",
+            "Check public IP",
+            Button::Quiet,
+            checkable,
+            {
+                let name = name.clone();
+                move |s| {
+                    s.request("verify", json!({"iface": name}));
+                }
+            },
+        ))
+        .child(button(
+            "interface-dns",
+            "Edit DNS",
+            Button::Quiet,
+            !busy && iface.dns_editable(),
+            {
+                let iface = iface.clone();
+                move |s| s.edit_interface(iface.clone(), true)
+            },
+        ))
+        .child(button(
+            "interface-limit",
+            "Speed limit",
+            Button::Quiet,
+            !busy && iface.limit_editable(),
+            {
+                let iface = iface.clone();
+                move |s| s.edit_interface(iface.clone(), false)
+            },
+        ))
+        .child(button_tx(
+            "interface-remove",
+            actions::remove_all_label(state),
+            Button::Quiet,
+            !busy && has_routes,
+            move |s, tx| {
+                actions::lane_action(s, &name, "remove_all", tx);
+            },
+        ));
+    panel()
+        .padding(15.0)
+        .gap(13.0)
+        .child(
+            row()
+                .gap(9.0)
+                .center_y()
+                .child(mark(iface, true))
+                .child(
+                    col()
+                        .gap(2.0)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(copy(kind(iface), 20.0, 720.0, TEXT))
+                        .child(mono(subtitle(iface), 11.0, MUTED).truncate()),
+                )
+                .child(badge(status, status_color)),
+        )
         .child(rule())
-        .child(col().gap(8.0)
-            .child(row().justify_between().center_y()
-                .child(copy("Interface traffic", 13.0, 680.0, TEXT))
-                .child(mono("Download", 10.0, color)))
-            .child(graph(state.histories.get(&iface.name), color))
-            .child(rates_line(rate)))
+        .child(
+            col()
+                .gap(8.0)
+                .child(
+                    row()
+                        .justify_between()
+                        .center_y()
+                        .child(copy("Interface traffic", 13.0, 680.0, TEXT))
+                        .child(mono("Download", 10.0, color)),
+                )
+                .child(graph(state.histories.get(&iface.name), color))
+                .child(rates_line(rate)),
+        )
         .child(if iface.namespace_rates.is_some() {
-            col().gap(6.0).child(copy("Shared traffic from routed apps", 12.0, 610.0, MUTED))
+            col()
+                .gap(6.0)
+                .child(copy("Shared traffic from routed apps", 12.0, 610.0, MUTED))
                 .child(rates_line(iface.namespace_rates.as_ref()))
-        } else { el() })
+        } else {
+            el()
+        })
         .child(rule())
-        .child(col().gap(8.0)
-            .child(data_row("IPv4 address", iface.ipv4.first().cloned().unwrap_or_else(|| "—".into())))
-            .child(data_row("DNS", dns))
-            .child(data_row("Speed limit", limit.unwrap_or_else(|| "Unlimited".into())))
-            .child(data_row("Public IP", state.public_ips.get(&iface.name).cloned().unwrap_or_else(|| "Unchecked".into()))))
+        .child(
+            col()
+                .gap(8.0)
+                .child(data_row(
+                    "IPv4 address",
+                    iface.ipv4.first().cloned().unwrap_or_else(|| "—".into()),
+                ))
+                .child(data_row("DNS", dns))
+                .child(data_row(
+                    "Speed limit",
+                    limit.unwrap_or_else(|| "Unlimited".into()),
+                ))
+                .child(data_row(
+                    "Public IP",
+                    state
+                        .public_ips
+                        .get(&iface.name)
+                        .cloned()
+                        .unwrap_or_else(|| "Unchecked".into()),
+                )),
+        )
         .child(actions)
 }
 
@@ -706,7 +792,11 @@ fn remembered(state: &State, app: &Binding) -> El {
             button(
                 format!("choice-{code}"),
                 label,
-                if selected { Button::Primary } else { Button::Quiet },
+                if selected {
+                    Button::Primary
+                } else {
+                    Button::Quiet
+                },
                 true,
                 move |s| s.set_route_option(&key, "running_choice", json!(code)),
             )
@@ -783,7 +873,9 @@ fn app_details(state: &State, app: &Binding) -> El {
         );
     let (status, status_color) = app_status(state, app, lane.map_or(CYAN, route_color));
     if status_color == AMBER {
-        let mut line = col().gap(8.0).child(copy(status, 13.0, 600.0, AMBER).wrap());
+        let mut line = col()
+            .gap(8.0)
+            .child(copy(status, 13.0, 600.0, AMBER).wrap());
         if let Some(fix) = row_fix(state, app) {
             line = line.child(row().child(fix));
         }
@@ -810,8 +902,20 @@ fn app_details(state: &State, app: &Binding) -> El {
                 app,
                 idle && !matches!(status, RouteStatus::Starting | RouteStatus::Waiting),
             ))
-            .child(app_action("stop-app", "Stop", "close", app, idle && app.running))
-            .child(app_action("open-log", "Open log", "open_log", app, idle && app.log_path.is_some()))
+            .child(app_action(
+                "stop-app",
+                "Stop",
+                "close",
+                app,
+                idle && app.running,
+            ))
+            .child(app_action(
+                "open-log",
+                "Open log",
+                "open_log",
+                app,
+                idle && app.log_path.is_some(),
+            ))
             .child(app_action(
                 "move-app",
                 "Move…",
@@ -829,9 +933,15 @@ fn app_details(state: &State, app: &Binding) -> El {
     ));
     if app.kind != "shifted" || saved {
         let k = key.clone();
-        buttons = buttons.child(button_tx("force-quit", "Force quit…", Button::Danger, idle && app.running, move |s, tx| {
-            actions::app_action(s, &k, "force_quit", tx);
-        }));
+        buttons = buttons.child(button_tx(
+            "force-quit",
+            "Force quit…",
+            Button::Danger,
+            idle && app.running,
+            move |s, tx| {
+                actions::app_action(s, &k, "force_quit", tx);
+            },
+        ));
     }
     info = info.child(buttons);
     if saved {
@@ -859,15 +969,28 @@ fn job_details(state: &State, job: &Job) -> El {
                         .truncate(),
                 )
                 .child(badge(
-                    if job.phase == JobPhase::Failed { "Not routed" } else { "Starting" },
-                    if job.phase == JobPhase::Failed { AMBER } else { FAINT },
+                    if job.phase == JobPhase::Failed {
+                        "Not routed"
+                    } else {
+                        "Starting"
+                    },
+                    if job.phase == JobPhase::Failed {
+                        AMBER
+                    } else {
+                        FAINT
+                    },
                 )),
         )
         .child(rule())
         .child(
             col()
                 .gap(10.0)
-                .child(data_row("Interface", state.interface(&job.iface).map_or_else(|| job.iface.clone(), subtitle)))
+                .child(data_row(
+                    "Interface",
+                    state
+                        .interface(&job.iface)
+                        .map_or_else(|| job.iface.clone(), subtitle),
+                ))
                 .child(copy(job.app.path.clone(), 12.0, 480.0, MUTED).wrap_anywhere()),
         )
         .child(copy(status, 13.0, 600.0, status_color).wrap());
@@ -877,13 +1000,23 @@ fn job_details(state: &State, job: &Job) -> El {
             row()
                 .gap(7.0)
                 .flex_wrap()
-                .child(button_tx("job-retry", retry_label(job), Button::Quiet, true, move |s, tx| {
-                    actions::app_action(s, &retry, "retry", tx)
-                }))
-                .child(button_tx("job-dismiss", "Dismiss", Button::Quiet, true, move |s, tx| {
-                    actions::keep_focus(s, &dismiss, "dismiss", tx);
-                    actions::app_action(s, &dismiss, "dismiss", tx)
-                })),
+                .child(button_tx(
+                    "job-retry",
+                    retry_label(job),
+                    Button::Quiet,
+                    true,
+                    move |s, tx| actions::app_action(s, &retry, "retry", tx),
+                ))
+                .child(button_tx(
+                    "job-dismiss",
+                    "Dismiss",
+                    Button::Quiet,
+                    true,
+                    move |s, tx| {
+                        actions::keep_focus(s, &dismiss, "dismiss", tx);
+                        actions::app_action(s, &dismiss, "dismiss", tx)
+                    },
+                )),
         );
     }
     info
