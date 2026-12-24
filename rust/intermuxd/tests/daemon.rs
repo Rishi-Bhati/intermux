@@ -444,7 +444,10 @@ fn cli_and_socket_modes() {
         .output()
         .unwrap();
     assert!(version.status.success());
-    assert_eq!(version.stdout, format!("intermuxd {}\n", intermux_common::protocol::DAEMON_VERSION).into_bytes());
+    assert_eq!(
+        version.stdout,
+        format!("intermuxd {}\n", intermux_common::protocol::DAEMON_VERSION).into_bytes()
+    );
     let missing = Command::new(env!("CARGO_BIN_EXE_intermuxd"))
         .env_remove("XDG_RUNTIME_DIR")
         .env_remove("LISTEN_FDS")
