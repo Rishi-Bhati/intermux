@@ -14,6 +14,8 @@ func TestClassifyKindAndBindable(t *testing.T) {
 		{ifTypePropVirtual, "WireGuard Tunnel", "WireGuard Tunnel", KindVPN},
 		{ifTypeEthernetCSMACD, "OpenVPN TAP", "TAP-Windows Adapter V9", KindVPN},
 		{ifTypeEthernetCSMACD, "vEthernet (Default Switch)", "Hyper-V Virtual Ethernet Adapter", KindVirtual},
+		{ifTypeEthernetCSMACD, "Ethernet", "Microsoft Hyper-V Network Adapter", KindEthernet},
+		{ifTypeEthernetCSMACD, "Ethernet 2", "Microsoft Hyper-V Network Adapter #2", KindEthernet},
 		{ifTypeEthernetCSMACD, "USB Tether", "Remote NDIS based Internet Sharing Device", KindUSB},
 		{ifTypeWWANPP, "Cellular", "Qualcomm Mobile Broadband", KindMobile},
 	}
