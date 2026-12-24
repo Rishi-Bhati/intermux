@@ -130,6 +130,27 @@ wifi=$(snapshot | jq -r '.result.interfaces[] | select(.kind == "wifi") | .name'
 mobile=$(snapshot | jq -r '.result.interfaces[] | select(.kind == "mobile") | .name')
 echo "Wi-Fi $wifi, mobile data $mobile"
 
+# TEMPORARY diagnosis of short downloads
+many() { local i t; for i in $(seq 25); do t=$(date +%s%3N); printf '%s/%sms ' "$(get "$2")" $(($(date +%s%3N) - t)); done; echo "<- DIAG $1"; }
+dump() { adb shell "timeout 60 tcpdump -i $1 -s 96 -w /data/local/tmp/$2.pcap" > /dev/null 2>&1 & sleep 1; }
+adb shell "command -v tcpdump" || echo "DIAG no tcpdump"
+many "direct, Wi-Fi" "$uid"
+adb shell svc wifi disable; sleep 5
+many "direct, mobile" "$uid"
+adb shell svc wifi enable
+wait_for 60 snap_is '[.interfaces[] | select(.state == "up")] | length == 2'; sleep 3
+do_op "{\"op\":\"batch\",\"args\":{\"ops\":[{\"op\":\"adopt\",\"app\":\"$app\",\"name\":\"Test\",\"iface\":\"$mobile\"}]}}" "route the app"
+wait_for 20 routed_to "$mobile"
+dump "$mobile" mobile; dump tun0 tun
+many "routed, mobile" "$uid"
+do_op "{\"op\":\"move_app\",\"args\":{\"app\":\"$app\",\"iface\":\"$mobile\",\"to\":\"$wifi\",\"running_policy\":\"adopt\"}}" "move to Wi-Fi"
+wait_for 20 routed_to "$wifi"
+many "routed, Wi-Fi" "$uid"
+adb shell killall -INT tcpdump || true; sleep 2
+adb pull /data/local/tmp/mobile.pcap "$out/" || true; adb pull /data/local/tmp/tun.pcap "$out/" || true
+adb logcat -d > "$out/logcat.txt"
+exit 1
+
 uses "before any route the app uses Wi-Fi" "$uid" "$wifi" "$mobile"
 do_op "{\"op\":\"batch\",\"args\":{\"ops\":[{\"op\":\"adopt\",\"app\":\"$app\",\"name\":\"Test\",\"iface\":\"$mobile\"}]}}" "route the app"
 wait_for 20 routed_to "$mobile" || fail "the route does not become active"
