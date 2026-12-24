@@ -17,6 +17,41 @@ permissions:
   contents: read
 
 jobs:
+  engine-e2e:
+    name: Route apps through two networks
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: windows/engine/go.mod
+          cache-dependency-path: |
+            windows/engine/go.sum
+            windows/engine/e2e/fakenet/go.sum
+
+      - name: Build the engine and the test network
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $out = New-Item -ItemType Directory -Force -Path dist/e2e
+          ./scripts/fetch-wintun.ps1 -Arch amd64 -OutDir $out.FullName -Force
+          $env:CGO_ENABLED = "0"
+          Push-Location windows/engine
+          go build -trimpath -o "$($out.FullName)/intermux-net.exe" ./cmd/intermux-net
+          if ($LASTEXITCODE -ne 0) { throw "engine build failed" }
+          Set-Location e2e/fakenet
+          go build -trimpath -o "$($out.FullName)/fakenet.exe" .
+          if ($LASTEXITCODE -ne 0) { throw "fakenet build failed" }
+          Pop-Location
+
+      - name: Route apps and check which network each one used
+        shell: pwsh
+        run: ./scripts/e2e-windows.ps1 -Engine dist/e2e/intermux-net.exe -Wintun dist/e2e/wintun.dll -Fakenet dist/e2e/fakenet.exe
+
   build-windows:
     name: Build and smoke-test InterMux.exe
     runs-on: windows-latest   # a real Windows VM; the runner account is an administrator

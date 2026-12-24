@@ -206,7 +206,6 @@ func (e *Engine) loadState() {
 	for _, r := range reviveRoutes(st.Routes, e.pidLookup.InspectPID) {
 		e.restoreRoute(r)
 	}
-	e.vpnSyncPending.Store(true)
 }
 
 func (e *Engine) restoreRoute(r persistedRoute) {

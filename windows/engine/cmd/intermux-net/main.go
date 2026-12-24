@@ -145,6 +145,8 @@ func redirectToLog() func() {
 	if base == "" {
 		return func() {}
 	}
+	// First, because it also gives access back to a log that an older engine locked everyone out of.
+	_ = journal.SecureDir(filepath.Join(base, "InterMux"))
 	dir := filepath.Join(base, "InterMux", "logs")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return func() {}
