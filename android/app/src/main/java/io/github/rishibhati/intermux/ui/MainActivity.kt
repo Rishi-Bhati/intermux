@@ -89,6 +89,8 @@ class MainActivity : Activity() {
     internal var overlay: View? = null
     /** Material You: the open dialog or bottom sheet (the InterMux look uses [overlay]). */
     private var dialog: android.app.Dialog? = null
+    /** InterMux look: the open row menu. */
+    private var menu: android.widget.PopupWindow? = null
     /** Material You: the Snackbar showing the offer or status it was made for ([snackFor]). */
     private var snack: Snackbar? = null
     private var snackFor: Any? = null
@@ -203,6 +205,7 @@ class MainActivity : Activity() {
         super.onConfigurationChanged(newConfig)
         // An open overlay/dialog belongs to the old theme; close it and let the caller reopen it.
         val closing = overlay != null || dialog != null
+        menu?.dismiss()
         theme()
         if (closing) closeOverlay()
         render()
@@ -552,6 +555,32 @@ class MainActivity : Activity() {
         d.setOnDismissListener { if (dialog === d) dialog = null }
         dialog = d
         d.show()
+    }
+
+    /**
+     * Opens a row menu under its button, right edges aligned. Near the bottom of the screen it opens
+     * above the button, and where it fits neither way it takes the larger side and scrolls.
+     */
+    internal fun showMenu(popup: android.widget.PopupWindow, anchor: View) {
+        val gap = ui.dp(8)
+        val at = IntArray(2)
+        root.getLocationInWindow(at)
+        val left = at[0] + insetLeft + gap
+        val right = at[0] + root.width - insetRight - gap
+        val top = at[1] + insetTop + gap
+        val bottom = at[1] + root.height - insetBottom - gap
+        val width = popup.width.coerceAtMost(right - left)
+        popup.contentView.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        anchor.getLocationInWindow(at)
+        val place = MenuPlace.of(at[1], at[1] + anchor.height, popup.contentView.measuredHeight, top, bottom)
+        popup.width = width
+        popup.height = place.height
+        popup.setOnDismissListener { if (menu === popup) menu = null }
+        menu = popup
+        popup.showAtLocation(anchor, Gravity.NO_GRAVITY, (at[0] + anchor.width - width).coerceIn(left, right - width), place.y)
     }
 
     internal fun closeOverlay() {

@@ -291,12 +291,15 @@ object Overlays {
             materialMenu(a, anchor, r, idle, status, s)
             return
         }
-        val menu = ui.col().apply {
+        val menu = ui.col().apply { setPadding(0, ui.dp(4), 0, ui.dp(4)) }
+        // The menu scrolls when the screen has no room for all of it.
+        val scroll = ScrollView(a).apply {
             background = ui.rect(ui.p.panel, 6f, ui.p.border)
-            setPadding(0, ui.dp(4), 0, ui.dp(4))
+            ui.clipRounded(this, 6f)
             elevation = ui.dpf(10f)
+            addView(menu)
         }
-        val popup = PopupWindow(menu, ui.dp(220), ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+        val popup = PopupWindow(scroll, ui.dp(220), ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
             setBackgroundDrawable(ColorDrawable(0))
             elevation = ui.dpf(10f)
         }
@@ -319,7 +322,7 @@ object Overlays {
         item("Move to…", idle && s.moveTargets(r.iface).isNotEmpty()) { moveTo(a, r) }
         item("Remove route", idle) { a.removeRoute(r) }
         item("Forget", idle) { a.run("forget_route", JSONObject().put("iface", r.iface).put("app", r.app), r.name) }
-        popup.showAsDropDown(anchor, -ui.dp(172), 0)
+        a.showMenu(popup, anchor)
     }
 
     /** Material You: the same row actions in a Material popup menu. */

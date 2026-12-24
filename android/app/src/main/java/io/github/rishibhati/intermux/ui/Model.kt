@@ -406,6 +406,23 @@ object Words {
     }
 }
 
+/** Where a menu opens next to its button, in window pixels. */
+data class MenuPlace(val y: Int, val height: Int) {
+    companion object {
+        /** Under the button when all of it fits there, else above, else the larger side, cut to fit (it scrolls). */
+        fun of(anchorTop: Int, anchorBottom: Int, height: Int, top: Int, bottom: Int): MenuPlace {
+            val below = bottom - anchorBottom
+            val above = anchorTop - top
+            return when {
+                height <= below -> MenuPlace(anchorBottom, height)
+                height <= above -> MenuPlace(anchorTop - height, height)
+                below >= above -> MenuPlace(anchorBottom, below)
+                else -> MenuPlace(top, above)
+            }
+        }
+    }
+}
+
 /**
  * Shows each snapshot notice once (desktop rule): the first window ever treats notices already
  * there as history, and a counter that went backwards means the engine restarted it.
