@@ -89,6 +89,9 @@ jobs:
           size=$(stat -c %s app/build/outputs/apk/release/app-release.apk)
           [ "$size" -lt 12000000 ] || { echo "::error::the release APK is $size bytes, over 12 MB"; exit 1; }
 
+      - name: No test helpers in the release APK
+        run: android/screens/check-release.sh
+
       - name: Upload the APKs
         uses: actions/upload-artifact@v4
         with:
@@ -146,4 +149,52 @@ jobs:
         with:
           name: android-emulator-${{ matrix.api }}
           path: e2e-android-out
+          retention-days: 7
+
+  screens:
+    name: Screens on a ${{ matrix.device }}, ${{ matrix.look }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { device: phone, look: intermux, profile: pixel_6 }
+          - { device: phone, look: material, profile: pixel_6 }
+          - { device: tablet, look: both, profile: pixel_tablet }
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download the APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: InterMux-Android
+          path: apk
+
+      - name: Allow KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Go through the app
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: ${{ matrix.profile }}
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          script: python3 android/screens/screens.py --apk apk/debug/app-debug.apk --look ${{ matrix.look }} --device ${{ matrix.device }} --minutes 27
+
+      - name: Upload the pictures and the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens-${{ matrix.device }}-${{ matrix.look }}
+          path: screens-out
           retention-days: 7

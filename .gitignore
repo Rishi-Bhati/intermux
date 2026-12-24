@@ -46,6 +46,7 @@ android/signing.properties
 *.jks
 *.keystore
 e2e-android-out/
+screens-out/
 
 # Notes, plans, handoffs, checkpoints and test media stay local. Never on GitHub.
 docs/
