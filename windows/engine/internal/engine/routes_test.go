@@ -362,3 +362,56 @@ func TestReviveRoutes(t *testing.T) {
 }
 
 var _ = netip.Addr{}
+
+// Windows removes the default route of a VPN adapter together with the adapter. A route has to work
+// again when the VPN reconnects, whether the adapter comes back as a new one or as the same one.
+func TestVPNDefaultRouteIsAddedAgainWhenTheAdapterReturns(t *testing.T) {
+	eng, np, _ := watchFixture(t)
+	vpn := &fakeVPNRouter{}
+	eng.vpnRouter = vpn
+	eng.tunOpener = func(tun.Config) (tun.Device, error) { return newFakeTUNDev(), nil }
+	eng.wintunEnabled = true // without StartWintun, so no background watcher runs
+	ethernet := np.list[0]
+	adapter := nics.NICInfo{Name: "VPN", IfIndex: 30, LUID: 130, Kind: nics.KindVPN, Up: true, Bindable: true}
+	np.list = []nics.NICInfo{ethernet, adapter}
+	expect := func(step string, added, removed int) {
+		t.Helper()
+		if len(vpn.added) != added || len(vpn.removed) != removed {
+			t.Fatalf("%s: added=%v removed=%v, want %d and %d", step, vpn.added, vpn.removed, added, removed)
+		}
+	}
+
+	if _, err := eng.PinExe(`C:\Apps\chat.exe`, "VPN", sidA, DefaultRouteFlags()); err != nil {
+		t.Fatal(err)
+	}
+	adapter.DefaultRoute = true
+	np.list = []nics.NICInfo{ethernet, adapter}
+	eng.WatchNetworks()
+	expect("pinned", 1, 0)
+
+	// The adapter disappears and a new one with the same name appears.
+	np.list = []nics.NICInfo{ethernet}
+	eng.WatchNetworks()
+	if !eng.Status()["pins"].([]PinRecord)[0].Waiting {
+		t.Fatal("the pin should wait for its network")
+	}
+	adapter.IfIndex, adapter.LUID, adapter.DefaultRoute = 31, 131, false
+	np.list = []nics.NICInfo{ethernet, adapter}
+	eng.WatchNetworks()
+	expect("new adapter", 2, 1)
+	if vpn.removed[0] != "130:0.0.0.0/0" {
+		t.Fatalf("the old adapter's route should be cleared: %v", vpn.removed)
+	}
+	if eng.Status()["pins"].([]PinRecord)[0].Waiting {
+		t.Fatal("the pin should be restored")
+	}
+
+	// It reconnects between two passes of the watcher: only the default route is lost.
+	eng.WatchNetworks()
+	expect("same adapter without its route", 3, 1)
+
+	if _, err := eng.UnpinExe(`C:\Apps\chat.exe`, sidA); err != nil {
+		t.Fatal(err)
+	}
+	expect("unpinned", 3, 2)
+}

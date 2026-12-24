@@ -465,22 +465,25 @@ func (e *Engine) WatchNetworks() {
 		add(p.ID, p.Iface, p.RouteFlags)
 	}
 	e.mu.RUnlock()
-	vpnSync := e.vpnSyncPending.Swap(false)
+
+	// A VPN adapter that came back has lost the default route it was given, even when it was gone
+	// too briefly for its routes to wait. Add it before anything resumes.
+	ensured := false
+	for _, r := range routes {
+		if n, ok := byName[strings.ToLower(r.Iface)]; ok && n.Up && n.Bindable && !n.DefaultRoute {
+			_ = e.ensureVPNRoutesForNIC(n)
+			ensured = true
+		}
+	}
 
 	acts := DecideNetwork(routes, wn)
 	for _, act := range acts {
 		e.applyWatchAction(act, byName)
 	}
-	if vpnSync {
-		// Routes reloaded at start: add the VPN default routes their adapters need.
-		for _, r := range routes {
-			if n, ok := byName[strings.ToLower(r.Iface)]; ok && n.Up && n.Bindable {
-				_ = e.ensureVPNRoutesForNIC(n)
-			}
-		}
+	if ensured || len(acts) > 0 {
+		e.cleanupUnusedVPNRoutes()
 	}
 	if len(acts) > 0 {
-		e.cleanupUnusedVPNRoutes()
 		dns.Flush()
 	}
 	e.saveState()
