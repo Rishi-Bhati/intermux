@@ -12,11 +12,16 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Protected DACL granting Full Access only to SYSTEM (SY) and Builtin Administrators (BA).
-const journalSDDL = "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
+// Protected DACLs granting Full Access only to SYSTEM (SY) and Builtin Administrators (BA). The
+// folder's must be inheritable: without that the files below it (engine.log) end up with an empty
+// DACL, which nobody can open.
+const (
+	journalSDDL    = "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
+	journalDirSDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+)
 
-func journalSecurityDescriptor() (*windows.SECURITY_DESCRIPTOR, error) {
-	sd, err := windows.SecurityDescriptorFromString(journalSDDL)
+func journalSecurityDescriptor(sddl string) (*windows.SECURITY_DESCRIPTOR, error) {
+	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return nil, fmt.Errorf("journal SDDL invalid: %w", err)
 	}
@@ -27,7 +32,7 @@ func ensureSecureDirPlatform(dir string) error {
 	if dir == "" || dir == "." {
 		return nil
 	}
-	sd, err := journalSecurityDescriptor()
+	sd, err := journalSecurityDescriptor(journalDirSDDL)
 	if err != nil {
 		return err
 	}
@@ -53,7 +58,7 @@ func ensureSecureDirPlatform(dir string) error {
 }
 
 func writeAtomicPlatform(path string, data []byte) error {
-	sd, err := journalSecurityDescriptor()
+	sd, err := journalSecurityDescriptor(journalSDDL)
 	if err != nil {
 		return err
 	}
