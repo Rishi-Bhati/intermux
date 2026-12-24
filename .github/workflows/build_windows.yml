@@ -3,10 +3,11 @@ name: Build InterMux Windows
 # One file, InterMux.exe: the Rune window, the bridge, setup, and the embedded Go engine.
 on:
   push:
-    branches: [main, feat/windows-v3]
+    branches: [main, feat/windows-v3, "ci-**"]
     paths:
       - "windows/**"
       - "rust/intermux-ui/**"
+      - "rust/intermux-common/**"
       - "scripts/**"
       - ".github/workflows/build_windows.yml"
     tags: ["windows-v*"]
@@ -76,7 +77,48 @@ jobs:
         shell: pwsh
         run: ./scripts/pipe-ping.ps1
 
-      - name: Smoke test, uninstall removes the service
+      - name: Smoke test, the tray
+        shell: pwsh
+        run: |
+          $exe = "$env:ProgramFiles\InterMux\InterMux.exe"
+          Add-Type -Namespace Smoke -Name Win -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);'
+          function Get-TrayWindow { [Smoke.Win]::FindWindow("InterMuxTray", [NullString]::Value) }
+          function Start-Tray {
+            $p = Start-Process -FilePath $exe -ArgumentList "--tray" -PassThru
+            $null = $p.Handle   # keeps the exit code readable
+            foreach ($i in 1..20) { if ((Get-TrayWindow) -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 500 }
+            if ($p.HasExited) { throw "the tray exited with $($p.ExitCode)" }
+            if ((Get-TrayWindow) -eq [IntPtr]::Zero) { throw "the tray made no window" }
+            $p
+          }
+          if (-not (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\InterMux tray.lnk")) { throw "no Start menu entry for the tray" }
+
+          $tray = Start-Tray
+          $second = Start-Process -FilePath $exe -ArgumentList "--tray" -PassThru
+          $null = $second.Handle
+          if (-not $second.WaitForExit(10000)) { throw "a second tray kept running" }
+          if ($second.ExitCode -ne 0 -or $tray.HasExited) { throw "the second tray did not leave the first alone" }
+          Start-Sleep -Seconds 10
+          $tray.Refresh()
+          if ($tray.HasExited) { throw "the tray exited with $($tray.ExitCode)" }
+          Write-Host ("tray: {0:N1} MB private, {1:N2} s CPU after {2:N0} s" -f ($tray.PrivateMemorySize64 / 1MB), $tray.TotalProcessorTime.TotalSeconds, ((Get-Date) - $tray.StartTime).TotalSeconds)
+
+          # Closing it ends the process.
+          $null = [Smoke.Win]::PostMessage((Get-TrayWindow), 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+          if (-not $tray.WaitForExit(10000)) { throw "the tray did not close" }
+          if ($tray.ExitCode -ne 0) { throw "the tray closed with $($tray.ExitCode)" }
+
+          # Setup over a running tray (an update) closes it and succeeds.
+          $tray = Start-Tray
+          $p = Start-Process -FilePath (Resolve-Path ./dist/InterMux.exe).Path -ArgumentList "--setup" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "setup over a running tray exited with $($p.ExitCode)" }
+          if (-not $tray.WaitForExit(5000)) { throw "setup left the old tray running" }
+
+          # For the uninstall step: a running tray, and what "Start at sign-in" writes.
+          $null = Start-Tray
+          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "InterMux tray" -Value "`"$exe`" --tray"
+
+      - name: Smoke test, uninstall removes the service and the tray
         shell: pwsh
         run: |
           $exe = "$env:ProgramFiles\InterMux\InterMux.exe"
@@ -84,6 +126,10 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "uninstall exited with $($p.ExitCode)" }
           sc.exe query InterMuxEngine | Out-Null
           if ($LASTEXITCODE -eq 0) { throw "the InterMuxEngine service still exists" }
+          if (Get-CimInstance Win32_Process -Filter "Name='InterMux.exe'" | Where-Object CommandLine -Match '--tray') { throw "the tray still runs" }
+          $run = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue
+          if ($run.PSObject.Properties.Name -contains "InterMux tray") { throw "the tray's sign-in entry still exists" }
+          if (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\InterMux tray.lnk") { throw "the tray's Start menu entry still exists" }
           # sc.exe exits 1060 when the service is gone; that is the expected result here.
           exit 0
 

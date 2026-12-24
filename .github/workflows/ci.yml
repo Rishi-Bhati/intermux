@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, "ci-**"]
 
 permissions:
   contents: read
@@ -65,10 +65,12 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Run Cargo test
+        if: ${{ !cancelled() }}   # also when the formatting check failed
         working-directory: rust
         run: cargo test --locked
 
       - name: Run Clippy
+        if: ${{ !cancelled() }}   # also when the formatting check failed
         working-directory: rust
         run: cargo clippy --locked --all-targets -- -D warnings
 
@@ -91,9 +93,11 @@ jobs:
         run: cargo +1.100.0 fmt --manifest-path rust/intermux-ui/Cargo.toml --check
 
       - name: Run Clippy
+        if: ${{ !cancelled() }}   # also when the formatting check failed
         run: cargo +1.100.0 clippy --locked --manifest-path rust/intermux-ui/Cargo.toml --all-targets -- -D warnings
 
       - name: Run Rune tests
+        if: ${{ !cancelled() }}   # also when the formatting check failed
         run: xvfb-run -a cargo +1.100.0 test --locked --manifest-path rust/intermux-ui/Cargo.toml
 
       - name: Render the desktop dashboard
