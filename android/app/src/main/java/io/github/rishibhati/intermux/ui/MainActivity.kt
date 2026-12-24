@@ -100,6 +100,8 @@ class MainActivity : Activity() {
     private val scrolls = HashMap<String, Int>()
     private var current: ScrollView? = null
     private var currentScrollKey = ""
+    /** [current] shows its saved position. */
+    private var placed = false
     /** Updates rates and graphs in place when only the traffic numbers changed. */
     internal val rateUpdaters = ArrayList<(Snap) -> Unit>()
     private var pendingRender = false
@@ -397,8 +399,8 @@ class MainActivity : Activity() {
             return
         }
         pendingRender = false
-        // A page redrawn before its first layout has not gone back to its place yet: keep the saved one.
-        current?.let { if (it.isLaidOut) scrolls[currentScrollKey] = it.scrollY }
+        // A page redrawn before it went back to its place keeps the saved one.
+        current?.let { if (placed) scrolls[currentScrollKey] = it.scrollY }
         rateUpdaters.clear()
         // Details for something that went away closes.
         val s = snap
@@ -458,7 +460,11 @@ class MainActivity : Activity() {
         current = scroll
         currentScrollKey = key
         val y = scrolls[key] ?: 0
-        if (y > 0) scroll.post { scroll.scrollTo(0, y) }
+        placed = y == 0
+        if (y > 0) scroll.post {
+            scroll.scrollTo(0, y)
+            if (current === scroll) placed = true
+        }
         updateBack()
         root.requestApplyInsets()
         if (ui.p.material) syncSnack(bottomBar) else if (snack != null) { snack?.dismiss(); snack = null; snackFor = null }
