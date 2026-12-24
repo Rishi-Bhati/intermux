@@ -33,6 +33,7 @@ The site lives in `website/` inside the main InterMux repository. The repository
 |------|----------|---------|
 | `SITE_URL` | Optional | Public production URL. Defaults to `https://intermux.me`. Used for canonical and share-card URLs and for the short `https://intermux.me/install.sh` commands. |
 | `GITHUB_TOKEN` | Optional | A GitHub token with public repository read access. Raises the API rate limit and enables the star-history chart. Without it the footer falls back to the bundled snapshot. |
+| `NEXT_PUBLIC_BYDEL_PROJECT_URL` | Optional | The InterMux project on the Bydel mailing-list server (`https://bydel.rishi.website/p/intermux`). While unset, the site shows no newsletter form. It is read at build time, so redeploy after changing it. |
 
 If `SITE_URL` is unset, the site uses `https://intermux.me`. Set it only for previews or a different domain.
 

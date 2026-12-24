@@ -50,3 +50,11 @@ export const SOURCE_STEPS = [
   "cd intermux",
   "sudo ./install.sh",
 ];
+
+/**
+ * The InterMux project on the Bydel mailing-list server, such as https://bydel.example.com/p/intermux.
+ * While NEXT_PUBLIC_BYDEL_PROJECT_URL is unset the site shows no sign-up form.
+ */
+export const NEWSLETTER_PROJECT_URL = (process.env.NEXT_PUBLIC_BYDEL_PROJECT_URL ?? "").trim().replace(/\/+$/, "");
+export const NEWSLETTER_URL = "/newsletter";
+export const PRIVACY_URL = "/privacy";

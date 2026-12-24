@@ -59,6 +59,17 @@
   font-variant-numeric: tabular-nums;
 }
 
+.newsletter {
+  margin-top: clamp(36px, 6vh, 56px);
+  max-width: 440px;
+}
+
+.newsletter h3 {
+  margin: 0 0 12px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
 .columns {
   margin-top: clamp(48px, 8vh, 80px);
   display: grid;

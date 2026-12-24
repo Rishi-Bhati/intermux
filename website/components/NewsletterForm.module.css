@@ -1,0 +1,94 @@
+.form {
+  max-width: 560px;
+}
+
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.input {
+  flex: 1 1 200px;
+  min-width: 0;
+  height: 46px;
+  padding: 0 14px;
+  border: 1px solid var(--line-hi);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  /* 16px keeps phones from zooming in on focus. */
+  font: inherit;
+  font-size: 16px;
+}
+
+.input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.input[aria-invalid="true"] {
+  border-color: var(--amber);
+}
+
+/* Bots fill this in; people never see it. */
+.trap {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+}
+
+.error {
+  margin: 10px 0 0;
+  font-size: 14px;
+  color: var(--amber);
+}
+
+.error:empty {
+  display: none;
+}
+
+.error a,
+.note a {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.note {
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.done {
+  max-width: 560px;
+  padding: 16px 18px;
+  border: 1px solid var(--line-hi);
+  border-radius: var(--radius);
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+
+.done strong {
+  font-weight: 600;
+}
+
+.done p {
+  margin: 4px 0 0;
+  font-size: 15px;
+  color: var(--muted);
+}
+
+.again {
+  margin-top: 10px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 14px;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}

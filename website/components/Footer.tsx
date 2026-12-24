@@ -1,10 +1,11 @@
 import { Download, GitCommitHorizontal, GitFork, Star } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { DOCS_URL, GITHUB_URL, GUIDES_URL } from "@/lib/config";
+import { DOCS_URL, GITHUB_URL, GUIDES_URL, NEWSLETTER_PROJECT_URL, PRIVACY_URL } from "@/lib/config";
 import { getRepoData } from "@/lib/github";
 import HistoryChart from "./HistoryChart";
 import Logo from "./Logo";
+import NewsletterForm from "./NewsletterForm";
 import styles from "./Footer.module.css";
 
 const REPORT_URL =
@@ -46,6 +47,13 @@ export default async function Footer() {
             Star on GitHub
             <span className={styles.starCount}>{NUMBER.format(data.stats.stars)}</span>
           </a>
+
+          {NEWSLETTER_PROJECT_URL && (
+            <section className={styles.newsletter} aria-labelledby="footer-newsletter">
+              <h3 id="footer-newsletter">Hear about new versions</h3>
+              <NewsletterForm projectUrl={NEWSLETTER_PROJECT_URL} compact />
+            </section>
+          )}
 
           <nav className={styles.columns} aria-label="Footer">
             <div className={styles.column}>
@@ -90,6 +98,9 @@ export default async function Footer() {
                 </li>
                 <li>
                   <a href={file("license")}>MIT license</a>
+                </li>
+                <li>
+                  <Link href={PRIVACY_URL}>Privacy</Link>
                 </li>
               </ul>
             </div>

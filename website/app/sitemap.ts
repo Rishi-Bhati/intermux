@@ -1,5 +1,5 @@
 import type { MetadataRoute } from "next";
-import { SITE_URL } from "@/lib/config";
+import { NEWSLETTER_PROJECT_URL, SITE_URL } from "@/lib/config";
 
 const LAST_UPDATED = "2026-12-05";
 
@@ -31,5 +31,9 @@ export default function sitemap(): MetadataRoute.Sitemap {
       priority: 0.9,
       images: [`${SITE_URL}/docs/opengraph-image`],
     },
+    ...(NEWSLETTER_PROJECT_URL
+      ? [{ url: `${SITE_URL}/newsletter`, changeFrequency: "yearly" as const, priority: 0.4 }]
+      : []),
+    { url: `${SITE_URL}/privacy`, changeFrequency: "yearly", priority: 0.2 },
   ];
 }
