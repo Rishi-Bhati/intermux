@@ -156,7 +156,9 @@ jobs:
 
           # For the uninstall step: a running tray, and what "Start at sign-in" writes.
           $null = Start-Tray
-          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "InterMux tray" -Value "`"$exe`" --tray"
+          $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          if (-not (Test-Path $run)) { $null = New-Item $run -Force }   # a fresh profile has no such key
+          Set-ItemProperty $run -Name "InterMux tray" -Value "`"$exe`" --tray"
 
       # The window waits for its bridge's output to end. A tray that the bridge started again after
       # setup must not hold that pipe open.
