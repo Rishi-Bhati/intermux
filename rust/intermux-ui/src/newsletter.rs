@@ -40,6 +40,12 @@ const CHECK_EVERY: Duration = Duration::from_secs(30);
 /// client spaces the attempts itself, but not the two other requests it makes each time.
 const RETRY_TICK: Duration = Duration::from_secs(15 * 60);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+/// What opens a page on Linux: the first that works.
+#[cfg(not(windows))]
+const OPENERS: &[&[&str]] = &[&["xdg-open"], &["gio", "open"]];
+/// An opener that ran this long has handed the page over, whatever it says when it ends.
+#[cfg(not(windows))]
+const HANDED_OVER: Duration = Duration::from_secs(5);
 /// How long a closing window waits for Subscribe or Cancel; what is not done by then stays saved
 /// for the next start. A new window waits 10 s for this process, so this must stay well below.
 const CLOSE_GRACE: Duration = Duration::from_secs(3);
@@ -64,6 +70,8 @@ pub enum Stage {
 pub struct Newsletter {
     tx: Option<Sender<Command>>,
     pub(crate) intents: Arc<Intents>,
+    /// Reaches the window from the thread that waits for the browser to open.
+    window: Option<AppHandle<State>>,
     pub stage: Stage,
     /// The rules allow asking: open list, not answered before, long enough ago.
     pub may_ask: bool,
@@ -214,7 +222,8 @@ struct Desk {
     http: Arc<dyn HttpClient>,
     client: Bydel,
     intents: Arc<Intents>,
-    open: fn(&str),
+    /// The server's check, to be opened in the browser once the window knows of it.
+    check_page: Option<String>,
 }
 
 impl Desk {
@@ -223,7 +232,6 @@ impl Desk {
         storage: Arc<dyn Storage>,
         http: Arc<dyn HttpClient>,
         intents: Arc<Intents>,
-        open: fn(&str),
     ) -> Self {
         let mut desk = Self {
             url: url.into(),
@@ -231,7 +239,7 @@ impl Desk {
             storage,
             http,
             intents,
-            open,
+            check_page: None,
         };
         match desk.intents.waiting() {
             // Left from the last run. It comes before anything is sent, and needs no network.
@@ -334,7 +342,7 @@ impl Desk {
             SubscribeResult::ChallengeRequired {
                 challenge_url: Some(url),
             } => {
-                (self.open)(&url);
+                self.check_page = Some(url);
                 Answer::Accepted
             }
             SubscribeResult::ChallengeRequired { challenge_url: None } => Answer::Refused(explain("")),
@@ -405,9 +413,11 @@ impl Worker {
         let (tx, commands) = mpsc::channel();
         let (stop, stopped) = mpsc::channel();
         let shared = Arc::clone(&intents);
+        let window = handle.clone();
         handle.update(move |state, _| {
             state.newsletter.tx = Some(tx);
             state.newsletter.intents = shared;
+            state.newsletter.window = Some(window);
         });
         let shared = Arc::clone(&intents);
         thread::Builder::new()
@@ -415,10 +425,11 @@ impl Worker {
             .spawn(move || {
                 let storage = PrivateFile::open(path);
                 let http = bydel_client::UreqClient::with_timeout(HTTP_TIMEOUT);
-                let desk = Desk::new(&url, Arc::new(storage), Arc::new(http), shared, open_url);
-                serve(desk, &commands, &stopped, |update| {
+                let desk = Desk::new(&url, Arc::new(storage), Arc::new(http), shared);
+                let report = |update| {
                     handle.update_if(move |state, _| state.newsletter_update(update, Instant::now()));
-                });
+                };
+                serve(desk, &commands, &stopped, report, |url| open_for(url, Some(handle.clone())));
             })
             .ok()?;
         Some(Self {
@@ -438,7 +449,13 @@ impl Drop for Worker {
     }
 }
 
-fn serve(mut desk: Desk, commands: &Receiver<Command>, stopped: &Receiver<()>, report: impl Fn(Update)) {
+fn serve(
+    mut desk: Desk,
+    commands: &Receiver<Command>,
+    stopped: &Receiver<()>,
+    report: impl Fn(Update),
+    open: impl Fn(&str),
+) {
     let left_over = desk.intents.waiting().is_some();
     // The saved state first: it needs no request.
     let first = desk.update(None);
@@ -466,6 +483,10 @@ fn serve(mut desk: Desk, commands: &Receiver<Command>, stopped: &Receiver<()>, r
         let update = desk.run(command);
         stage = update.stage;
         report(update);
+        // After the report, so that "could not open" is the last word.
+        if let Some(url) = desk.check_page.take() {
+            open(&url);
+        }
     }
 }
 
@@ -488,26 +509,54 @@ pub fn manage_page() -> String {
     page(&project_url(), "manage")
 }
 
-/// Opens a page in the default browser.
-pub fn open_url(url: &str) {
+/// Opens a page in the default browser; the window says so when that failed.
+fn open_for(url: &str, window: Option<AppHandle<State>>) {
+    open_url(url, move |words| {
+        if let Some(window) = window {
+            window.update(move |state, _| state.status = Some((words, true)));
+        }
+    });
+}
+
+/// The page to type in by hand. The rest of a longer address only fills in the form.
+fn could_not_open(url: &str) -> String {
+    let page = url.split('?').next().unwrap_or(url);
+    format!("Could not open your browser. Open this page yourself: {page}")
+}
+
+fn open_url(url: &str, failed: impl FnOnce(String) + Send + 'static) {
     if !web_url(url) {
         return;
     }
     #[cfg(windows)]
-    let _ = crate::win::shell::open(Path::new(url));
-    #[cfg(not(windows))]
-    {
-        use std::process::{Command, Stdio};
-        let child = Command::new("xdg-open")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        if let Ok(mut child) = child {
-            thread::spawn(move || child.wait());
-        }
+    if crate::win::shell::open(Path::new(url)).is_err() {
+        failed(could_not_open(url));
     }
+    #[cfg(not(windows))]
+    open_with(OPENERS, url, failed);
+}
+
+/// Tries each opener on a thread of its own: one may run as long as the browser it starts.
+#[cfg(not(windows))]
+fn open_with(openers: &'static [&'static [&'static str]], url: &str, failed: impl FnOnce(String) + Send + 'static) {
+    use std::process::{Command, Stdio};
+    let url = url.to_string();
+    thread::spawn(move || {
+        let opened = openers.iter().any(|opener| {
+            let started = Instant::now();
+            Command::new(opener[0])
+                .args(&opener[1..])
+                .arg(&url)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success() || started.elapsed() > HANDED_OVER)
+        });
+        if !opened {
+            failed(could_not_open(&url));
+        }
+    });
 }
 
 // ---- the window's side ------------------------------------------------------------------------
@@ -524,6 +573,10 @@ impl State {
         if let Some(tx) = &self.newsletter.tx {
             let _ = tx.send(command);
         }
+    }
+
+    pub fn newsletter_open(&self, url: &str) {
+        open_for(url, self.newsletter.window.clone());
     }
 
     /// InterMux has shown what it does, and this release has not asked yet.
@@ -804,8 +857,6 @@ mod tests {
         }
     }
 
-    static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
     fn desk_on(storage: &MemoryStorage) -> (Desk, Arc<Server>) {
         desk_with(storage, &Arc::default())
     }
@@ -813,14 +864,7 @@ mod tests {
     /// A start of the window: the client's file and the saved intent are what the last run left.
     fn desk_with(storage: &MemoryStorage, intents: &Arc<Intents>) -> (Desk, Arc<Server>) {
         let server = Arc::new(Server::default());
-        let open = |url: &str| OPENED.lock().unwrap().push(url.into());
-        let desk = Desk::new(
-            PROJECT_URL,
-            Arc::new(storage.clone()),
-            server.clone(),
-            Arc::clone(intents),
-            open,
-        );
+        let desk = Desk::new(PROJECT_URL, Arc::new(storage.clone()), server.clone(), Arc::clone(intents));
         (desk, server)
     }
 
@@ -849,7 +893,7 @@ mod tests {
         }
         drop(tx);
         let reports = Mutex::new(Vec::new());
-        serve(desk, &waiting, &stopped, |update| reports.lock().unwrap().push(update));
+        serve(desk, &waiting, &stopped, |update| reports.lock().unwrap().push(update), |_| {});
         reports.into_inner().unwrap()
     }
 
@@ -1057,10 +1101,11 @@ mod tests {
         tx.send(Command::Act).unwrap();
         drop((stop, tx));
         let reports = Mutex::new(Vec::new());
-        serve(desk, &commands, &stopped, |update| {
+        let report = |update| {
             reports.lock().unwrap().push(update);
             intents.save(&you());
-        });
+        };
+        serve(desk, &commands, &stopped, report, |_| {});
         assert_eq!(server.paths(), ["/v1/subscribe"]);
         assert_eq!(reports.into_inner().unwrap().last().unwrap().stage, Stage::Queued);
     }
@@ -1072,12 +1117,55 @@ mod tests {
         server.say(403, json!({"ok": false, "error": "challenge_required", "challenge_url": page}));
         let update = subscribe(&mut desk);
         assert_eq!((update.stage, update.answer), (Stage::Browser, Some(Answer::Accepted)));
+        assert_eq!(desk.check_page.take(), Some(page));
         server.say(
             403,
             json!({"ok": false, "error": "challenge_required", "challenge_url": "https://evil.example/x"}),
         );
         assert!(matches!(subscribe(&mut desk).answer, Some(Answer::Refused(_))));
-        assert_eq!(*OPENED.lock().unwrap(), [page]);
+        assert_eq!(desk.check_page, None);
+    }
+
+    #[test]
+    fn the_check_opens_after_the_window_knows_of_it() {
+        let intents = Arc::<Intents>::default();
+        intents.save(&you());
+        let (desk, server) = desk_with(&MemoryStorage::new(), &intents);
+        let page = format!("{PROJECT_URL}/subscribe");
+        server.say(403, json!({"ok": false, "error": "challenge_required", "challenge_url": page}));
+        let (tx, commands) = mpsc::channel();
+        let (_stop, stopped) = mpsc::channel();
+        drop(tx);
+        let seen = Mutex::new(Vec::new());
+        serve(
+            desk,
+            &commands,
+            &stopped,
+            |update| seen.lock().unwrap().push(format!("{:?}", update.stage)),
+            |url| seen.lock().unwrap().push(url.into()),
+        );
+        assert_eq!(seen.into_inner().unwrap(), ["Queued", "Browser", page.as_str()]);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_page_that_cannot_open_is_named() {
+        let words = |openers| {
+            let (tx, said) = mpsc::channel();
+            open_with(openers, "https://example.com/subscribe?email=you", move |words| {
+                let _ = tx.send(words);
+            });
+            // Nothing was said once the closure is gone.
+            said.recv().ok()
+        };
+        assert_eq!(OPENERS, [&["xdg-open"][..], &["gio", "open"]]);
+        let page = "https://example.com/subscribe";
+        assert_eq!(
+            words(&[&["/nowhere/xdg-open"], &["false"]]).unwrap(),
+            format!("Could not open your browser. Open this page yourself: {page}")
+        );
+        assert_eq!(words(&[&["/nowhere/xdg-open"], &["false"], &["true", "open"]]), None);
+        assert_eq!(words(&[&["true"], &["/nowhere/gio"]]), None);
     }
 
     #[test]
@@ -1417,7 +1505,6 @@ mod tests {
                 Arc::new(PrivateFile::open(path.clone())),
                 Arc::new(bydel_client::UreqClient::with_timeout(HTTP_TIMEOUT)),
                 Arc::new(Intents(PrivateFile::open(dir.join("newsletter-intent.json")))),
-                |_| {},
             )
         };
         let mut first = desk();

@@ -46,9 +46,9 @@ fn link(key: &str, label: &str, url: &'static str) -> El {
         true,
     )
     .role("link")
-    .on_press_tx(move |_: &mut State, tx| {
+    .on_press_tx(move |s: &mut State, tx| {
         tx.live_only();
-        newsletter::open_url(url);
+        s.newsletter_open(url);
     })
 }
 
@@ -224,7 +224,7 @@ pub(super) fn settings_card(state: &State) -> El {
                 "Open sign-up page",
                 Button::Quiet,
                 !cancelling,
-                |s| newsletter::open_url(&s.newsletter.sign_up_page),
+                |s| s.newsletter_open(&s.newsletter.sign_up_page),
             ))
             .child(another())
             .child(cancel()),
@@ -233,7 +233,7 @@ pub(super) fn settings_card(state: &State) -> El {
             "How to unsubscribe",
             Button::Quiet,
             true,
-            |_| newsletter::open_url(&newsletter::manage_page()),
+            |s| s.newsletter_open(&newsletter::manage_page()),
         )),
         _ => row().child(another()),
     })
