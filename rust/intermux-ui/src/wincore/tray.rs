@@ -357,11 +357,17 @@ pub fn balloon(summary: &str, body: &str) -> (String, String) {
 /// Paints the "needs attention" dot of the Linux tray over a square BGRA image, bottom right.
 pub fn attention_dot(bgra: &mut [u8], size: usize) {
     let scale = size as f32 / 16.0;
-    for (index, pixel) in bgra.chunks_exact_mut(4).take(size * size).enumerate() {
+    for (index, pixel) in bgra
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .take(size * size)
+        .enumerate()
+    {
         let (x, y) = ((index % size) as f32 + 0.5, (index / size) as f32 + 0.5);
         let (dx, dy) = (x / scale - 12.0, y / scale - 12.0);
         if dx * dx + dy * dy <= 16.0 {
-            pixel.copy_from_slice(&[11, 158, 245, 255]);
+            *pixel = [11, 158, 245, 255];
         }
     }
 }
@@ -697,7 +703,7 @@ mod tests {
             tooltip(&view),
             "InterMux — 2 apps routed\nEthernet  ↓ 0 B/s  ↑ 0 B/s\nWi-Fi  ↓ 2.0 KB/s  ↑ 1.0 KB/s  · 3 apps"
         );
-        view.tooltip = vec!["a network with a long name  ↓ 0 B/s  ↑ 0 B/s"; 6].join("\n");
+        view.tooltip = ["a network with a long name  ↓ 0 B/s  ↑ 0 B/s"; 6].join("\n");
         let text = tooltip(&view);
         assert!(units(&text) <= 127 && text.ends_with("\n…"), "{text}");
         assert_eq!(
