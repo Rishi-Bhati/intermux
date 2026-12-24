@@ -474,9 +474,9 @@ do_install() {
     fi
 
     if [ -n "$_pw_flag" ]; then
-        as_root bash "$_dir/install.sh" "$_pw_flag" || die "install.sh failed (see the messages above)."
+        as_root env INTERMUX_INSTALL_METHOD=script bash "$_dir/install.sh" "$_pw_flag" || die "install.sh failed (see the messages above)."
     else
-        as_root bash "$_dir/install.sh" || die "install.sh failed (see the messages above)."
+        as_root env INTERMUX_INSTALL_METHOD=script bash "$_dir/install.sh" || die "install.sh failed (see the messages above)."
     fi
 
     printf '\n'

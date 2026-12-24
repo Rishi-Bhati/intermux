@@ -62,6 +62,8 @@ package() {
     chmod 755 "$pkgdir/usr/lib/intermux/intermux"
     install -Dm755 "$src/packaging/linux/intermux-passwordless" "$pkgdir/usr/lib/intermux/intermux-passwordless"
 
+    echo aur > "$pkgdir/usr/lib/intermux/install_method"
+
     install -dm755 "$pkgdir/usr/bin"
     ln -s /usr/lib/intermux/intermux "$pkgdir/usr/bin/intermux"
 
