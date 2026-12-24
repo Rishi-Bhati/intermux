@@ -7,6 +7,7 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.BaseAdapter
@@ -344,9 +345,22 @@ object Overlays {
         a.newsForm = ::show
         // The user pressed Subscribe to type an address.
         email.setSelection(email.length())
-        email.postDelayed({
-            if (email.requestFocus()) a.getSystemService(InputMethodManager::class.java)?.showSoftInput(email, 0)
-        }, 150)
+        email.postDelayed({ if (email.isAttachedToWindow) openKeyboard(email) }, 150)
+    }
+
+    /** Android ignores the request while a new dialog's window does not have the focus yet. */
+    private fun openKeyboard(field: EditText) {
+        if (field.hasWindowFocus()) {
+            if (field.requestFocus()) field.context.getSystemService(InputMethodManager::class.java)?.showSoftInput(field, 0)
+            return
+        }
+        field.viewTreeObserver.addOnWindowFocusChangeListener(object : ViewTreeObserver.OnWindowFocusChangeListener {
+            override fun onWindowFocusChanged(hasFocus: Boolean) {
+                if (!hasFocus) return
+                field.viewTreeObserver.removeOnWindowFocusChangeListener(this)
+                field.post { openKeyboard(field) }
+            }
+        })
     }
 
     private fun EditText.doAfter(act: (String) -> Unit) = addTextChangedListener(object : TextWatcher {
