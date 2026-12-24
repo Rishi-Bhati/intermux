@@ -79,6 +79,8 @@ pub struct Newsletter {
     pub email: TextEdit,
     pub name: TextEdit,
     pub error: Option<String>,
+    /// The list's sign-up form in the browser, tied to this copy so it learns how that ended.
+    pub sign_up_page: String,
     /// The address just sent, for the message; it is not saved anywhere.
     sent_to: String,
     checked: Option<Instant>,
@@ -149,6 +151,7 @@ pub struct Update {
     pub stage: Stage,
     pub may_ask: bool,
     pub answer: Option<Answer>,
+    pub sign_up_page: String,
 }
 
 /// "3.0" for 3.0.0-beta.2: the window asks at most once per such release.
@@ -291,6 +294,7 @@ impl Desk {
             stage,
             may_ask,
             answer,
+            sign_up_page: page(&self.url, &format!("subscribe?from=app&install_id={}", self.client.install_id())),
         }
     }
 
@@ -327,8 +331,8 @@ impl Desk {
         }
     }
 
-    /// Takes a waiting sign-up out of the client's file, address included. Doing it twice, after
-    /// a crash in between, changes nothing more.
+    /// Takes a waiting sign-up out of the client's file, address included, and gives up on a check
+    /// in the browser. Doing it twice, after a crash in between, changes nothing more.
     fn cancel(&mut self) -> Answer {
         let mut saved = self.saved();
         if let Some(queue) = saved["queue"].as_array_mut() {
@@ -339,10 +343,11 @@ impl Desk {
                     Value::Null => "not_asked".into(),
                     previous => previous,
                 };
-                self.storage.set(&saved.to_string());
-                self.client = Self::client(&self.url, &self.storage, &self.http);
             }
         }
+        saved["challenge_pending"] = false.into();
+        self.storage.set(&saved.to_string());
+        self.client = Self::client(&self.url, &self.storage, &self.http);
         // Whoever cancels has answered: don't bring the card back.
         self.client.prompt().later();
         match self.client.state() {
@@ -461,9 +466,14 @@ fn project_url() -> String {
     std::env::var(URL_OVERRIDE).unwrap_or_else(|_| PROJECT_URL.into())
 }
 
-/// A public page of the list: "subscribe" (the form) or "manage" (how to change or leave).
-pub fn open_page(page: &str) {
-    open_url(&format!("{}/{page}", project_url().trim_end_matches('/')));
+/// A public page of the list at `project`.
+fn page(project: &str, name: &str) -> String {
+    format!("{}/{name}", project.trim_end_matches('/'))
+}
+
+/// How to change what you get, or leave.
+pub fn manage_page() -> String {
+    page(&project_url(), "manage")
 }
 
 /// Opens a page in the default browser.
@@ -649,6 +659,7 @@ impl State {
         };
         let before = std::mem::replace(&mut news.stage, update.stage);
         news.may_ask = update.may_ask;
+        news.sign_up_page = update.sign_up_page;
         let mut changed = before != update.stage || answer.is_some();
         match answer {
             Some(answer) => self.newsletter_answer(answer, now),
@@ -1046,6 +1057,31 @@ mod tests {
         );
         assert!(matches!(subscribe(&mut desk).answer, Some(Answer::Refused(_))));
         assert_eq!(*OPENED.lock().unwrap(), [page]);
+    }
+
+    #[test]
+    fn a_check_in_the_browser_can_be_finished_or_cancelled() {
+        let (mut desk, server) = desk_on(&MemoryStorage::new());
+        let refuse = json!({"ok": false, "error": "challenge_required", "challenge_url": format!("{PROJECT_URL}/subscribe")});
+        // Saved offline, then the server wants its check.
+        subscribe(&mut desk);
+        server.say(403, refuse.clone());
+        let update = desk.run(Command::Refresh { force: true });
+        assert_eq!(update.stage, Stage::Browser);
+        let id = desk.client.install_id().to_string();
+        assert_eq!(update.sign_up_page, format!("{PROJECT_URL}/subscribe?from=app&install_id={id}"));
+        // Finished there: the server knows this copy by that id.
+        server.say(200, json!({"ok": true}));
+        server.say(200, json!({"ok": true, "state": "pending"}));
+        assert_eq!(desk.run(Command::Refresh { force: true }).stage, Stage::Confirm);
+
+        let (mut desk, server) = desk_on(&MemoryStorage::new());
+        subscribe(&mut desk);
+        server.say(403, refuse);
+        assert_eq!(desk.run(Command::Refresh { force: true }).stage, Stage::Browser);
+        let update = act(&mut desk, &Intent::Cancel);
+        assert_eq!((update.stage, update.answer), (Stage::Off, Some(Answer::Cancelled)));
+        assert_eq!(desk.client.state(), PromptState::Later);
     }
 
     #[test]

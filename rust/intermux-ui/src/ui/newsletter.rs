@@ -198,13 +198,13 @@ pub(super) fn settings_card(state: &State) -> El {
         }
         return card.child(actions).child(promise());
     }
+    let cancelling = state.newsletter.cancelling;
     let another = || {
-        button_tx("newsletter-again", "Use another address", Button::Quiet, true, |s, tx| {
+        button_tx("newsletter-again", "Use another address", Button::Quiet, !cancelling, |s, tx| {
             s.newsletter.again = true;
             tx.focus(EMAIL, true);
         })
     };
-    let cancelling = state.newsletter.cancelling;
     let cancel = || {
         button(
             "newsletter-cancel",
@@ -223,16 +223,17 @@ pub(super) fn settings_card(state: &State) -> El {
                 "newsletter-browser",
                 "Open sign-up page",
                 Button::Quiet,
-                true,
-                |_| newsletter::open_page("subscribe"),
+                !cancelling,
+                |s| newsletter::open_url(&s.newsletter.sign_up_page),
             ))
-            .child(another()),
+            .child(another())
+            .child(cancel()),
         Stage::Subscribed => row().child(button(
             "newsletter-manage",
             "How to unsubscribe",
             Button::Quiet,
             true,
-            |_| newsletter::open_page("manage"),
+            |_| newsletter::open_url(&newsletter::manage_page()),
         )),
         _ => row().child(another()),
     })
@@ -247,6 +248,11 @@ pub(super) fn scene_settings(s: &mut State) {
 pub(super) fn scene_confirm(s: &mut State) {
     settings::scene_linux(s);
     s.newsletter.stage = Stage::Confirm;
+}
+
+pub(super) fn scene_browser(s: &mut State) {
+    settings::scene_linux(s);
+    s.newsletter.stage = Stage::Browser;
 }
 
 pub(super) fn scene_queued(s: &mut State) {
@@ -367,18 +373,22 @@ mod tests {
             ("newsletter-settings", "newsletter-subscribe", "newsletter-again"),
             ("newsletter-confirm", "newsletter-again", EMAIL),
             ("newsletter-queued", "newsletter-cancel", EMAIL),
+            ("newsletter-browser", "newsletter-browser", EMAIL),
+            ("newsletter-browser", "newsletter-cancel", EMAIL),
             ("newsletter-subscribed", "newsletter-manage", EMAIL),
         ] {
             let (runtime, _sent) = runtime(scene, 1240.0);
             assert!(runtime.find(shown).is_some(), "{scene}: {shown}");
             assert!(runtime.find(hidden).is_none(), "{scene}: {hidden}");
         }
-        let (mut runtime, sent) = runtime("newsletter-queued", 1240.0);
-        click(&mut runtime, "newsletter-cancel");
-        assert_eq!(runtime.state.newsletter.intents.waiting(), Some(Intent::Cancel));
-        assert_eq!(sent.try_iter().collect::<Vec<_>>(), [Command::Act]);
-        assert!(runtime.a11y_json().contains("Cancelling…"));
-        assert!(runtime.find(EMAIL).is_none(), "not off before the cancel has answered");
+        for scene in ["newsletter-queued", "newsletter-browser"] {
+            let (mut runtime, sent) = runtime(scene, 1240.0);
+            click(&mut runtime, "newsletter-cancel");
+            assert_eq!(runtime.state.newsletter.intents.waiting(), Some(Intent::Cancel));
+            assert_eq!(sent.try_iter().collect::<Vec<_>>(), [Command::Act]);
+            assert!(runtime.a11y_json().contains("Cancelling…"));
+            assert!(runtime.find(EMAIL).is_none(), "{scene}: not off before the cancel has answered");
+        }
         let (mut runtime, _sent) = self::runtime("newsletter-confirm", 1240.0);
         click(&mut runtime, "newsletter-again");
         assert!(runtime.find(EMAIL).is_some());
