@@ -49,10 +49,10 @@ impl PrivateFile {
         if held.as_deref().is_some_and(&matches) {
             *held = None;
         }
-        if let Some(path) = &self.path {
-            if fs::read_to_string(path).is_ok_and(|text| matches(&text)) {
-                let _ = fs::remove_file(path);
-            }
+        if let Some(path) = &self.path
+            && fs::read_to_string(path).is_ok_and(|text| matches(&text))
+        {
+            let _ = fs::remove_file(path);
         }
     }
 
