@@ -295,8 +295,8 @@ impl Desk {
         }
     }
 
-    /// Whether a refresh could change anything: not when the answer to "may I ask" is no because of
-    /// what the user said, and never after "Don't ask again".
+    /// Whether anything can come of a refresh. Without a sign-up that is an offer: not when the
+    /// list is open and the rules still say no, and never after "Don't ask again".
     fn worth_a_refresh(&mut self) -> bool {
         if self.stage() != Stage::Off {
             return true;
@@ -334,6 +334,8 @@ impl Desk {
         if !name.is_empty() {
             params = params.with_name(name);
         }
+        // A crash may have left it in the queue as well, and it must not go out twice.
+        self.edit(drop_queued);
         match self.client.prompt().subscribe(params) {
             SubscribeResult::Success {
                 next: SubscribeNext::CheckEmail | SubscribeNext::Done,
@@ -350,23 +352,21 @@ impl Desk {
         }
     }
 
-    /// Takes a waiting sign-up out of the client's file, address included, and gives up on a check
-    /// in the browser. Doing it twice, after a crash in between, changes nothing more.
-    fn cancel(&mut self) -> Answer {
+    /// Changes the client's file where the client has no call for it, and starts it again.
+    fn edit(&mut self, change: impl FnOnce(&mut Value)) {
         let mut saved = self.saved();
-        if let Some(queue) = saved["queue"].as_array_mut() {
-            let before = queue.len();
-            queue.retain(|item| item["kind"] != "subscribe");
-            if queue.len() < before {
-                saved["state"] = match saved["pre_subscribe_state"].take() {
-                    Value::Null => "not_asked".into(),
-                    previous => previous,
-                };
-            }
-        }
-        saved["challenge_pending"] = false.into();
+        change(&mut saved);
         self.storage.set(&saved.to_string());
         self.client = Self::client(&self.url, &self.storage, &self.http);
+    }
+
+    /// Drops a sign-up that waits for a connection or for a check in the browser. Doing it twice,
+    /// after a crash in between, changes nothing more.
+    fn cancel(&mut self) -> Answer {
+        self.edit(|saved| {
+            drop_queued(saved);
+            saved["challenge_pending"] = false.into();
+        });
         // Whoever cancels has answered: don't bring the card back.
         self.client.prompt().later();
         match self.client.state() {
@@ -393,6 +393,21 @@ impl Desk {
             Command::Never => self.client.prompt().never(),
         }
         self.update(answer)
+    }
+}
+
+/// Takes a waiting sign-up out of the client's queue, address included.
+fn drop_queued(saved: &mut Value) {
+    let Some(queue) = saved["queue"].as_array_mut() else {
+        return;
+    };
+    let before = queue.len();
+    queue.retain(|item| item["kind"] != "subscribe");
+    if queue.len() < before {
+        saved["state"] = match saved["pre_subscribe_state"].take() {
+            Value::Null => "not_asked".into(),
+            previous => previous,
+        };
     }
 }
 
@@ -461,7 +476,7 @@ fn serve(
     let first = desk.update(None);
     let mut stage = first.stage;
     report(first);
-    let mut next = if left_over {
+    let at_start = if left_over {
         Some(Command::Act)
     } else if stage != Stage::Off {
         // Only a copy that signed up looks for news about it.
@@ -469,8 +484,15 @@ fn serve(
     } else {
         None
     };
+    if let Some(command) = at_start {
+        let update = desk.run(command);
+        // Nobody pressed anything just now: Settings shows the next step, and no page opens.
+        desk.check_page = None;
+        stage = update.stage;
+        report(update);
+    }
     loop {
-        let command = match next.take().map_or_else(|| commands.recv_timeout(RETRY_TICK), Ok) {
+        let command = match commands.recv_timeout(RETRY_TICK) {
             Ok(command) => command,
             Err(RecvTimeoutError::Timeout) if stage == Stage::Queued => Command::Refresh { force: false },
             Err(RecvTimeoutError::Timeout) => continue,
@@ -788,19 +810,17 @@ impl State {
 
     /// The sign-up went on while the window did other things.
     fn newsletter_moved(&mut self, before: Stage) {
-        let words = match (before, self.newsletter.stage) {
-            (Stage::Confirm, Stage::Subscribed) => SUBSCRIBED,
-            // Saved offline, then the server wanted its check; no page opens by itself.
-            (Stage::Queued, Stage::Browser) => BROWSER_STEP,
+        let (words, problem) = match (before, self.newsletter.stage) {
+            (Stage::Confirm, Stage::Subscribed) => (SUBSCRIBED, false),
+            // It was saved, and the server asked for its check or turned it down later.
+            (Stage::Queued, Stage::Browser) => (BROWSER_STEP, false),
             (Stage::Queued, Stage::Off) => {
-                // It was saved offline, and the server turned it down later.
-                self.newsletter.error = Some("The sign-up you saved did not go through. Try again.".into());
-                return;
+                ("The sign-up you saved did not go through. Try again in Settings.", true)
             }
             _ => return,
         };
-        if self.status.is_none() {
-            self.status = Some((words.into(), false));
+        if problem || self.status.is_none() {
+            self.status = Some((words.into(), problem));
         }
     }
 
@@ -1002,6 +1022,39 @@ mod tests {
     }
 
     #[test]
+    fn a_crash_after_queueing_does_not_send_a_sign_up_twice() {
+        let storage = MemoryStorage::new();
+        let intents = Arc::<Intents>::default();
+        let (mut desk, _) = desk_with(&storage, &intents);
+        subscribe(&mut desk);
+        // The client's file was written, the record not yet removed.
+        intents.save(&you());
+        let (mut desk, server) = desk_with(&storage, &intents);
+        server.say(400, json!({"ok": false, "error": "invalid_email"}));
+        assert_eq!(desk.run(Command::Act).stage, Stage::Off);
+        desk.run(Command::Refresh { force: true });
+        assert_eq!(server.paths(), ["/v1/subscribe", "/v1/config"]);
+        assert!(!storage.snapshot().unwrap().contains("example.com"));
+    }
+
+    #[test]
+    fn what_the_user_asked_for_is_on_disk_until_it_is_done() {
+        let dir = crate::private_file::tests::folder("intent");
+        let path = dir.join("newsletter-intent.json");
+        let open = || Intents(PrivateFile::open(path.clone()));
+        let intents = open();
+        intents.save(&you());
+        assert_eq!(open().waiting(), Some(you()));
+        intents.save(&Intent::Cancel);
+        assert_eq!(open().waiting(), Some(Intent::Cancel), "one record, the last word");
+        intents.done(&you());
+        assert_eq!(open().waiting(), Some(Intent::Cancel), "the sign-up's end leaves the cancel alone");
+        intents.done(&Intent::Cancel);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing is left, no address either");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_card_answered_with_subscribe_is_not_a_maybe_later() {
         let storage = MemoryStorage::new();
         let intents = Arc::<Intents>::default();
@@ -1127,24 +1180,33 @@ mod tests {
     }
 
     #[test]
-    fn the_check_opens_after_the_window_knows_of_it() {
-        let intents = Arc::<Intents>::default();
-        intents.save(&you());
-        let (desk, server) = desk_with(&MemoryStorage::new(), &intents);
+    fn the_check_opens_only_after_a_press_and_once_the_window_knows() {
         let page = format!("{PROJECT_URL}/subscribe");
-        server.say(403, json!({"ok": false, "error": "challenge_required", "challenge_url": page}));
-        let (tx, commands) = mpsc::channel();
-        let (_stop, stopped) = mpsc::channel();
-        drop(tx);
-        let seen = Mutex::new(Vec::new());
-        serve(
-            desk,
-            &commands,
-            &stopped,
-            |update| seen.lock().unwrap().push(format!("{:?}", update.stage)),
-            |url| seen.lock().unwrap().push(url.into()),
-        );
-        assert_eq!(seen.into_inner().unwrap(), ["Queued", "Browser", page.as_str()]);
+        let check = json!({"ok": false, "error": "challenge_required", "challenge_url": page});
+        let seen = |left_over: bool| {
+            let intents = Arc::<Intents>::default();
+            if left_over {
+                intents.save(&you());
+            }
+            let (desk, server) = desk_with(&MemoryStorage::new(), &intents);
+            server.say(403, check.clone());
+            let (tx, commands) = mpsc::channel();
+            let (_stop, stopped) = mpsc::channel();
+            tx.send(Command::Act).unwrap();
+            drop(tx);
+            let seen = Mutex::new(Vec::new());
+            let report = |update: Update| {
+                seen.lock().unwrap().push(format!("{:?}", update.stage));
+                // Pressed while the window shows the first report.
+                if !left_over && update.stage == Stage::Off {
+                    intents.save(&you());
+                }
+            };
+            serve(desk, &commands, &stopped, report, |url| seen.lock().unwrap().push(url.into()));
+            seen.into_inner().unwrap()
+        };
+        assert_eq!(seen(false), ["Off", "Browser", page.as_str()]);
+        assert_eq!(seen(true), ["Queued", "Browser", "Browser"], "a start opens no page by itself");
     }
 
     #[cfg(not(windows))]
@@ -1401,9 +1463,11 @@ mod tests {
         state.newsletter_update(moved(Stage::Queued), now);
         state.newsletter_update(moved(Stage::Browser), now);
         assert_eq!(state.status.take().unwrap().0, BROWSER_STEP);
+        state.status = Some(("Firefox moved to Wi-Fi.".into(), false));
         state.newsletter_update(moved(Stage::Queued), now);
         state.newsletter_update(moved(Stage::Off), now);
-        assert!(state.newsletter.error.as_ref().unwrap().contains("did not go through"));
+        let (words, problem) = state.status.take().unwrap();
+        assert!(problem && words == "The sign-up you saved did not go through. Try again in Settings.");
     }
 
     #[test]

@@ -114,7 +114,8 @@ pub mod tests {
 
     /// An empty folder of its own for one test.
     pub fn folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("intermux-private-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("intermux-private-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }
@@ -128,10 +129,21 @@ pub mod tests {
         file.write("one");
         file.write("two");
         // A crash of another run, in the middle of a write.
-        fs::write(path.with_file_name("newsletter.json.tmp-1"), "you@example.com").unwrap();
+        fs::write(
+            path.with_file_name("newsletter.json.tmp-1"),
+            "you@example.com",
+        )
+        .unwrap();
         fs::write(path.with_file_name("ui.json"), "{}").unwrap();
-        assert_eq!(PrivateFile::open(path.clone()).text().as_deref(), Some("two"));
-        let mut names: Vec<_> = fs::read_dir(path.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(
+            PrivateFile::open(path.clone()).text().as_deref(),
+            Some("two")
+        );
+        let mut names: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
         names.sort();
         assert_eq!(names, ["newsletter.json", "ui.json"]);
         let _ = fs::remove_dir_all(dir);
@@ -149,7 +161,10 @@ pub mod tests {
         new.write("new");
         closing.remove_if(|text| text == "old");
         assert_eq!(closing.text(), None);
-        assert_eq!(PrivateFile::open(path.clone()).text().as_deref(), Some("new"));
+        assert_eq!(
+            PrivateFile::open(path.clone()).text().as_deref(),
+            Some("new")
+        );
         new.remove_if(|text| text == "new");
         assert!(!path.exists());
         let _ = fs::remove_dir_all(dir);
@@ -174,7 +189,11 @@ pub mod tests {
         }
         let file = PrivateFile::open(path.clone());
         assert_eq!((mode(&own), mode(&path)), (0o700, 0o600));
-        assert_eq!(mode(&dir), 0o755, "the folder above holds other programs' files");
+        assert_eq!(
+            mode(&dir),
+            0o755,
+            "the folder above holds other programs' files"
+        );
         // Every write makes a new file.
         file.write("new");
         assert_eq!(mode(&path), 0o600);
