@@ -152,7 +152,10 @@ fn main() -> ExitCode {
         }
     });
     // A normal close ends the process inside `try_run`; this is the last thing that still runs.
-    rune::fast_exit(newsletter::finish);
+    rune::fast_exit(|| {
+        bridge::closing();
+        newsletter::finish();
+    });
     let result = app.try_run();
     done.store(true, Ordering::Release);
     let _ = watchdog.join();

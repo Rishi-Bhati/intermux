@@ -679,7 +679,7 @@ pub struct State {
     pub composer: Composer,
     pub dialog: Option<Dialog>,
     /// A move the tray left for this window to ask about, and when it stops waiting.
-    asked: Option<(MoveRequest, Instant)>,
+    pub asked: Option<(MoveRequest, Instant)>,
     pub remember: bool,
     pub field: TextEdit,
     pub field2: TextEdit,
@@ -1415,10 +1415,10 @@ impl State {
         if self.dialog.is_some() || self.binding(&key).is_none() || self.interface(&to).is_none() {
             return false;
         }
-        self.asked = None;
         if self.page != Page::Routes {
             self.change_page(Page::Routes);
         }
+        self.asked = None;
         self.select(Selection::App(key.clone()));
         self.remember = true;
         self.dialog = Some(Dialog::MoveChoice { key, to });

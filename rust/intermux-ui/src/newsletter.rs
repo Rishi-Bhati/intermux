@@ -667,6 +667,7 @@ impl State {
             })
             && self.snapshot_error.is_none()
             && self.dialog.is_none()
+            && self.asked.is_none()
             && self.offer.is_none()
             && self.status.is_none()
             && self.drag.is_none()
@@ -900,8 +901,9 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Binding, Dialog, Snapshot};
+    use crate::model::{Binding, Dialog, Interface, Snapshot};
     use bydel_client::{HttpError, HttpRequest, HttpResponse, MemoryStorage};
+    use intermux_common::tray::request::MoveRequest;
     use serde_json::json;
 
     /// Answers each request from a script and keeps what was asked.
@@ -1809,6 +1811,28 @@ mod tests {
             0
         );
         assert_eq!(looked(&mut state, start + CHECK_EVERY * 2), 1);
+    }
+
+    #[test]
+    fn a_move_from_the_tray_is_not_joined_by_the_card() {
+        for from in [Page::Settings, Page::Routes] {
+            let (mut state, _sent) = useful();
+            state.page = from;
+            state.snapshot.as_mut().unwrap().interfaces = vec![Interface {
+                name: "eth0".into(),
+                ..Interface::default()
+            }];
+            let now = Instant::now();
+            state.ask_move(MoveRequest::new("", "", "eth0"), now);
+            state.newsletter_snapshot(now);
+            assert!(state.show_asked_move(now));
+            assert!(state.dialog.is_some() && !state.newsletter.card);
+            // It is offered the next time the page appears.
+            state.dialog = None;
+            state.change_page(Page::Settings);
+            state.change_page(Page::Routes);
+            assert!(state.newsletter.card);
+        }
     }
 
     #[test]

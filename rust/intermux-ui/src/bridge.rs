@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -245,8 +246,19 @@ fn refresh(handle: &AppHandle<State>) {
     });
 }
 
+/// Set once the window has closed, while the program still finishes its last work.
+static CLOSING: AtomicBool = AtomicBool::new(false);
+
+/// The window is gone: a move the tray leaves from now on is for the next one.
+pub fn closing() {
+    CLOSING.store(true, Ordering::Release);
+}
+
 /// Picks up a move the tray left for the window to ask about.
 fn asked_move(handle: &AppHandle<State>, path: Option<&Path>) {
+    if CLOSING.load(Ordering::Acquire) {
+        return;
+    }
     let request = path.and_then(|path| request::take(path, request::now()));
     handle.update_if(move |state, _| {
         let now = Instant::now();
@@ -296,6 +308,8 @@ fn run(handle: AppHandle<State>, input: Sender<Input>, events: Receiver<Input>) 
     let mut next_snapshot = retry + SNAPSHOT_INTERVAL;
     let mut was_connected = false;
     let request_file = request::default_path();
+    // Known before the first snapshot, so nothing else is offered beside the question.
+    asked_move(&handle, request_file.as_deref());
     loop {
         let now = Instant::now();
         if now >= next_snapshot {
