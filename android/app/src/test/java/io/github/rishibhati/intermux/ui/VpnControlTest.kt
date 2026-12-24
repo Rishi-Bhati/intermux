@@ -6,7 +6,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** Settings' in-app VPN control: what it says and which button it offers. */
+/** The VPN's state in Settings: what the VPN control and About say, and which button the control offers. */
 class VpnControlTest {
     private fun golden(): JSONObject {
         var dir: File? = File(System.getProperty("user.dir")!!).absoluteFile
@@ -34,6 +34,18 @@ class VpnControlTest {
         assertEquals(Words.VpnControl("Off", Tone.AMBER, "Turn on"), control {
             it.getJSONObject("engine").put("vpn_active", false).put("vpn_reason", "stopped")
         })
+    }
+
+    /** About said "Off (no routes)" for every VPN that is off. */
+    @Test
+    fun offWithRoutesNeverSaysNoRoutes() {
+        val off = control { it.getJSONObject("engine").put("vpn_active", false).put("vpn_reason", "no_consent") }
+        assertEquals("Off", off.word)
+    }
+
+    @Test
+    fun beforeTheFirstSnapshotItIsBeingChecked() {
+        assertEquals(Words.VpnControl("Checking…", Tone.FAINT, null), Words.vpnControl(null))
     }
 
     @Test

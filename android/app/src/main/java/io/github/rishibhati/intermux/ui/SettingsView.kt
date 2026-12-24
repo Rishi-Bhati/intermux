@@ -192,7 +192,7 @@ object SettingsView {
      */
     private fun vpnControl(a: MainActivity, s: Snap?, enabled: Boolean): View {
         val ui = a.ui
-        val control = s?.let { Words.vpnControl(it) } ?: Words.VpnControl("Checking…", Tone.FAINT, null)
+        val control = Words.vpnControl(s)
         val hint = when (control.button) {
             "Turn off" -> "Routed apps go back to the default network. Your routes stay saved."
             "Turn on" -> "Your routes are saved and come back when it is on."
@@ -326,12 +326,7 @@ object SettingsView {
             s.engine.running -> ("Running" + (s.engine.version?.let { " · $it" } ?: "")) to Tone.GREEN
             else -> "Stopped" to Tone.AMBER
         }
-        val vpn = when {
-            s == null -> "Checking…" to Tone.FAINT
-            s.engine.otherVpn -> "Another VPN is on" to Tone.AMBER
-            s.engine.vpnActive -> "On" to Tone.GREEN
-            else -> "Off (no routes)" to Tone.FAINT
-        }
+        val vpn = Words.vpnControl(s)
         val card = padded(a).apply {
             val versionRow = ui.dataRow("Version", version)
             if (a.debuggable) {
@@ -341,7 +336,7 @@ object SettingsView {
             addView(versionRow, ui.fill())
             addView(ui.dataRow("Platform", "Android"), ui.fill())
             addView(ui.dataRow("Engine", engine, ui.p[engineTone]), ui.fill())
-            addView(ui.dataRow("VPN", vpn.first, ui.p[vpn.second]), ui.fill())
+            addView(ui.dataRow("VPN", vpn.word, ui.p[vpn.tone]), ui.fill())
             addView(ui.copy(BuildInfo.describe(a), 11f, 450, Tone.FAINT))
         }
         return section(a, "About", null, card)

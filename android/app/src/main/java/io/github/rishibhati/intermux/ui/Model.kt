@@ -339,10 +339,12 @@ object Words {
         return "↓ ${v(lane.limitDown)} / ↑ ${v(lane.limitUp)} Mbit/s"
     }
 
-    /** What Settings' VPN control shows: the state word, its tone, and the button (null = none). */
+    /** The VPN's state in Settings (the VPN control and About): the word, its tone, and the control's button (null = none). */
     data class VpnControl(val word: String, val tone: Tone, val button: String?)
 
-    fun vpnControl(s: Snap): VpnControl = when {
+    /** A null snapshot has not arrived yet. */
+    fun vpnControl(s: Snap?): VpnControl = when {
+        s == null -> VpnControl("Checking…", Tone.FAINT, null)
         s.engine.vpnActive -> VpnControl("On", Tone.GREEN, "Turn off")
         s.engine.vpnStarting -> VpnControl("Starting…", Tone.FAINT, null)
         s.activeRoutes().isEmpty() -> VpnControl("Off (no routes)", Tone.FAINT, null)
