@@ -4,7 +4,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -57,7 +56,7 @@ class FakeEngineTest {
         assertTrue(s.getBoolean("live_move"))
         assertFalse(s.getBoolean("vpn_available"))
         val settings = s.getJSONObject("settings")
-        assertTrue(settings.has("auto_restore") && settings.has("route_on_start"))
+        assertTrue(settings.has("auto_restore") && settings.has("route_on_start") && settings.getBoolean("reconnect_on_move"))
         val lane = s.getJSONArray("interfaces").getJSONObject(0)
         for (k in listOf("name", "kind", "state", "bindable", "ipv4", "gateway", "dns", "limit", "rates", "namespace_rates", "has_namespace", "ssid", "title", "waiting", "can_set_dns", "can_set_limit", "can_check_ip")) {
             assertTrue("lane missing $k", lane.has(k))
@@ -135,6 +134,9 @@ class FakeEngineTest {
     @Test fun settingsRoundTrip() {
         val r = call("set_settings", JSONObject().put("route_on_start", true))
         assertTrue(r.getJSONObject("result").getJSONObject("settings").getBoolean("route_on_start"))
-        assertNotNull(snapshot().getJSONObject("settings"))
+        call("set_settings", JSONObject().put("reconnect_on_move", false))
+        val saved = snapshot().getJSONObject("settings")
+        assertFalse(saved.getBoolean("reconnect_on_move"))
+        assertTrue(saved.getBoolean("route_on_start"))
     }
 }

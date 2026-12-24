@@ -21,6 +21,9 @@ func pair(t *testing.T) (int, *os.File) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := unix.SetNonblock(fds[1], true); err != nil { // so read deadlines work on peer
+		t.Fatal(err)
+	}
 	peer := os.NewFile(uintptr(fds[1]), "peer")
 	t.Cleanup(func() { _ = peer.Close() })
 	return fds[0], peer

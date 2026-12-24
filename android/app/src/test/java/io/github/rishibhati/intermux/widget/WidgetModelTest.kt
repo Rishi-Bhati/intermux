@@ -42,6 +42,13 @@ class WidgetModelTest {
     }
 
     @Test
+    fun reconnectOnMoveFollowsTheSetting() {
+        assertTrue(WidgetModel.build(vpnOn()).reconnectOnMove)
+        val off = vpnOn().also { it.getJSONObject("settings").put("reconnect_on_move", false) }
+        assertFalse(WidgetModel.build(off).reconnectOnMove)
+    }
+
+    @Test
     fun laneWords() {
         val m = WidgetModel.build(vpnOn())
         val wifi = m.lane("wlan0")!!
