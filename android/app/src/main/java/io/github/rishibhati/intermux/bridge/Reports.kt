@@ -66,4 +66,9 @@ class Reports(private val context: Context) {
         f.writeBytes(bytes)
         return f
     }
+
+    companion object {
+        /** The web form for bug reports and feature requests (the same page as on Linux, `report.py`). */
+        const val PORTAL_URL = "https://reportary.onrender.com/p/nWQbq2dDTlsy89u6XBWG2UV0pz9-vQuR_WnRuU7U7bWUMVi5rqRlwDxhs8j_w6r9/"
+    }
 }

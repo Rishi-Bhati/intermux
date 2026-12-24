@@ -761,10 +761,10 @@ func (s *Stack) handleICMPv4(id stack.TransportEndpointID, pkt *stack.PacketBuff
 		go func() {
 			defer func() { <-s.icmpSem }()
 			dec, err := s.cfg.Resolver.Resolve(1, netip.AddrPortFrom(srcIP, 0), netip.AddrPortFrom(dstIP, 0))
-			if err != nil || !dec.LocalV4.IsValid() {
+			if err != nil {
 				return
 			}
-			rTTL, rPayload, ok := sendICMPEchoV4(dec.LocalV4, dstIP, ttl, 3000, payload)
+			rTTL, rPayload, ok := s.echoV4(dec, dstIP, ttl, payload)
 			if !ok {
 				return
 			}
@@ -817,15 +817,15 @@ func (s *Stack) handleICMPv6(id stack.TransportEndpointID, pkt *stack.PacketBuff
 			if err != nil {
 				return
 			}
-			if !dec.HasGlobalV6 || !dec.LocalV6.IsValid() {
+			if !dec.HasGlobalV6 || !s.canEchoV6(dec) {
 				s.writeICMPv6DstUnreachable(dstIP, srcIP, header.ICMPv6NetworkUnreachable, invoking)
 				return
 			}
-			rPayload, ok := sendICMPEchoV6(dec.LocalV6, dstIP, hopLimit, 3000, payload)
+			rHops, rPayload, ok := s.echoV6(dec, dstIP, hopLimit, payload)
 			if !ok {
 				return
 			}
-			raw, rerr := BuildICMPv6EchoReply(dstIP, srcIP, 64, ident, seq, rPayload)
+			raw, rerr := BuildICMPv6EchoReply(dstIP, srcIP, rHops, ident, seq, rPayload)
 			if rerr != nil {
 				return
 			}

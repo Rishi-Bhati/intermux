@@ -25,8 +25,10 @@ const (
 	DNSFallback  = "fallback"
 	dotPort      = 853
 	dnsPort      = 53
+	protoICMP    = 1
 	protoTCP     = 6
 	protoUDP     = 17
+	protoICMPv6  = 58
 	uidUnknown   = -1
 	uidCacheTrim = 2
 )
@@ -153,6 +155,9 @@ func (c *Core) laneUsableLocked(r SavedRoute) (Network, bool) {
 
 // Resolve implements netstack.FlowResolver for flows arriving from the VPN.
 func (c *Core) Resolve(proto uint8, src, dst netip.AddrPort) (netstack.Decision, error) {
+	if proto == protoICMP || proto == protoICMPv6 {
+		return c.resolveEcho(dst.Addr().Unmap())
+	}
 	if proto != protoTCP && proto != protoUDP {
 		c.stats.unsupported.Add(1)
 		return netstack.Decision{}, ErrUnsupported
@@ -206,6 +211,59 @@ func (c *Core) Resolve(proto uint8, src, dst netip.AddrPort) (netstack.Decision,
 	out, lan := chooseEgress(lane, c.nets, dstIP)
 	v6 := out.HasGlobalIPv6() || (lan && dstIP.Is6())
 	return c.decision(out, route, uid, v6, nil), nil
+}
+
+// resolveEcho resolves a ping. Android names the owner of TCP and UDP flows only, so the app
+// behind a ping is unknown. It can only be one of the apps in the VPN, which are the apps with an
+// active route. The ping leaves when every one of them would send it through the same network.
+// It gets no answer while one of them is waiting (the ping could be from that app) or when they
+// use different networks (it could leave through the wrong one).
+func (c *Core) resolveEcho(dst netip.Addr) (netstack.Decision, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if isNotUnicast(dst, c.nets) {
+		c.stats.droppedMulticast.Add(1)
+		return netstack.Decision{}, ErrNotUnicast
+	}
+	var out Network
+	var lan bool
+	var from SavedRoute
+	uids := map[int]bool{}
+	for _, r := range c.store.Routes {
+		if !r.Active || uids[r.UID] {
+			continue
+		}
+		route, ok := c.routeForUIDLocked(r.UID)
+		if !ok {
+			// An active route without a known UID: its app may be the sender.
+			c.stats.unattributed.Add(1)
+			return netstack.Decision{}, ErrUnattributed
+		}
+		lane, ok := c.laneUsableLocked(route)
+		if route.Waiting || !ok {
+			c.stats.blocked.Add(1)
+			return netstack.Decision{}, ErrBlocked
+		}
+		egress, viaLAN := chooseEgress(lane, c.nets, dst)
+		if len(uids) > 0 && egress.index != out.index {
+			c.stats.unattributed.Add(1)
+			return netstack.Decision{}, ErrUnattributed
+		}
+		uids[r.UID] = true
+		out, lan, from = egress, viaLAN, route
+	}
+	if len(uids) == 0 {
+		c.stats.unattributed.Add(1)
+		return netstack.Decision{}, ErrUnattributed
+	}
+	v6 := out.HasGlobalIPv6() || (lan && dst.Is6())
+	if len(uids) == 1 {
+		c.markSeen(from.App, c.opt.Now())
+		return c.decision(out, from, from.UID, v6, nil), nil
+	}
+	t := out.Target()
+	return netstack.Decision{IfaceName: out.Iface, IfIndex: t.IfIndex, IfIndex6: t.IfIndex6,
+		LocalV4: t.LocalV4, LocalV6: t.LocalV6, HasGlobalV6: v6}, nil
 }
 
 func (c *Core) decision(n Network, r SavedRoute, uid int, v6 bool, servers []string) netstack.Decision {

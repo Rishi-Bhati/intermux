@@ -154,8 +154,8 @@ func TestUnknownAndUnroutedOwnersAreRefusedAndCounted(t *testing.T) {
 	if _, err := e.core.Resolve(6, ap("10.111.0.2:40003"), ap("1.1.1.1:443")); !errors.Is(err, ErrUnrouted) {
 		t.Fatalf("UID without route: %v", err)
 	}
-	if _, err := e.core.Resolve(1, ap("10.111.0.2:0"), ap("1.1.1.1:0")); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("ICMP: %v", err)
+	if _, err := e.core.Resolve(132, ap("10.111.0.2:0"), ap("1.1.1.1:0")); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("SCTP: %v", err)
 	}
 	st := e.core.statsJSON()
 	if st["unattributed"] != uint64(1) || st["unrouted"] != uint64(1) || st["unsupported"] != uint64(1) {
@@ -292,5 +292,66 @@ func TestDialerPinsEverySocketAndFailsClosed(t *testing.T) {
 func TestVersionMatchesTheWindowsEngine(t *testing.T) {
 	if Version != engine.Version {
 		t.Fatalf("droid %s, engine %s", Version, engine.Version)
+	}
+}
+
+// Android does not say which app sent a ping, so it leaves only when every routed app would send
+// it through the same network.
+func TestPingLeavesOnlyWhenItsNetworkIsCertain(t *testing.T) {
+	e := routedEnv(t) // app -> rmnet0
+	v4, v6 := ap("1.1.1.1:0"), ap("[2606:4700::1111]:0")
+	src4, src6 := ap("10.111.0.2:0"), ap("[fd00:696d::2]:0")
+
+	d, err := e.core.Resolve(1, src4, v4)
+	if err != nil || d.IfaceName != "rmnet0" || d.PID != appUID || d.BindingID != "app" {
+		t.Fatalf("one app: %+v %v", d, err)
+	}
+	if d, err = e.core.Resolve(58, src6, v6); err != nil || d.HasGlobalV6 {
+		t.Fatalf("IPv6 on mobile data without it: %+v %v", d, err)
+	}
+	if _, err = e.core.Resolve(1, src4, ap("224.0.0.1:0")); !errors.Is(err, ErrNotUnicast) {
+		t.Fatalf("multicast: %v", err)
+	}
+	if n := e.plat.lookupCount(); n != 0 {
+		t.Fatalf("asked Android for the owner of a ping %d times", n)
+	}
+
+	// Two apps on two networks: it could be either one's.
+	e.route("wlan0", "other", otherUID)
+	if _, err = e.core.Resolve(1, src4, v4); !errors.Is(err, ErrUnattributed) {
+		t.Fatalf("two networks: %v", err)
+	}
+	// A host on the Wi-Fi's own subnet is reached through the Wi-Fi from both routes.
+	if d, err = e.core.Resolve(1, src4, ap("192.168.1.20:0")); err != nil || d.IfaceName != "wlan0" {
+		t.Fatalf("LAN host: %+v %v", d, err)
+	}
+
+	// Both on the Wi-Fi.
+	e.call("move_app", map[string]any{"iface": "rmnet0", "app": "app", "to": "wlan0"})
+	if d, err = e.core.Resolve(1, src4, v4); err != nil || d.IfaceName != "wlan0" {
+		t.Fatalf("shared network: %+v %v", d, err)
+	}
+	if d, err = e.core.Resolve(58, src6, v6); err != nil || d.IfaceName != "wlan0" || !d.HasGlobalV6 {
+		t.Fatalf("shared network, IPv6: %+v %v", d, err)
+	}
+
+	// One of them waits: the ping could be its, so nothing leaves.
+	e.call("move_app", map[string]any{"iface": "wlan0", "app": "other", "to": "rmnet0"})
+	e.nets(wifi("wlan0", "mist", 100))
+	if _, err = e.core.Resolve(1, src4, v4); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("one network gone: %v", err)
+	}
+	e.clk.fire(t)
+	if r := e.savedRoute("rmnet0", "other"); r == nil || !r.Waiting {
+		t.Fatal("route should wait")
+	}
+	if _, err = e.core.Resolve(1, src4, v4); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("one route waits: %v", err)
+	}
+
+	// No routes: nothing may leave.
+	e.call("reset", nil)
+	if _, err = e.core.Resolve(1, src4, v4); !errors.Is(err, ErrUnattributed) {
+		t.Fatalf("no routes: %v", err)
 	}
 }

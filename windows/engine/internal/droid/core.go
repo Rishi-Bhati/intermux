@@ -103,11 +103,11 @@ type Core struct {
 type platformBox struct{ p Platform }
 
 type engineStats struct {
-	unattributed     atomic.Uint64 // OwnerUID gave -1
+	unattributed     atomic.Uint64 // OwnerUID gave -1, or a ping while the routed apps use different networks
 	unrouted         atomic.Uint64 // a UID without a route reached the VPN
 	blocked          atomic.Uint64 // a route waits or its network is gone
 	droppedMulticast atomic.Uint64
-	unsupported      atomic.Uint64 // ICMP and other protocols
+	unsupported      atomic.Uint64 // neither TCP, UDP nor a ping
 	dnsPerApp        atomic.Uint64
 	dnsFallback      atomic.Uint64
 	lastDNS          atomic.Value // "per_app" | "fallback"

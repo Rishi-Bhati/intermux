@@ -36,6 +36,7 @@ class FakeEngine : Engine {
     private var noticeId = 0
     private var autoRestore = true
     private var routeOnStart = false
+    private var reconnectOnMove = true
     private val dns = HashMap<String, JSONArray>()
     private val limits = HashMap<String, JSONObject>()
     private val held = HashSet<String>()
@@ -189,6 +190,7 @@ class FakeEngine : Engine {
         "set_settings" -> {
             if (args.has("auto_restore")) autoRestore = args.optBoolean("auto_restore")
             if (args.has("route_on_start")) routeOnStart = args.optBoolean("route_on_start")
+            if (args.has("reconnect_on_move")) reconnectOnMove = args.optBoolean("reconnect_on_move")
             Reply.ok(JSONObject().put("settings", settings()))
         }
         "set_route_options" -> {
@@ -321,6 +323,7 @@ class FakeEngine : Engine {
     // ---- snapshot ------------------------------------------------------------------------------
 
     private fun settings() = JSONObject().put("auto_restore", autoRestore).put("route_on_start", routeOnStart)
+        .put("reconnect_on_move", reconnectOnMove)
 
     private fun snapshot(): JSONObject {
         val interfaces = JSONArray()
