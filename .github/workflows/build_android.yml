@@ -67,6 +67,12 @@ jobs:
         working-directory: windows/engine
         run: go test ./...
 
+      - name: Downloads through a real tun
+        working-directory: windows/engine
+        run: |
+          go test -c -o "$RUNNER_TEMP/droid.test" ./internal/droid
+          sudo "$RUNNER_TEMP/droid.test" -test.run TestRealTun -test.v
+
       - name: Build the engine
         run: scripts/build-android-engine.sh
 
