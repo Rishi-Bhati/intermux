@@ -13,7 +13,7 @@ import org.json.JSONObject
 
 /**
  * The Settings page (desktop `settings.rs`): Saved routes, Recently removed, Networks (DNS and speed
- * limit per network), Always-on VPN, Recovery, Diagnostics, About. Two columns on tablets.
+ * limit per network), Always-on VPN, Recovery, Diagnostics, Newsletter, About. Two columns on tablets.
  */
 object SettingsView {
     fun build(a: MainActivity): View {
@@ -29,7 +29,7 @@ object SettingsView {
             }, ui.fill())
         }
         val main = listOf(savedRoutes(a, s, enabled), recentlyRemoved(a, s, enabled), networks(a, s, enabled), recovery(a, enabled))
-        val side = listOf(vpnControl(a, s, enabled), alwaysOn(a), appearance(a), widgets(a), diagnostics(a, enabled), about(a, s))
+        val side = listOf(vpnControl(a, s, enabled), alwaysOn(a), appearance(a), widgets(a), diagnostics(a, enabled), newsletter(a), about(a, s))
         if (!a.wide) {
             (side.take(1) + main.take(3) + side.drop(1).take(2) + main.drop(3) + side.drop(3)).forEach { page.addView(it, ui.fill()) }
             return page
@@ -290,6 +290,21 @@ object SettingsView {
             }
         }
         return section(a, "Diagnostics", null, card)
+    }
+
+    private fun newsletter(a: MainActivity): View {
+        val ui = a.ui
+        val stage = a.core.news.stage
+        val (word, tone, detail) = NewsletterView.words(stage)
+        val card = padded(a).apply {
+            addView(ui.row(gap = 9).apply {
+                addView(ui.copy("News by email", 14f, 630, Tone.TEXT), ui.weighted())
+                addView(ui.badge(word, tone))
+            }, ui.fill())
+            addView(ui.copy(detail, 12.5f, 450, Tone.MUTED))
+            addView(ui.flow().apply { NewsletterView.actions(a, stage).forEach { addView(it) } }, ui.fill())
+        }
+        return section(a, "Newsletter", null, card)
     }
 
     /** The look: InterMux (the desktop window's) or Material You. Light and dark follow Android. */

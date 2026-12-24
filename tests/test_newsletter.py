@@ -22,11 +22,14 @@ class NewsletterTests(unittest.TestCase):
             self.assertEqual(cli.main(["newsletter"]), 0)
         self.assertIn(f"{NEWSLETTER_URL}/subscribe", out.getvalue())
 
-    def test_the_window_uses_the_same_address(self):
-        source = (ROOT / "rust/intermux-ui/src/newsletter.rs").read_text(encoding="utf-8")
-        match = re.search(r'PROJECT_URL: &str = "([^"]+)"', source)
-        self.assertIsNotNone(match)
-        self.assertEqual(match.group(1), NEWSLETTER_URL)
+    def test_the_window_and_the_android_app_use_the_same_address(self):
+        for path in ("rust/intermux-ui/src/newsletter.rs",
+                     "android/app/src/main/java/io/github/rishibhati/intermux/news/Newsletter.kt"):
+            with self.subTest(path):
+                source = (ROOT / path).read_text(encoding="utf-8")
+                match = re.search(r'PROJECT_URL(?:: &str)? = "([^"]+)"', source)
+                self.assertIsNotNone(match)
+                self.assertEqual(match.group(1), NEWSLETTER_URL)
 
 
 if __name__ == "__main__":

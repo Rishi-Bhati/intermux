@@ -42,6 +42,8 @@ android {
             val engineDir = if (useRealEngine) "src/engineReal/java" else "src/engineNone/java"
             java.directories.add(engineDir)
             kotlin.directories.add(engineDir)
+            // The mailing-list client, copied from Bydel at a fixed commit (see its README).
+            kotlin.directories.add("../third_party/bydel-client/src")
         }
     }
 

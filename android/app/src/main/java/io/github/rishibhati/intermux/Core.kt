@@ -13,6 +13,7 @@ import io.github.rishibhati.intermux.bridge.Platform
 import io.github.rishibhati.intermux.bridge.Reports
 import io.github.rishibhati.intermux.net.AndroidSimSource
 import io.github.rishibhati.intermux.net.NetworkMonitor
+import io.github.rishibhati.intermux.news.Newsletter
 import io.github.rishibhati.intermux.vpn.Notifications
 import io.github.rishibhati.intermux.vpn.VpnController
 import io.github.rishibhati.intermux.widget.WidgetRates
@@ -32,6 +33,8 @@ class Core private constructor(app: Context) {
     val host: AndroidHost
     val bridge: Bridge
     val widgets: WidgetUpdater
+    /** Made when the window opens: widgets and the VPN never need it. */
+    val news: Newsletter by lazy { Newsletter(context) }
     private val netWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "intermux-nets").apply { isDaemon = true }
     }

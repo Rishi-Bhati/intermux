@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -22,6 +23,8 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import io.github.rishibhati.intermux.Core
 import io.github.rishibhati.intermux.net.SimPermission
+import io.github.rishibhati.intermux.news.Newsletter
+import io.github.rishibhati.intermux.news.Stage
 import io.github.rishibhati.intermux.vpn.IntermuxVpnService
 import io.github.rishibhati.intermux.vpn.VpnConsent
 import io.github.rishibhati.intermux.widget.Links
@@ -100,6 +103,9 @@ class MainActivity : Activity() {
     /** Updates rates and graphs in place when only the traffic numbers changed. */
     internal val rateUpdaters = ArrayList<(Snap) -> Unit>()
     private var pendingRender = false
+    /** The newsletter form is open; it comes back after a turn of the phone. */
+    internal var newsOpen = false
+    private var firstSnapshot = 0L
     private var visible = false
     private var polling = false
     private var backCallback: Any? = null
@@ -131,6 +137,7 @@ class MainActivity : Activity() {
         paintWindow(Palette.of(this, look))
         setContentView(root)
         theme()
+        if (savedInstanceState == null) core.news.opened()
         render()
         if (savedInstanceState == null) takeLink(intent)
     }
@@ -186,12 +193,15 @@ class MainActivity : Activity() {
         visible = true
         VpnConsent.attach(this)
         SimPermission.attach(this)
+        core.news.onChange = { before -> newsChanged(before) }
+        core.news.check()
         startPolling()
     }
 
     override fun onStop() {
         visible = false
         polling = false
+        core.news.onChange = null
         main.removeCallbacks(poll)
         VpnConsent.detach(this)
         SimPermission.detach(this)
@@ -203,9 +213,11 @@ class MainActivity : Activity() {
         super.onConfigurationChanged(newConfig)
         // An open overlay/dialog belongs to the old theme; close it and let the caller reopen it.
         val closing = overlay != null || dialog != null
+        val news = newsOpen
         theme()
         if (closing) closeOverlay()
         render()
+        if (news) Overlays.newsletter(this)
     }
 
     @Deprecated("Deprecated in Java")
@@ -327,12 +339,50 @@ class MainActivity : Activity() {
         snap = next
         // A route that went away takes its errors and selection with it.
         rowErrors.keys.retainAll { k -> next.route(k) != null }
-        if (!turnedOn && fresh.isEmpty() && old != null && structure(old) == structure(next) && rateUpdaters.isNotEmpty()) {
+        if (next.routes.any { Words.routeStatus(it) == "routed" }) core.news.routed()
+        core.news.check()
+        val hadCard = core.news.card
+        if (firstSnapshot == 0L) {
+            firstSnapshot = SystemClock.elapsedRealtime()
+            askNews()
+        }
+        if (core.news.card == hadCard && !turnedOn && fresh.isEmpty() && old != null && structure(old) == structure(next) && rateUpdaters.isNotEmpty()) {
             rateUpdaters.forEach { it(next) }
         } else {
             render()
         }
         applyLink()
+    }
+
+    /**
+     * Offers the newsletter when nothing else wants attention. Called only as the routes page
+     * appears, so the card never moves the networks under a finger.
+     */
+    private fun askNews() {
+        val s = snap ?: return
+        val quiet = page == Page.ROUTES && selection == null && overlay == null && dialog == null && link == null &&
+            snapError == null && busy == null && offer == null && status == null && jobs.isEmpty() && dragKey == null &&
+            !s.engine.needsSetup && Shell.banners(this).isEmpty() &&
+            s.routes.none { Words.routeStatus(it) == "failed" || Words.routeStatus(it) == "waiting" }
+        if (quiet) core.news.ask()
+    }
+
+    private fun newsChanged(before: Stage) {
+        val now = core.news.stage
+        // The saved state can follow the first snapshot by a moment.
+        if (firstSnapshot != 0L && SystemClock.elapsedRealtime() - firstSnapshot < SETTLE_MS) askNews()
+        if (status == null && offer == null) {
+            if (before == Stage.CONFIRM && now == Stage.SUBSCRIBED) status = "You're subscribed to InterMux news." to false
+            // It was saved offline, and the server turned it down later.
+            if (before == Stage.QUEUED && now == Stage.OFF) status = "The sign-up you saved did not go through. Try again in Settings." to true
+        }
+        render()
+    }
+
+    /** "Maybe later" or "Don't ask again" on the newsletter card. */
+    internal fun dismissNews(answer: Newsletter.() -> Unit) {
+        core.news.answer()
+        say("OK. You can sign up any time in Settings.")
     }
 
     /** The snapshot without its traffic numbers: when only those change, no rebuild is needed. */
@@ -347,7 +397,8 @@ class MainActivity : Activity() {
             return
         }
         pendingRender = false
-        current?.let { scrolls[currentScrollKey] = it.scrollY }
+        // A page redrawn before its first layout has not gone back to its place yet: keep the saved one.
+        current?.let { if (it.isLaidOut) scrolls[currentScrollKey] = it.scrollY }
         rateUpdaters.clear()
         // Details for something that went away closes.
         val s = snap
@@ -383,6 +434,7 @@ class MainActivity : Activity() {
                 key = "routes"
                 body.addView(Shell.routesHeader(this))
                 Shell.banners(this).forEach { body.addView(it) }
+                if (core.news.card) body.addView(NewsletterView.card(this))
                 body.addView(RoutesView.build(this))
             }
         }
@@ -398,10 +450,11 @@ class MainActivity : Activity() {
         val bottomBar = if (ui.p.material && !wide) Shell.bottomBar(this) else null
         bottomBar?.let { mainCol.addView(it, ui.fill()) }
         screen.addView(mainCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
-        root.removeAllViews()
-        root.addView(screen, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // The overlay stays in place, so a field being typed in keeps the keyboard.
+        if (root.childCount > 0) root.removeViewAt(0)
+        root.addView(screen, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         if (overlay != null) screen.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        root.addView(overlayLayer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        if (overlayLayer.parent == null) root.addView(overlayLayer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         current = scroll
         currentScrollKey = key
         val y = scrolls[key] ?: 0
@@ -466,6 +519,7 @@ class MainActivity : Activity() {
     internal fun openPage(p: Page) {
         page = p
         if (p == Page.SETTINGS && !wide) selection = null
+        if (p == Page.SETTINGS) core.news.check() else askNews()
         render()
     }
 
@@ -549,12 +603,13 @@ class MainActivity : Activity() {
             card.setPadding(card.paddingLeft, ui.dp(24), card.paddingRight, card.paddingBottom)
             MaterialAlertDialogBuilder(ui.context).setView(card).create()
         }
-        d.setOnDismissListener { if (dialog === d) dialog = null }
+        d.setOnDismissListener { if (dialog === d) { dialog = null; newsOpen = false } }
         dialog = d
         d.show()
     }
 
     internal fun closeOverlay() {
+        newsOpen = false
         dialog?.let { d -> dialog = null; d.dismiss() }
         overlay?.let { overlayLayer.removeView(it) }
         overlay = null
@@ -842,6 +897,7 @@ class MainActivity : Activity() {
 
     companion object {
         const val POLL_MS = 2000L
+        private const val SETTLE_MS = 1500L
         private const val TURNING_ON = "Turning InterMux's VPN on…"
         private const val TURN_ON_TIMEOUT_MS = 10_000L
         const val OFFER_MS = 8000L

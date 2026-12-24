@@ -2,17 +2,22 @@ package io.github.rishibhati.intermux.ui
 
 import android.graphics.drawable.ColorDrawable
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.PopupWindow
 import android.widget.ScrollView
+import android.widget.TextView
 import io.github.rishibhati.intermux.apps.AppEntry
+import io.github.rishibhati.intermux.news.NewsRules
 import org.json.JSONObject
 
 /** The desktop dialogs (`dialogs.rs`) and the Add app popup, drawn as overlays in the same style. */
@@ -273,6 +278,91 @@ object Overlays {
         }), ui.fill())
         a.showOverlay(scrollable(a, c), top = true)
     }
+
+    // ---- newsletter ----------------------------------------------------------------------------
+
+    fun newsletter(a: MainActivity) {
+        val ui = a.ui
+        val news = a.core.news
+        val c = card(a, "Hear about new versions", NewsletterView.DETAIL)
+        val (emailBox, email) = ui.field("Email", "you@example.com", news.draftEmail)
+        val (nameBox, name) = ui.field("Name (optional)", "", news.draftName)
+        email.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+        email.setAutofillHints(View.AUTOFILL_HINT_EMAIL_ADDRESS)
+        email.imeOptions = EditorInfo.IME_ACTION_NEXT
+        name.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PERSON_NAME or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        name.setAutofillHints(View.AUTOFILL_HINT_NAME)
+        name.imeOptions = EditorInfo.IME_ACTION_DONE
+        val error = ui.copy("", 13f, 550, Tone.AMBER).apply {
+            visibility = View.GONE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        email.doAfter { news.draftEmail = it; error.visibility = View.GONE }
+        name.doAfter { news.draftName = it }
+        lateinit var button: TextView
+        fun fail(message: String) {
+            error.text = message
+            error.visibility = View.VISIBLE
+        }
+        fun submit() {
+            if (news.sending) return
+            val address = email.text.toString().trim()
+            if (!NewsRules.plausibleEmail(address)) {
+                email.requestFocus()
+                return fail(NewsRules.explain("invalid_email"))
+            }
+            error.visibility = View.GONE
+            button.text = "Subscribing…"
+            button.isEnabled = false
+            news.subscribe(address, name.text.toString()) { problem ->
+                if (a.isDestroyed) return@subscribe
+                val open = c.isAttachedToWindow
+                if (problem == null) {
+                    if (a.newsOpen) a.closeOverlay()
+                    a.say(NewsRules.accepted(news.stage, address))
+                } else if (open) {
+                    button.text = "Subscribe"
+                    button.isEnabled = true
+                    fail(problem)
+                } else {
+                    a.say(problem, problem = true)
+                }
+            }
+        }
+        button = ui.dialogButton("Subscribe", ButtonKind.PRIMARY) { submit() }
+        name.setOnEditorActionListener { _, action, _ -> (action == EditorInfo.IME_ACTION_DONE).also { if (it) submit() } }
+        c.addView(emailBox, ui.fill())
+        c.addView(nameBox, ui.fill())
+        c.addView(error, ui.fill())
+        c.addView(ui.row(gap = 8).apply {
+            addView(ui.copy("Used only for this list.", 12f, 450, Tone.FAINT))
+            addView(ui.copy("Privacy", 12f, 600, Tone.FOCUS).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                minHeight = ui.dp(48)
+                setPadding(ui.dp(4), 0, ui.dp(12), 0)
+                ui.asButton(this)
+                setOnClickListener { if (!news.openPrivacy(a)) a.say("No browser is installed.", problem = true) }
+            })
+        }, ui.fill().apply {
+            // The link's touch height already spaces the row.
+            topMargin = -ui.dp(12)
+            bottomMargin = -ui.dp(12)
+        })
+        c.addView(actions(a, cancel(a), button), ui.fill())
+        a.showOverlay(scrollable(a, c), top = true)
+        a.newsOpen = true
+        // The user pressed Subscribe to type an address.
+        email.setSelection(email.length())
+        email.postDelayed({
+            if (email.requestFocus()) a.getSystemService(InputMethodManager::class.java)?.showSoftInput(email, 0)
+        }, 150)
+    }
+
+    private fun EditText.doAfter(act: (String) -> Unit) = addTextChangedListener(object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+        override fun afterTextChanged(s: Editable?) = act(s?.toString().orEmpty())
+    })
 
     private fun scrollable(a: MainActivity, card: View): View = ScrollView(a).apply {
         addView(card)

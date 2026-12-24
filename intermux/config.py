@@ -28,7 +28,8 @@ ENV_ALLOWLIST = frozenset({
 
 APP_PATH_ENV = "/usr/local/bin:/usr/bin:/bin"
 PUBLIC_IP_URL = "https://api.ipify.org"
-# The newsletter's project on the mailing-list server; the window has the same address in newsletter.rs.
+# The newsletter's project on the mailing-list server; the window (newsletter.rs) and
+# the Android app (Newsletter.kt) have the same address.
 NEWSLETTER_URL = "https://bydel.rishi.website/p/intermux"
 VIRTUAL_PREFIXES = ("lo", "veth", "br-", "docker", "virbr", "vmnet", "vboxnet")
 # VPN tunnels: an app can be routed through one without turning the VPN on for the whole system.
