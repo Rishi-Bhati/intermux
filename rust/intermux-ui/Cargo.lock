@@ -1292,10 +1292,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "intermux-common"
+version = "3.0.0-beta.2.1"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "intermux-ui"
 version = "3.0.0-beta.2.1"
 dependencies = [
  "crc32fast",
+ "intermux-common",
  "libc",
  "rune",
  "serde",
