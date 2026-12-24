@@ -27,11 +27,6 @@ export default function NewsletterPage() {
         </p>
         <div style={{ marginTop: 32 }}>
           <NewsletterForm projectUrl={NEWSLETTER_PROJECT_URL} />
-          <noscript>
-            <p className={styles.lede}>
-              Without JavaScript, <a href={`${NEWSLETTER_PROJECT_URL}/subscribe`}>sign up on this page</a>.
-            </p>
-          </noscript>
         </div>
       </div>
     </main>

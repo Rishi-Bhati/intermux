@@ -10,7 +10,7 @@ Earlier releases are described in [release_notes.md](release_notes.md).
 ### Added
 
 - **Reconnect open connections when moving an app (Linux).** A new Settings switch, on by default. When an app moves (Move without restarting, a route taken off an app, the watcher following a network, or routing an app that already runs), its open connections end and it reconnects on the new network: TCP is reset (`ss -K`), and UDP/QUIC gets an ICMP port unreachable for the flows that were open, for two minutes. Turn it off to keep downloads and SSH sessions on the old network until they close.
-- **Email about new versions (optional).** Settings has a Newsletter section, and the window offers it once, from the third opening on and only after a route has worked. "Maybe later" and "Don't ask again" are one press. InterMux sends the address and name you typed, plus its version, platform and a random id, and nothing before you sign up except a request for whether sign-up is open. The website has the same form, and `intermux newsletter` prints the page.
+- **Email about new versions (optional).** Settings has a Newsletter section on Linux, Windows and Android. InterMux also offers it on the routes page, from the third opening on and only after a route has worked: at most once per release line (such as 3.0), and twice in all. "Maybe later" and "Don't ask again" are one press. Before you sign up, InterMux only asks the mailing-list server whether sign-up is open. When you sign up, it sends the address and name you typed, plus its version, platform and a random number. While you are signed up, it checks about once a day whether you still are. The website has the same form, and `intermux newsletter` prints the page.
 
 ### Changed
 

@@ -1,46 +1,38 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { flushSync } from "react-dom";
 import { PRIVACY_URL } from "@/lib/config";
-import { explain, subscribe, type Outcome } from "@/lib/newsletter";
+import { subscribe, type Outcome } from "@/lib/newsletter";
 import styles from "./NewsletterForm.module.css";
-
-/** `?bydel=` is how the list answers a form sent before this script was ready. */
-const readAnswer = () => new URLSearchParams(window.location.search).get("bydel") ?? "";
-const noAnswer = () => "";
-const never = () => () => {};
 
 export default function NewsletterForm({ projectUrl, compact = false }: { projectUrl: string; compact?: boolean }) {
   const id = useId();
-  const answer = useSyncExternalStore(never, readAnswer, noAnswer);
-  const [result, setResult] = useState<Outcome>();
+  const [outcome, setOutcome] = useState<Outcome>();
   const [busy, setBusy] = useState(false);
   const [email, setEmail] = useState("");
-  const shownAt = useRef(0);
   const doneRef = useRef<HTMLDivElement>(null);
-  const outcome = result ?? (answer ? explain(answer) : undefined);
+  const emailRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    shownAt.current = Date.now();
-  }, []);
-
-  useEffect(() => {
+    if (!outcome) return;
     // The form is gone: keep keyboard and screen reader users where they were.
-    if (result && result.kind !== "error") doneRef.current?.focus();
-  }, [result]);
+    if (outcome.kind !== "error") doneRef.current?.focus();
+    // The address is what needs a change.
+    else if (outcome.field) emailRef.current?.focus();
+  }, [outcome]);
 
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy) return;
     const data = new FormData(event.currentTarget);
     setBusy(true);
-    setResult(
+    setOutcome(
       await subscribe(projectUrl, {
         email: data.get("email"),
         ...(data.get("name") ? { name: data.get("name") } : {}),
         hp: data.get("hp"),
-        started_at: shownAt.current,
       }),
     );
     setBusy(false);
@@ -59,24 +51,28 @@ export default function NewsletterForm({ projectUrl, compact = false }: { projec
             </>
           )}
         </p>
-        {result && (
-          <button
-            type="button"
-            className={styles.again}
-            onClick={() => {
-              setResult(undefined);
+        <button
+          type="button"
+          className={styles.again}
+          onClick={() => {
+            // The form has to be back before its field can take the focus.
+            flushSync(() => {
+              setOutcome(undefined);
               setEmail("");
-            }}
-          >
-            Use another address
-          </button>
-        )}
+            });
+            emailRef.current?.focus();
+          }}
+        >
+          Use another address
+        </button>
       </div>
     );
   }
 
+  const badAddress = outcome?.kind === "error" && outcome.field;
+
   return (
-    // The action answers a submit that happens before this script runs.
+    // Without this script the browser sends the form itself, and the list answers on its own page.
     <form
       className={styles.form}
       data-compact={compact || undefined}
@@ -89,6 +85,7 @@ export default function NewsletterForm({ projectUrl, compact = false }: { projec
           Email
         </label>
         <input
+          ref={emailRef}
           id={`${id}-email`}
           className={styles.input}
           type="email"
@@ -99,8 +96,8 @@ export default function NewsletterForm({ projectUrl, compact = false }: { projec
           required
           value={email}
           onChange={(event) => setEmail(event.target.value)}
-          aria-invalid={outcome?.field || undefined}
-          aria-describedby={`${id}-note`}
+          aria-invalid={badAddress || undefined}
+          aria-describedby={badAddress ? `${id}-error ${id}-note` : `${id}-note`}
         />
         {!compact && (
           <>
@@ -121,11 +118,13 @@ export default function NewsletterForm({ projectUrl, compact = false }: { projec
         <input className={styles.trap} type="text" name="hp" tabIndex={-1} autoComplete="off" aria-hidden="true" />
         <input type="hidden" name="platform" value="website" />
         <input type="hidden" name="source" value="website" />
-        <button type="submit" className="btn btn-primary" disabled={busy}>
+        <input type="hidden" name="redirect_to" value={`${projectUrl}/subscribe`} />
+        {/* Not `disabled`: that would drop the keyboard focus. onSubmit ignores a second press. */}
+        <button type="submit" className="btn btn-primary" aria-disabled={busy || undefined}>
           {busy ? "Subscribing…" : "Subscribe"}
         </button>
       </div>
-      <p className={styles.error} role="alert">
+      <p id={`${id}-error`} className={styles.error} role="alert">
         {outcome?.message}
         {outcome?.link && (
           <>
