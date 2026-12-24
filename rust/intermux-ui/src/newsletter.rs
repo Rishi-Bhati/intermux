@@ -37,10 +37,11 @@ pub const FIRST_OPEN: u32 = 3;
 /// How long after the first snapshot the card may still join the page without moving things
 /// under the pointer.
 const SETTLE: Duration = Duration::from_millis(1500);
-/// How often the window may look up whether a confirmation arrived.
+/// How often the window may look up how a sign-up is going.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
-/// How often an unsent sign-up looks for its next retry; the client spaces the attempts itself.
-const RETRY_TICK: Duration = Duration::from_secs(60);
+/// How often an unsent sign-up looks for its next retry while nobody comes back to the window; the
+/// client spaces the attempts itself, but not the two other requests it makes each time.
+const RETRY_TICK: Duration = Duration::from_secs(15 * 60);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a closing window waits for Subscribe or Cancel; what is not done by then stays saved
 /// for the next start. A new window waits 10 s for this process, so this must stay well below.
@@ -286,6 +287,16 @@ impl Desk {
         }
     }
 
+    /// Whether a refresh could change anything: not when the answer to "may I ask" is no because of
+    /// what the user said, and never after "Don't ask again".
+    fn worth_a_refresh(&mut self) -> bool {
+        if self.stage() != Stage::Off {
+            return true;
+        }
+        let open = self.client.config().map(|config| config.project.public_signup);
+        self.client.state() != PromptState::Never && (open != Some(true) || self.client.prompt().should_ask(true))
+    }
+
     fn update(&mut self, answer: Option<Answer>) -> Update {
         let stage = self.stage();
         // Without the list's settings nobody knows whether sign-up is open, so don't ask.
@@ -365,9 +376,10 @@ impl Desk {
             Command::Refresh { force: true } => {
                 self.client.sync_force();
             }
-            Command::Refresh { force: false } => {
+            Command::Refresh { force: false } if self.worth_a_refresh() => {
                 self.client.sync();
             }
+            Command::Refresh { force: false } => {}
             Command::Shown => self.client.prompt().shown(),
             Command::Later => self.client.prompt().later(),
             Command::Never => self.client.prompt().never(),
@@ -569,22 +581,35 @@ impl State {
             self.newsletter.first_snapshot = Some(now);
             self.newsletter_ask();
         }
+        if self.page == Page::Settings && self.window_focused == Some(true) {
+            self.newsletter_check(now);
+        }
     }
 
-    pub fn newsletter_settings_opened(&mut self) {
-        self.newsletter_check(Instant::now());
+    /// The window has come back to the front: a saved sign-up may get through now.
+    pub fn newsletter_returned(&mut self, now: Instant) {
+        if self.newsletter.stage == Stage::Queued {
+            self.newsletter_look(Command::Refresh { force: false }, now);
+        } else {
+            self.newsletter_check(now);
+        }
     }
 
-    /// Looks up whether a confirmation arrived: on opening Settings and on coming back to the window.
+    /// Looks up whether a confirmation arrived: on coming back to the window and in Settings.
     pub fn newsletter_check(&mut self, now: Instant) {
-        let waiting = matches!(self.newsletter.stage, Stage::Browser | Stage::Confirm);
+        if matches!(self.newsletter.stage, Stage::Browser | Stage::Confirm) {
+            self.newsletter_look(Command::Refresh { force: true }, now);
+        }
+    }
+
+    fn newsletter_look(&mut self, refresh: Command, now: Instant) {
         let recent = self
             .newsletter
             .checked
             .is_some_and(|at| now.saturating_duration_since(at) < CHECK_EVERY);
-        if waiting && !recent {
+        if !recent {
             self.newsletter.checked = Some(now);
-            self.newsletter_send(Command::Refresh { force: true });
+            self.newsletter_send(refresh);
         }
     }
 
@@ -1303,15 +1328,67 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_asked_when_no_offer_can_come_of_it() {
+        let open = || json!({"ok": true, "project": {"public_signup": true}});
+        for (answer, closed_since) in [
+            (Command::Later, false),
+            (Command::Never, false),
+            (Command::Never, true),
+        ] {
+            let storage = MemoryStorage::new();
+            let (mut desk, server) = desk_on(&storage);
+            server.say(200, open());
+            desk.run(Command::Refresh { force: false });
+            desk.run(answer.clone());
+            // The next release, long after: the client's own once-a-day limit is over.
+            let mut saved = desk.saved();
+            saved["last_sync_at"] = "2020-01-01T00:00:00.000Z".into();
+            saved["config"]["project"]["public_signup"] = (!closed_since).into();
+            storage.set(&saved.to_string());
+            let (mut desk, server) = desk_on(&storage);
+            server.say(200, open());
+            assert!(!desk.run(Command::Refresh { force: false }).may_ask);
+            assert_eq!(server.paths(), [""; 0], "{answer:?}");
+        }
+    }
+
+    #[test]
     fn a_pending_confirmation_is_looked_up_now_and_then() {
         let (mut state, sent) = useful();
+        let looked = |state: &mut State, now| {
+            state.newsletter_snapshot(now);
+            sent.try_iter().filter(|c| *c == Command::Refresh { force: true }).count()
+        };
         let start = Instant::now();
         state.newsletter_check(start);
         state.newsletter.stage = Stage::Confirm;
-        state.newsletter_check(start);
+        state.newsletter_returned(start);
         state.newsletter_check(start + Duration::from_secs(5));
-        state.newsletter_check(start + CHECK_EVERY);
-        assert_eq!(sent.try_iter().collect::<Vec<_>>(), vec![Command::Refresh { force: true }; 2]);
+        assert_eq!(looked(&mut state, start + CHECK_EVERY), 1, "not on its own");
+        // Settings shows the step, but only a window in use is worth a request.
+        state.page = Page::Settings;
+        assert_eq!(looked(&mut state, start + CHECK_EVERY), 0);
+        state.window_focused = Some(true);
+        assert_eq!(looked(&mut state, start + CHECK_EVERY), 1);
+        assert_eq!(looked(&mut state, start + CHECK_EVERY * 2 - Duration::from_secs(1)), 0);
+        assert_eq!(looked(&mut state, start + CHECK_EVERY * 2), 1);
+    }
+
+    #[test]
+    fn a_saved_sign_up_does_not_keep_asking() {
+        assert!(RETRY_TICK >= Duration::from_secs(15 * 60));
+        let (mut state, sent) = useful();
+        state.newsletter.stage = Stage::Queued;
+        state.window_focused = Some(true);
+        state.change_page(Page::Settings);
+        let start = Instant::now();
+        for second in 0..600 {
+            state.newsletter_snapshot(start + Duration::from_secs(second));
+        }
+        assert_eq!(sent.try_iter().count(), 0, "the tick is enough while the window stays open");
+        state.newsletter_returned(start);
+        state.newsletter_returned(start + Duration::from_secs(5));
+        assert_eq!(sent.try_iter().collect::<Vec<_>>(), [Command::Refresh { force: false }]);
     }
 
     /// Against a running server, with the real network client and file:
