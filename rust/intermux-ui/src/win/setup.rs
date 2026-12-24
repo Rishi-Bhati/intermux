@@ -86,6 +86,7 @@ pub fn describe_exit(code: u32) -> &'static str {
 }
 
 pub fn run_setup() -> u8 {
+    super::keep_std_handles();
     if !token::is_elevated() {
         // Setup closes a running tray to replace its file; only this side may start it again, with
         // the user's own rights.
