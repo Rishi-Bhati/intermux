@@ -34,9 +34,6 @@ pub const PRIVACY_URL: &str = "https://intermux.me/privacy";
 
 /// The window asks from this opening on, never on the first ones.
 pub const FIRST_OPEN: u32 = 3;
-/// How long after the first snapshot the card may still join the page without moving things
-/// under the pointer.
-const SETTLE: Duration = Duration::from_millis(1500);
 /// How often the window may look up how a sign-up is going.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 /// How often an unsent sign-up looks for its next retry while nobody comes back to the window; the
@@ -85,7 +82,10 @@ pub struct Newsletter {
     /// The address just sent, for the message; it is not saved anywhere.
     sent_to: String,
     checked: Option<Instant>,
-    first_snapshot: Option<Instant>,
+    /// The thread has reported the saved state, its first news.
+    loaded: bool,
+    /// The networks have been shown.
+    page_shown: bool,
     asked_server: bool,
 }
 
@@ -556,7 +556,7 @@ impl State {
     /// Puts the card on the Routes page if this is the moment. Called only as the page appears,
     /// so it never pushes the networks down while someone is about to click one.
     pub fn newsletter_ask(&mut self) {
-        if self.newsletter.card || !self.newsletter_ready() || !self.newsletter_quiet() {
+        if !self.newsletter.loaded || self.newsletter.card || !self.newsletter_ready() || !self.newsletter_quiet() {
             return;
         }
         if self.newsletter.may_ask {
@@ -577,8 +577,7 @@ impl State {
             self.memory.routed = true;
             self.remember_later();
         }
-        if self.newsletter.first_snapshot.is_none() {
-            self.newsletter.first_snapshot = Some(now);
+        if !std::mem::replace(&mut self.newsletter.page_shown, true) {
             self.newsletter_ask();
         }
         if self.page == Page::Settings && self.window_focused == Some(true) {
@@ -675,6 +674,7 @@ impl State {
     /// Applies news from the sign-up thread; true when the window must be drawn again.
     pub fn newsletter_update(&mut self, update: Update, now: Instant) -> bool {
         let news = &mut self.newsletter;
+        let first = !std::mem::replace(&mut news.loaded, true);
         let answer = match update.answer {
             Some(answer) if news.sending && !answer.to_cancel() || news.cancelling && answer.to_cancel() => Some(answer),
             // Only its own answer ends a wait. Other news shows a step the user has just left.
@@ -690,13 +690,9 @@ impl State {
             Some(answer) => self.newsletter_answer(answer, now),
             None => self.newsletter_moved(before),
         }
-        // The first report can follow the first snapshot by a moment.
-        if !self.newsletter.card
-            && self
-                .newsletter
-                .first_snapshot
-                .is_some_and(|at| now.saturating_duration_since(at) < SETTLE)
-        {
+        // The saved state is read as the window opens and can miss the first snapshot by a moment.
+        // Later news comes from the server and waits for the next time the page appears.
+        if first {
             self.newsletter_ask();
             changed |= self.newsletter.card;
         }
@@ -1159,6 +1155,7 @@ mod tests {
         let mut state = State::default();
         state.newsletter_attach(tx);
         state.memory.opens = FIRST_OPEN;
+        state.newsletter.loaded = true;
         state.newsletter.may_ask = true;
         state.snapshot = Some(Snapshot {
             bindings: vec![Binding {
@@ -1218,21 +1215,36 @@ mod tests {
     }
 
     #[test]
-    fn it_never_joins_a_page_in_use() {
+    fn a_late_answer_never_moves_the_page() {
         let (mut state, sent) = useful();
+        let open = || Update {
+            may_ask: true,
+            ..Update::default()
+        };
         state.newsletter.may_ask = false;
         let start = Instant::now();
         state.newsletter_snapshot(start);
         assert_eq!(sent.try_iter().collect::<Vec<_>>(), [Command::Refresh { force: false }]);
-        let open = Update {
-            may_ask: true,
-            ..Update::default()
-        };
-        // The server answered late: the card waits for the next visit to the page.
-        assert!(!state.newsletter_update(open, start + Duration::from_secs(4)));
+        // However fast the server is, the networks are on screen: the card waits for the next visit.
+        assert!(!state.newsletter_update(open(), start));
         assert!(!state.newsletter.card);
         state.change_page(Page::Settings);
         state.change_page(Page::Routes);
+        assert!(state.newsletter.card);
+    }
+
+    #[test]
+    fn the_saved_state_may_miss_the_first_snapshot() {
+        let (mut state, sent) = useful();
+        state.newsletter.loaded = false;
+        state.newsletter.may_ask = false;
+        state.newsletter_snapshot(Instant::now());
+        assert_eq!(sent.try_iter().count(), 0, "nothing is known yet");
+        let saved = Update {
+            may_ask: true,
+            ..Update::default()
+        };
+        assert!(state.newsletter_update(saved, Instant::now()));
         assert!(state.newsletter.card);
     }
 
