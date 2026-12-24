@@ -1007,7 +1007,7 @@ impl State {
         }
         match page {
             Page::Routes => self.newsletter_ask(),
-            Page::Settings => self.newsletter_settings_opened(),
+            Page::Settings => self.newsletter_check(Instant::now()),
             _ => {}
         }
         self.remember_later();

@@ -33,6 +33,7 @@ pub const SCENES: &[Scene] = &[
     ("newsletter-error", newsletter_error),
     ("newsletter-settings", super::newsletter::scene_settings),
     ("newsletter-confirm", super::newsletter::scene_confirm),
+    ("newsletter-browser", super::newsletter::scene_browser),
     ("newsletter-queued", super::newsletter::scene_queued),
     ("newsletter-subscribed", super::newsletter::scene_subscribed),
 ];

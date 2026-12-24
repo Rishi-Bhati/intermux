@@ -538,7 +538,7 @@ pub fn view(state: &State, ctx: &mut Cx<State>) -> El {
         .on_window_focus(|s: &mut State, focused, tx| {
             s.window_focused = Some(focused);
             if focused {
-                s.newsletter_check(Instant::now());
+                s.newsletter_returned(Instant::now());
             }
             tx.live_only();
         })
