@@ -62,6 +62,7 @@ InterMux includes both a desktop GUI and a full CLI. Version 2.2.1 is the stable
 - **Move a running app without restarting it.** On Linux this works only when the app is alone in its route; otherwise use Close and reopen.
 - **Window.** The 3.0 window has the original card layout: network cards with their apps, a Details panel, "+ Route an app", and the Launch queue and VPN pages. Each app's status shows on its card, and its actions are in Details. Undo is in the status line at the bottom instead of most confirmations, and keyboard shortcuts still work.
 - **Settings page.** Saved routes switches, Recently removed (with Restore and Forget), Passwordless (Linux), Recovery (Re-apply saved routes and Reset everything), Diagnostics with the last report, and About (the version, the platform and, on Windows, whether the engine runs).
+- **Update notices.** InterMux says when a newer version is published and shows how to update it. It installs nothing by itself. Settings → Updates turns the check off.
 - The "already running" choice is remembered per app.
 - Networks are titled by their Wi-Fi name, and the window remembers its layout.
 - Carried over from 3.0.0-beta.1, on Linux: the background daemon `intermuxd`, which runs as your user and is started by systemd when the tray or the window needs it; the tray icon, shown as "InterMux tray" in the application menu; and the `intermux events` command.
@@ -222,7 +223,7 @@ Windows 10 or 11, x64.
 
 Start InterMux from your application menu, or run `intermux` in a terminal (no command opens the GUI). Do not run it as root.
 
-In 3.0, the Rune window (the default UI) has the original card layout. Each network is a card with the apps routed through it, and each app shows its status on its card. Select an app to see its actions in the **Details** panel, and use **+ Route an app** to add an app to a network. The window also has **Launch queue** and **VPN** pages. **Settings** holds Saved routes, Recently removed, Passwordless (Linux), Recovery, Diagnostics and About.
+In 3.0, the Rune window (the default UI) has the original card layout. Each network is a card with the apps routed through it, and each app shows its status on its card. Select an app to see its actions in the **Details** panel, and use **+ Route an app** to add an app to a network. The window also has **Launch queue** and **VPN** pages. **Settings** holds Saved routes, Recently removed, Passwordless (Linux), Recovery, Diagnostics, Updates and About.
 
 The Rune window opens on the network cards. Use the **VPN** page to manage VPN profiles. Tk is the fallback: builds without Rune, including the 3.0.0-beta.1 tag, open the Tk interface. If Rune exits before it shows its first frame (no display, a Vulkan or driver error, or a crash), the launcher falls back to Tk. On a laptop with an AMD or Intel GPU driving the display and an NVIDIA GPU beside it, the launcher also opens Tk when the display GPU has no Vulkan driver, because Rune would otherwise keep the NVIDIA GPU awake. Install your distribution's Mesa Vulkan driver (`mesa-vulkan-drivers`, `vulkan-radeon` or `vulkan-intel`) to use Rune there. To choose Tk explicitly, run `INTERMUX_GUI=tk intermux` after closing any existing InterMux window. Use `INTERMUX_GUI=rune intermux` to surface native startup errors.
 
@@ -269,6 +270,7 @@ Run `intermux --help` or `intermux <command> --help` for details. The CLI refuse
 | `teardown-idle` | Remove plumbing of bindings with no running applications. | `intermux teardown-idle` |
 | `reset [--kill-apps] [--yes]` | Remove everything InterMux created. | `intermux reset --kill-apps --yes` |
 | `check` | Report missing dependencies. | `intermux check` |
+| `update [--check]` | Say whether a newer InterMux is published, and how to get it. Installs nothing. | `intermux update --check` |
 | `report [--web] [--out DIR]` | Save a bug report zip (default folder `~/intermux-reports`), or open the reporting portal with `--web`. | `intermux report` |
 | `passwordless on [--user NAME]` | Turn on the opt-in mode that skips the password prompt for members of the `intermux` group (needs sudo). | `sudo intermux passwordless on` |
 | `passwordless off [--user NAME \| --all]` | Turn that mode off for one user, or for everyone (needs sudo). | `sudo intermux passwordless off --all` |
@@ -364,6 +366,7 @@ Passwordless mode is off by default. When it is on, any program running as you c
 intermux/
   cli.py, engine.py, config.py, state.py   command line, orchestration, constants, state file
   watch.py, report.py, bugreport.py        watcher, report data, bug report zip
+  updates.py                               update notices (the update file is update.json)
   apps/        desktop entries, Firefox and Chromium handling, app path resolution
   helper/      protocol, root helper server, unprivileged client
   gui_bridge.py  unprivileged Rune desktop backend over standard input and output
