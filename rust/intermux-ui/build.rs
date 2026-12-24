@@ -10,8 +10,12 @@ fn stage(out_dir: &Path, variable: &str, name: &str) {
     match std::env::var_os(variable).map(PathBuf::from) {
         Some(source) => {
             println!("cargo:rerun-if-changed={}", source.display());
-            std::fs::copy(&source, &target)
-                .unwrap_or_else(|e| panic!("{variable} points at {}, which cannot be read: {e}", source.display()));
+            std::fs::copy(&source, &target).unwrap_or_else(|e| {
+                panic!(
+                    "{variable} points at {}, which cannot be read: {e}",
+                    source.display()
+                )
+            });
         }
         None => std::fs::write(&target, b"").expect("cannot write the empty payload placeholder"),
     }

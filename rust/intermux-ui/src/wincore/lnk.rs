@@ -67,7 +67,9 @@ impl<'a> Reader<'a> {
 }
 
 fn u32_at(data: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(data.get(offset..offset.checked_add(4)?)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        data.get(offset..offset.checked_add(4)?)?.try_into().ok()?,
+    ))
 }
 
 /// ANSI text of unknown code page: ASCII stays, everything else maps to the same code point
@@ -77,7 +79,10 @@ fn ansi(bytes: &[u8]) -> String {
 }
 
 fn utf16(bytes: &[u8]) -> String {
-    let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
     String::from_utf16_lossy(&units)
 }
 
@@ -123,7 +128,11 @@ fn link_info_target(info: &[u8]) -> Option<String> {
     if base.is_empty() {
         return None;
     }
-    Some(if suffix.is_empty() { base } else { launch::join(&base, &suffix) })
+    Some(if suffix.is_empty() {
+        base
+    } else {
+        launch::join(&base, &suffix)
+    })
 }
 
 /// The text of a `StringData` entry: a character count, then that many characters.
@@ -184,11 +193,16 @@ pub fn parse(data: &[u8]) -> Option<Shortcut> {
             break;
         }
         let Some(signature) = reader.u32() else { break };
-        let Some(payload) = reader.take((size as usize).saturating_sub(8)) else { break };
+        let Some(payload) = reader.take((size as usize).saturating_sub(8)) else {
+            break;
+        };
         if signature == ENVIRONMENT_BLOCK && size == 0x314 && payload.len() == 0x314 - 8 {
             // TargetAnsi (260 bytes) then TargetUnicode (520 bytes).
             let unicode_part = &payload[260..];
-            let end = unicode_part.chunks_exact(2).position(|pair| pair == [0, 0]).unwrap_or(260);
+            let end = unicode_part
+                .chunks_exact(2)
+                .position(|pair| pair == [0, 0])
+                .unwrap_or(260);
             let target = utf16(&unicode_part[..end * 2]);
             if !target.is_empty() && shortcut.target.is_none() {
                 shortcut.target = Some(target);
@@ -201,7 +215,11 @@ pub fn parse(data: &[u8]) -> Option<Shortcut> {
 impl Shortcut {
     /// The executable, arguments and working folder to start, with `%VAR%` references expanded.
     /// `lnk_dir` is the folder of the `.lnk` file, the base of a relative path.
-    pub fn resolve(&self, lnk_dir: &str, env: impl Fn(&str) -> Option<String> + Copy) -> Option<Resolved> {
+    pub fn resolve(
+        &self,
+        lnk_dir: &str,
+        env: impl Fn(&str) -> Option<String> + Copy,
+    ) -> Option<Resolved> {
         let expand = |text: &str| launch::expand_env(text, env);
         let exe = match (&self.target, &self.relative_path) {
             (Some(target), _) => expand(target),
@@ -323,9 +341,15 @@ pub(crate) mod fixtures {
                 info.extend(body);
                 out.extend(info);
             }
-            for text in [&self.name, &self.relative, &self.working, &self.arguments, &self.icon]
-                .into_iter()
-                .flatten()
+            for text in [
+                &self.name,
+                &self.relative,
+                &self.working,
+                &self.arguments,
+                &self.icon,
+            ]
+            .into_iter()
+            .flatten()
             {
                 push_string(&mut out, text, self.unicode_strings);
             }
@@ -371,13 +395,19 @@ mod tests {
         }
         .build();
         let shortcut = parse(&bytes).unwrap();
-        assert_eq!(shortcut.target.as_deref(), Some(r"C:\Program Files\Tool\tool.exe"));
+        assert_eq!(
+            shortcut.target.as_deref(),
+            Some(r"C:\Program Files\Tool\tool.exe")
+        );
         assert_eq!(shortcut.name.as_deref(), Some("Tool"));
         assert_eq!(shortcut.arguments.as_deref(), Some("--fast \"a b\""));
         let resolved = shortcut.resolve(r"C:\ProgramData\Start", env).unwrap();
         assert_eq!(resolved.exe, r"C:\Program Files\Tool\tool.exe");
         assert_eq!(resolved.arguments, "--fast \"a b\"");
-        assert_eq!(resolved.working_dir.as_deref(), Some(r"C:\Program Files\Tool"));
+        assert_eq!(
+            resolved.working_dir.as_deref(),
+            Some(r"C:\Program Files\Tool")
+        );
     }
 
     #[test]
@@ -387,7 +417,10 @@ mod tests {
             ..Builder::default()
         }
         .build();
-        assert_eq!(parse(&bytes).unwrap().target.as_deref(), Some(r"C:\Windows\notepad.exe"));
+        assert_eq!(
+            parse(&bytes).unwrap().target.as_deref(),
+            Some(r"C:\Windows\notepad.exe")
+        );
     }
 
     #[test]
@@ -398,7 +431,10 @@ mod tests {
             ..Builder::default()
         }
         .build();
-        assert_eq!(parse(&bytes).unwrap().target.as_deref(), Some(r"C:\Café\app.exe"));
+        assert_eq!(
+            parse(&bytes).unwrap().target.as_deref(),
+            Some(r"C:\Café\app.exe")
+        );
     }
 
     #[test]
@@ -439,8 +475,14 @@ mod tests {
         }
         .build();
         let shortcut = parse(&bytes).unwrap();
-        assert_eq!(shortcut.target.as_deref(), Some(r"%windir%\system32\mspaint.exe"));
-        assert_eq!(shortcut.resolve(r"C:\x", env).unwrap().exe, r"C:\Windows\system32\mspaint.exe");
+        assert_eq!(
+            shortcut.target.as_deref(),
+            Some(r"%windir%\system32\mspaint.exe")
+        );
+        assert_eq!(
+            shortcut.resolve(r"C:\x", env).unwrap().exe,
+            r"C:\Windows\system32\mspaint.exe"
+        );
     }
 
     #[test]
@@ -453,12 +495,19 @@ mod tests {
         .build();
         let shortcut = parse(&bytes).unwrap();
         assert_eq!(shortcut.target, None);
-        assert_eq!(shortcut.resolve(r"C:\Programs\Start", env).unwrap().exe, r"C:\Programs\Tool\tool.exe");
+        assert_eq!(
+            shortcut.resolve(r"C:\Programs\Start", env).unwrap().exe,
+            r"C:\Programs\Tool\tool.exe"
+        );
     }
 
     #[test]
     fn shortcuts_without_any_target_do_not_resolve() {
-        let bytes = Builder { name: Some("Store app".into()), ..Builder::default() }.build();
+        let bytes = Builder {
+            name: Some("Store app".into()),
+            ..Builder::default()
+        }
+        .build();
         assert!(parse(&bytes).unwrap().resolve(r"C:\x", env).is_none());
     }
 

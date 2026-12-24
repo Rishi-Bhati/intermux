@@ -36,7 +36,9 @@ fn run_version(exe: &std::path::Path) -> Option<String> {
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -54,11 +56,18 @@ pub fn installed_version() -> Option<String> {
     let meta = std::fs::metadata(&exe).ok()?;
     let (size, modified) = (meta.len(), meta.modified().ok());
     let mut cache = CACHE.lock().ok()?;
-    if let Some(cached) = cache.as_ref().filter(|c| c.size == size && c.modified == modified) {
+    if let Some(cached) = cache
+        .as_ref()
+        .filter(|c| c.size == size && c.modified == modified)
+    {
         return cached.version.clone();
     }
     let version = run_version(&exe);
-    *cache = Some(Cached { size, modified, version: version.clone() });
+    *cache = Some(Cached {
+        size,
+        modified,
+        version: version.clone(),
+    });
     version
 }
 
@@ -66,8 +75,14 @@ pub fn installed_version() -> Option<String> {
 pub fn engine_state() -> EngineState {
     // Development shortcut: pretend the engine is installed and current.
     if std::env::var_os("INTERMUX_SKIP_SETUP_CHECK").is_some() {
-        let version = (!payload::ENGINE_VERSION.is_empty()).then(|| payload::ENGINE_VERSION.to_string());
-        return EngineState { installed: true, running: true, version, needs_setup: false };
+        let version =
+            (!payload::ENGINE_VERSION.is_empty()).then(|| payload::ENGINE_VERSION.to_string());
+        return EngineState {
+            installed: true,
+            running: true,
+            version,
+            needs_setup: false,
+        };
     }
     let status = service::status(SERVICE_NAME).unwrap_or(service::Status::Missing);
     // The service alone is not enough: a System Restore can remove the files and keep the

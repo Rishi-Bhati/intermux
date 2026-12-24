@@ -12,7 +12,8 @@
 use crate::model::{Page, RouteStatus, State};
 use crate::private_file::PrivateFile;
 use bydel_client::{
-    BuildChannel, Bydel, HttpClient, PromptState, Storage, SubscribeNext, SubscribeParams, SubscribeResult,
+    BuildChannel, Bydel, HttpClient, PromptState, Storage, SubscribeNext, SubscribeParams,
+    SubscribeResult,
 };
 use rune::{AppHandle, TextEdit};
 use serde::{Deserialize, Serialize};
@@ -100,7 +101,9 @@ pub struct Newsletter {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     /// Refresh from the server; `force` skips the once-a-day limit.
-    Refresh { force: bool },
+    Refresh {
+        force: bool,
+    },
     Shown,
     Later,
     Never,
@@ -112,7 +115,10 @@ pub enum Command {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(tag = "want", rename_all = "snake_case")]
 pub enum Intent {
-    Subscribe { email: String, name: String },
+    Subscribe {
+        email: String,
+        name: String,
+    },
     /// Drop a sign-up that has not gone out, or one that waits for a check in the browser.
     Cancel,
 }
@@ -123,7 +129,8 @@ pub struct Intents(PrivateFile);
 
 impl Intents {
     fn save(&self, intent: &Intent) {
-        self.0.write(&serde_json::to_string(intent).unwrap_or_default());
+        self.0
+            .write(&serde_json::to_string(intent).unwrap_or_default());
     }
 
     pub fn waiting(&self) -> Option<Intent> {
@@ -132,8 +139,9 @@ impl Intents {
 
     /// Forgets `intent`, unless the user has asked for something else since.
     fn done(&self, intent: &Intent) {
-        self.0
-            .remove_if(|text| serde_json::from_str::<Intent>(text).is_ok_and(|saved| saved == *intent));
+        self.0.remove_if(|text| {
+            serde_json::from_str::<Intent>(text).is_ok_and(|saved| saved == *intent)
+        });
     }
 }
 
@@ -165,7 +173,11 @@ pub struct Update {
 
 /// "3.0" for 3.0.0-beta.2: the window asks at most once per such release.
 pub fn release(version: &str) -> String {
-    version.split(['.', '-', '+']).take(2).collect::<Vec<_>>().join(".")
+    version
+        .split(['.', '-', '+'])
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 fn build_channel(version: &str) -> BuildChannel {
@@ -196,7 +208,9 @@ fn explain(code: &str) -> String {
     match code {
         "invalid_email" => "Check the email address.",
         "disposable_email" => "This address can't be used here. Try another one.",
-        "signup_closed" | "unknown_project" | "not_found" => "Sign-up isn't open right now. Try again later.",
+        "signup_closed" | "unknown_project" | "not_found" => {
+            "Sign-up isn't open right now. Try again later."
+        }
         _ => "Could not sign you up. Try again later.",
     }
     .into()
@@ -249,7 +263,9 @@ impl Desk {
             Some(Intent::Subscribe { .. }) => {}
             None => {
                 // Asked last time and closed without an answer: that was a "Maybe later".
-                if desk.client.state() == PromptState::NotAsked && desk.saved()["ask_count"].as_u64() > Some(0) {
+                if desk.client.state() == PromptState::NotAsked
+                    && desk.saved()["ask_count"].as_u64() > Some(0)
+                {
                     desk.client.prompt().later();
                 }
             }
@@ -301,19 +317,28 @@ impl Desk {
         if self.stage() != Stage::Off {
             return true;
         }
-        let open = self.client.config().map(|config| config.project.public_signup);
-        self.client.state() != PromptState::Never && (open != Some(true) || self.client.prompt().should_ask(true))
+        let open = self
+            .client
+            .config()
+            .map(|config| config.project.public_signup);
+        self.client.state() != PromptState::Never
+            && (open != Some(true) || self.client.prompt().should_ask(true))
     }
 
     fn update(&mut self, answer: Option<Answer>) -> Update {
         let stage = self.stage();
         // Without the list's settings nobody knows whether sign-up is open, so don't ask.
-        let may_ask = stage == Stage::Off && self.client.config().is_some() && self.client.prompt().should_ask(true);
+        let may_ask = stage == Stage::Off
+            && self.client.config().is_some()
+            && self.client.prompt().should_ask(true);
         Update {
             stage,
             may_ask,
             answer,
-            sign_up_page: page(&self.url, &format!("subscribe?from=app&install_id={}", self.client.install_id())),
+            sign_up_page: page(
+                &self.url,
+                &format!("subscribe?from=app&install_id={}", self.client.install_id()),
+            ),
         }
     }
 
@@ -347,7 +372,9 @@ impl Desk {
                 self.check_page = Some(url);
                 Answer::Accepted
             }
-            SubscribeResult::ChallengeRequired { challenge_url: None } => Answer::Refused(explain("")),
+            SubscribeResult::ChallengeRequired {
+                challenge_url: None,
+            } => Answer::Refused(explain("")),
             SubscribeResult::Error { error, .. } => Answer::Refused(explain(&error)),
         }
     }
@@ -379,7 +406,9 @@ impl Desk {
         let mut answer = None;
         match command {
             // What the user asked for goes first: a refresh would send a sign-up just cancelled.
-            Command::Act | Command::Refresh { .. } if self.intents.waiting().is_some() => answer = self.act(),
+            Command::Act | Command::Refresh { .. } if self.intents.waiting().is_some() => {
+                answer = self.act()
+            }
             Command::Act => {}
             Command::Refresh { force: true } => {
                 self.client.sync_force();
@@ -436,7 +465,9 @@ impl Worker {
         if !web_url(&url) {
             return None;
         }
-        let intents = Arc::new(Intents(PrivateFile::open(path.with_file_name("newsletter-intent.json"))));
+        let intents = Arc::new(Intents(PrivateFile::open(
+            path.with_file_name("newsletter-intent.json"),
+        )));
         let (tx, commands) = mpsc::channel();
         let (stop, stopped) = mpsc::channel();
         let shared = Arc::clone(&intents);
@@ -454,9 +485,12 @@ impl Worker {
                 let http = bydel_client::UreqClient::with_timeout(HTTP_TIMEOUT);
                 let desk = Desk::new(&url, Arc::new(storage), Arc::new(http), shared);
                 let report = |update| {
-                    handle.update_if(move |state, _| state.newsletter_update(update, Instant::now()));
+                    handle
+                        .update_if(move |state, _| state.newsletter_update(update, Instant::now()));
                 };
-                serve(desk, &commands, &stopped, report, |url| open_for(url, Some(handle.clone())));
+                serve(desk, &commands, &stopped, report, |url| {
+                    open_for(url, Some(handle.clone()))
+                });
             })
             .ok()?;
         Some(Self {
@@ -498,7 +532,9 @@ fn serve(
     loop {
         let command = match commands.recv_timeout(RETRY_TICK) {
             Ok(command) => command,
-            Err(RecvTimeoutError::Timeout) if stage == Stage::Queued => Command::Refresh { force: false },
+            Err(RecvTimeoutError::Timeout) if stage == Stage::Queued => {
+                Command::Refresh { force: false }
+            }
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return,
         };
@@ -518,7 +554,9 @@ fn serve(
 
 /// Only web pages reach the system's opener; plain HTTP only on this machine (test servers).
 fn web_url(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")
+    url.starts_with("https://")
+        || url.starts_with("http://127.0.0.1:")
+        || url.starts_with("http://localhost:")
 }
 
 fn project_url() -> String {
@@ -564,7 +602,11 @@ fn open_url(url: &str, failed: impl FnOnce(String) + Send + 'static) {
 
 /// Tries each opener on a thread of its own: one may run as long as the browser it starts.
 #[cfg(not(windows))]
-fn open_with(openers: &'static [&'static [&'static str]], url: &str, failed: impl FnOnce(String) + Send + 'static) {
+fn open_with(
+    openers: &'static [&'static [&'static str]],
+    url: &str,
+    failed: impl FnOnce(String) + Send + 'static,
+) {
     use std::process::{Command, Stdio};
     let url = url.to_string();
     thread::spawn(move || {
@@ -619,9 +661,9 @@ impl State {
             && self.snapshot.as_ref().is_some_and(|s| {
                 !s.engine.needs_setup
                     && s.dependencies.is_empty()
-                    && !s.bindings
-                        .iter()
-                        .any(|b| matches!(b.route_status(), RouteStatus::Failed | RouteStatus::Waiting))
+                    && !s.bindings.iter().any(|b| {
+                        matches!(b.route_status(), RouteStatus::Failed | RouteStatus::Waiting)
+                    })
             })
             && self.snapshot_error.is_none()
             && self.dialog.is_none()
@@ -635,7 +677,11 @@ impl State {
     /// Puts the card on the Routes page if this is the moment. Called only as the page appears,
     /// so it never pushes the networks down while someone is about to click one.
     pub fn newsletter_ask(&mut self) {
-        if !self.newsletter.loaded || self.newsletter.card || !self.newsletter_ready() || !self.newsletter_quiet() {
+        if !self.newsletter.loaded
+            || self.newsletter.card
+            || !self.newsletter_ready()
+            || !self.newsletter_quiet()
+        {
             return;
         }
         if self.newsletter.may_ask {
@@ -652,7 +698,12 @@ impl State {
 
     /// Called for every snapshot.
     pub fn newsletter_snapshot(&mut self, now: Instant) {
-        if !self.memory.routed && self.bindings().iter().any(|b| b.route_status() == RouteStatus::Routed) {
+        if !self.memory.routed
+            && self
+                .bindings()
+                .iter()
+                .any(|b| b.route_status() == RouteStatus::Routed)
+        {
             self.memory.routed = true;
             self.remember_later();
         }
@@ -699,7 +750,10 @@ impl State {
     fn newsletter_act(&mut self, intent: &Intent) -> bool {
         let Some(tx) = &self.newsletter.tx else {
             if self.demo {
-                self.status = Some(("Sample data. This action requires a live connection.".into(), false));
+                self.status = Some((
+                    "Sample data. This action requires a live connection.".into(),
+                    false,
+                ));
             }
             return false;
         };
@@ -719,7 +773,10 @@ impl State {
         }
         let email = self.newsletter.email.text.trim().to_string();
         let name = self.newsletter.name.text.trim().to_string();
-        if self.newsletter_act(&Intent::Subscribe { email: email.clone(), name }) {
+        if self.newsletter_act(&Intent::Subscribe {
+            email: email.clone(),
+            name,
+        }) {
             self.newsletter.sent_to = email;
             self.newsletter.error = None;
             self.newsletter.sending = true;
@@ -755,7 +812,11 @@ impl State {
         let news = &mut self.newsletter;
         let first = !std::mem::replace(&mut news.loaded, true);
         let answer = match update.answer {
-            Some(answer) if news.sending && !answer.to_cancel() || news.cancelling && answer.to_cancel() => Some(answer),
+            Some(answer)
+                if news.sending && !answer.to_cancel() || news.cancelling && answer.to_cancel() =>
+            {
+                Some(answer)
+            }
             // Only its own answer ends a wait. Other news shows a step the user has just left.
             _ if news.waiting() => return false,
             // Left from the last run: nobody waits for these words.
@@ -818,9 +879,10 @@ impl State {
             (Stage::Confirm, Stage::Subscribed) => (SUBSCRIBED, false),
             // It was saved, and the server asked for its check or turned it down later.
             (Stage::Queued, Stage::Browser) => (BROWSER_STEP, false),
-            (Stage::Queued, Stage::Off) => {
-                ("The sign-up you saved did not go through. Try again in Settings.", true)
-            }
+            (Stage::Queued, Stage::Off) => (
+                "The sign-up you saved did not go through. Try again in Settings.",
+                true,
+            ),
             _ => return,
         };
         if problem || self.status.is_none() {
@@ -876,7 +938,10 @@ mod tests {
         }
         fn paths(&self) -> Vec<String> {
             let asked = self.asked.lock().unwrap();
-            asked.iter().map(|r| r.url.replace(PROJECT_URL, "")).collect()
+            asked
+                .iter()
+                .map(|r| r.url.replace(PROJECT_URL, ""))
+                .collect()
         }
     }
 
@@ -887,7 +952,12 @@ mod tests {
     /// A start of the window: the client's file and the saved intent are what the last run left.
     fn desk_with(storage: &MemoryStorage, intents: &Arc<Intents>) -> (Desk, Arc<Server>) {
         let server = Arc::new(Server::default());
-        let desk = Desk::new(PROJECT_URL, Arc::new(storage.clone()), server.clone(), Arc::clone(intents));
+        let desk = Desk::new(
+            PROJECT_URL,
+            Arc::new(storage.clone()),
+            server.clone(),
+            Arc::clone(intents),
+        );
         (desk, server)
     }
 
@@ -916,7 +986,13 @@ mod tests {
         }
         drop(tx);
         let reports = Mutex::new(Vec::new());
-        serve(desk, &waiting, &stopped, |update| reports.lock().unwrap().push(update), |_| {});
+        serve(
+            desk,
+            &waiting,
+            &stopped,
+            |update| reports.lock().unwrap().push(update),
+            |_| {},
+        );
         reports.into_inner().unwrap()
     }
 
@@ -932,15 +1008,33 @@ mod tests {
         for good in ["you@example.com", " a+b@mail.example.co.uk "] {
             assert!(plausible_email(good), "{good}");
         }
-        for bad in ["", "you", "you@", "@example.com", "you@example", "a b@example.com", "a@b@c.com", "a@.com", "a@b."] {
+        for bad in [
+            "",
+            "you",
+            "you@",
+            "@example.com",
+            "you@example",
+            "a b@example.com",
+            "a@b@c.com",
+            "a@.com",
+            "a@b.",
+        ] {
             assert!(!plausible_email(bad), "{bad}");
         }
     }
 
     #[test]
     fn only_web_pages_are_opened() {
-        assert!(web_url(PROJECT_URL) && web_url(PRIVACY_URL) && web_url("http://127.0.0.1:8795/p/x"));
-        for bad in ["http://example.com", "file:///etc/passwd", "http://127.0.0.1.example.com", "calc.exe", ""] {
+        assert!(
+            web_url(PROJECT_URL) && web_url(PRIVACY_URL) && web_url("http://127.0.0.1:8795/p/x")
+        );
+        for bad in [
+            "http://example.com",
+            "file:///etc/passwd",
+            "http://127.0.0.1.example.com",
+            "calc.exe",
+            "",
+        ] {
             assert!(!web_url(bad), "{bad}");
         }
     }
@@ -950,12 +1044,25 @@ mod tests {
         let (mut desk, server) = desk_on(&MemoryStorage::new());
         assert!(!desk.update(None).may_ask, "nothing known yet");
         server.say(404, json!({"ok": false, "error": "unknown_project"}));
-        assert!(!desk.run(Command::Refresh { force: false }).may_ask, "no such project");
-        server.say(200, json!({"ok": true, "project": {"public_signup": false}}));
-        assert!(!desk.run(Command::Refresh { force: false }).may_ask, "closed");
+        assert!(
+            !desk.run(Command::Refresh { force: false }).may_ask,
+            "no such project"
+        );
+        server.say(
+            200,
+            json!({"ok": true, "project": {"public_signup": false}}),
+        );
+        assert!(
+            !desk.run(Command::Refresh { force: false }).may_ask,
+            "closed"
+        );
         server.say(200, json!({"ok": true, "project": {"public_signup": true}}));
         assert!(desk.run(Command::Refresh { force: true }).may_ask);
-        assert_eq!(server.paths(), ["/v1/config"; 3], "asking sends nothing about this copy");
+        assert_eq!(
+            server.paths(),
+            ["/v1/config"; 3],
+            "asking sends nothing about this copy"
+        );
     }
 
     #[test]
@@ -964,16 +1071,38 @@ mod tests {
         let (mut desk, server) = desk_on(&storage);
         server.say(200, json!({"ok": true, "next": "check_email"}));
         let update = subscribe(&mut desk);
-        assert_eq!((update.stage, update.answer, update.may_ask), (Stage::Confirm, Some(Answer::Accepted), false));
-        let body: Value = serde_json::from_str(server.asked.lock().unwrap()[0].body.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            (update.stage, update.answer, update.may_ask),
+            (Stage::Confirm, Some(Answer::Accepted), false)
+        );
+        let body: Value =
+            serde_json::from_str(server.asked.lock().unwrap()[0].body.as_deref().unwrap()).unwrap();
         let mut keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
         keys.sort();
-        assert_eq!(keys, ["build_channel", "email", "install_id", "platform", "version"]);
+        assert_eq!(
+            keys,
+            [
+                "build_channel",
+                "email",
+                "install_id",
+                "platform",
+                "version"
+            ]
+        );
         assert_eq!(body["email"], "you@example.com");
-        assert!(!storage.snapshot().unwrap().contains("example.com"), "the address is not kept");
+        assert!(
+            !storage.snapshot().unwrap().contains("example.com"),
+            "the address is not kept"
+        );
         server.say(200, json!({"ok": true}));
-        server.say(200, json!({"ok": true, "state": "subscribed", "channel": "beta"}));
-        assert_eq!(desk.run(Command::Refresh { force: true }).stage, Stage::Subscribed);
+        server.say(
+            200,
+            json!({"ok": true, "state": "subscribed", "channel": "beta"}),
+        );
+        assert_eq!(
+            desk.run(Command::Refresh { force: true }).stage,
+            Stage::Subscribed
+        );
     }
 
     #[test]
@@ -981,16 +1110,29 @@ mod tests {
         let storage = MemoryStorage::new();
         let (mut desk, _) = desk_on(&storage);
         let update = subscribe(&mut desk);
-        assert_eq!((update.stage, update.answer), (Stage::Queued, Some(Answer::Accepted)));
+        assert_eq!(
+            (update.stage, update.answer),
+            (Stage::Queued, Some(Answer::Accepted))
+        );
         // Still there after a restart, and gone, address included, once cancelled.
         let (mut desk, server) = desk_on(&storage);
         assert_eq!(desk.update(None).stage, Stage::Queued);
         let update = act(&mut desk, &Intent::Cancel);
-        assert_eq!((update.stage, update.answer), (Stage::Off, Some(Answer::Cancelled)));
+        assert_eq!(
+            (update.stage, update.answer),
+            (Stage::Off, Some(Answer::Cancelled))
+        );
         assert!(!storage.snapshot().unwrap().contains("example.com"));
         server.say(200, json!({"ok": true, "project": {"public_signup": true}}));
-        assert!(!desk.run(Command::Refresh { force: true }).may_ask, "cancelling was an answer");
-        assert_eq!(server.paths(), ["/v1/config"], "the cancelled sign-up is not sent");
+        assert!(
+            !desk.run(Command::Refresh { force: true }).may_ask,
+            "cancelling was an answer"
+        );
+        assert_eq!(
+            server.paths(),
+            ["/v1/config"],
+            "the cancelled sign-up is not sent"
+        );
     }
 
     #[test]
@@ -999,7 +1141,10 @@ mod tests {
         let (mut desk, server) = desk_on(&storage);
         subscribe(&mut desk);
         server.say(200, json!({"ok": true, "next": "check_email"}));
-        assert_eq!(desk.run(Command::Refresh { force: true }).stage, Stage::Confirm);
+        assert_eq!(
+            desk.run(Command::Refresh { force: true }).stage,
+            Stage::Confirm
+        );
         assert!(!storage.snapshot().unwrap().contains("example.com"));
     }
 
@@ -1013,8 +1158,15 @@ mod tests {
         drop(desk);
         let (desk, server) = desk_with(&storage, &intents);
         server.say(200, json!({"ok": true, "next": "check_email"}));
-        let stages: Vec<_> = serve_all(desk, Vec::new()).iter().map(|u| u.stage).collect();
-        assert_eq!(stages, [Stage::Queued, Stage::Confirm], "shown as waiting, then sent again");
+        let stages: Vec<_> = serve_all(desk, Vec::new())
+            .iter()
+            .map(|u| u.stage)
+            .collect();
+        assert_eq!(
+            stages,
+            [Stage::Queued, Stage::Confirm],
+            "shown as waiting, then sent again"
+        );
         assert_eq!(server.paths(), ["/v1/subscribe"]);
         assert_eq!(intents.waiting(), None, "the address is not kept");
         // Nothing is sent a second time.
@@ -1049,11 +1201,23 @@ mod tests {
         intents.save(&you());
         assert_eq!(open().waiting(), Some(you()));
         intents.save(&Intent::Cancel);
-        assert_eq!(open().waiting(), Some(Intent::Cancel), "one record, the last word");
+        assert_eq!(
+            open().waiting(),
+            Some(Intent::Cancel),
+            "one record, the last word"
+        );
         intents.done(&you());
-        assert_eq!(open().waiting(), Some(Intent::Cancel), "the sign-up's end leaves the cancel alone");
+        assert_eq!(
+            open().waiting(),
+            Some(Intent::Cancel),
+            "the sign-up's end leaves the cancel alone"
+        );
         intents.done(&Intent::Cancel);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing is left, no address either");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            0,
+            "nothing is left, no address either"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1120,7 +1284,8 @@ mod tests {
                 server.say(200, json!({"ok": true, "next": next}));
             }
             let pressed = Arc::clone(&intents);
-            *server.meanwhile.lock().unwrap() = Some(Box::new(move || pressed.save(&Intent::Cancel)));
+            *server.meanwhile.lock().unwrap() =
+                Some(Box::new(move || pressed.save(&Intent::Cancel)));
             assert_eq!(desk.run(Command::Refresh { force: true }).answer, None);
             assert_eq!(intents.waiting(), Some(Intent::Cancel));
             let sent = server.paths().len();
@@ -1142,7 +1307,10 @@ mod tests {
         *server.meanwhile.lock().unwrap() = Some(Box::new(move || pressed.save(&Intent::Cancel)));
         let reports = serve_all(desk, vec![Command::Act]);
         let last = reports.last().unwrap();
-        assert_eq!((last.stage, last.answer.as_ref()), (Stage::Off, Some(&Answer::Cancelled)));
+        assert_eq!(
+            (last.stage, last.answer.as_ref()),
+            (Stage::Off, Some(&Answer::Cancelled))
+        );
         assert_eq!((server.paths().len(), intents.waiting()), (1, None));
         assert!(!storage.snapshot().unwrap().contains("example.com"));
     }
@@ -1163,7 +1331,10 @@ mod tests {
         };
         serve(desk, &commands, &stopped, report, |_| {});
         assert_eq!(server.paths(), ["/v1/subscribe"]);
-        assert_eq!(reports.into_inner().unwrap().last().unwrap().stage, Stage::Queued);
+        assert_eq!(
+            reports.into_inner().unwrap().last().unwrap().stage,
+            Stage::Queued
+        );
     }
 
     #[test]
@@ -1177,7 +1348,11 @@ mod tests {
             });
             let start = Instant::now();
             finish();
-            assert_eq!(stopped.try_recv(), Err(mpsc::TryRecvError::Disconnected), "the thread is told");
+            assert_eq!(
+                stopped.try_recv(),
+                Err(mpsc::TryRecvError::Disconnected),
+                "the thread is told"
+            );
             start.elapsed()
         };
         assert!(close() < Duration::from_millis(200), "nothing to wait for");
@@ -1188,7 +1363,10 @@ mod tests {
                 intents.done(&you());
             });
             let took = close();
-            assert!(took >= Duration::from_millis(250) && took < CLOSE_GRACE, "{took:?}");
+            assert!(
+                took >= Duration::from_millis(250) && took < CLOSE_GRACE,
+                "{took:?}"
+            );
         });
         // An answer that does not come holds nobody up; the record is there for the next start.
         intents.save(&Intent::Cancel);
@@ -1200,15 +1378,24 @@ mod tests {
     fn the_browser_check_opens_only_the_projects_own_page() {
         let (mut desk, server) = desk_on(&MemoryStorage::new());
         let page = format!("{PROJECT_URL}/subscribe?from=app");
-        server.say(403, json!({"ok": false, "error": "challenge_required", "challenge_url": page}));
+        server.say(
+            403,
+            json!({"ok": false, "error": "challenge_required", "challenge_url": page}),
+        );
         let update = subscribe(&mut desk);
-        assert_eq!((update.stage, update.answer), (Stage::Browser, Some(Answer::Accepted)));
+        assert_eq!(
+            (update.stage, update.answer),
+            (Stage::Browser, Some(Answer::Accepted))
+        );
         assert_eq!(desk.check_page.take(), Some(page));
         server.say(
             403,
             json!({"ok": false, "error": "challenge_required", "challenge_url": "https://evil.example/x"}),
         );
-        assert!(matches!(subscribe(&mut desk).answer, Some(Answer::Refused(_))));
+        assert!(matches!(
+            subscribe(&mut desk).answer,
+            Some(Answer::Refused(_))
+        ));
         assert_eq!(desk.check_page, None);
     }
 
@@ -1235,11 +1422,17 @@ mod tests {
                     intents.save(&you());
                 }
             };
-            serve(desk, &commands, &stopped, report, |url| seen.lock().unwrap().push(url.into()));
+            serve(desk, &commands, &stopped, report, |url| {
+                seen.lock().unwrap().push(url.into())
+            });
             seen.into_inner().unwrap()
         };
         assert_eq!(seen(false), ["Off", "Browser", page.as_str()]);
-        assert_eq!(seen(true), ["Queued", "Browser", "Browser"], "a start opens no page by itself");
+        assert_eq!(
+            seen(true),
+            ["Queued", "Browser", "Browser"],
+            "a start opens no page by itself"
+        );
     }
 
     #[cfg(not(windows))]
@@ -1247,9 +1440,13 @@ mod tests {
     fn a_page_that_cannot_open_is_named() {
         let words = |openers| {
             let (tx, said) = mpsc::channel();
-            open_with(openers, "https://example.com/subscribe?email=you", move |words| {
-                let _ = tx.send(words);
-            });
+            open_with(
+                openers,
+                "https://example.com/subscribe?email=you",
+                move |words| {
+                    let _ = tx.send(words);
+                },
+            );
             // Nothing was said once the closure is gone.
             said.recv().ok()
         };
@@ -1259,7 +1456,10 @@ mod tests {
             words(&[&["/nowhere/xdg-open"], &["false"]]).unwrap(),
             format!("Could not open your browser. Open this page yourself: {page}")
         );
-        assert_eq!(words(&[&["/nowhere/xdg-open"], &["false"], &["true", "open"]]), None);
+        assert_eq!(
+            words(&[&["/nowhere/xdg-open"], &["false"], &["true", "open"]]),
+            None
+        );
         assert_eq!(words(&[&["true"], &["/nowhere/gio"]]), None);
     }
 
@@ -1273,18 +1473,30 @@ mod tests {
         let update = desk.run(Command::Refresh { force: true });
         assert_eq!(update.stage, Stage::Browser);
         let id = desk.client.install_id().to_string();
-        assert_eq!(update.sign_up_page, format!("{PROJECT_URL}/subscribe?from=app&install_id={id}"));
+        assert_eq!(
+            update.sign_up_page,
+            format!("{PROJECT_URL}/subscribe?from=app&install_id={id}")
+        );
         // Finished there: the server knows this copy by that id.
         server.say(200, json!({"ok": true}));
         server.say(200, json!({"ok": true, "state": "pending"}));
-        assert_eq!(desk.run(Command::Refresh { force: true }).stage, Stage::Confirm);
+        assert_eq!(
+            desk.run(Command::Refresh { force: true }).stage,
+            Stage::Confirm
+        );
 
         let (mut desk, server) = desk_on(&MemoryStorage::new());
         subscribe(&mut desk);
         server.say(403, refuse);
-        assert_eq!(desk.run(Command::Refresh { force: true }).stage, Stage::Browser);
+        assert_eq!(
+            desk.run(Command::Refresh { force: true }).stage,
+            Stage::Browser
+        );
         let update = act(&mut desk, &Intent::Cancel);
-        assert_eq!((update.stage, update.answer), (Stage::Off, Some(Answer::Cancelled)));
+        assert_eq!(
+            (update.stage, update.answer),
+            (Stage::Off, Some(Answer::Cancelled))
+        );
         assert_eq!(desk.client.state(), PromptState::Later);
     }
 
@@ -1303,7 +1515,10 @@ mod tests {
             let Some(Answer::Refused(message)) = update.answer else {
                 panic!("{code} accepted")
             };
-            assert!(message.contains(words) && !message.contains(code), "{message}");
+            assert!(
+                message.contains(words) && !message.contains(code),
+                "{message}"
+            );
         }
     }
 
@@ -1376,7 +1591,11 @@ mod tests {
         fresh.snapshot = Some(Snapshot::default());
         fresh.newsletter_snapshot(Instant::now());
         assert!(!state.newsletter.card && !fresh.newsletter.card);
-        assert_eq!(sent.try_iter().count() + fresh_sent.try_iter().count(), 0, "nor contacts the server");
+        assert_eq!(
+            sent.try_iter().count() + fresh_sent.try_iter().count(),
+            0,
+            "nor contacts the server"
+        );
     }
 
     #[test]
@@ -1407,7 +1626,10 @@ mod tests {
         state.newsletter.may_ask = false;
         let start = Instant::now();
         state.newsletter_snapshot(start);
-        assert_eq!(sent.try_iter().collect::<Vec<_>>(), [Command::Refresh { force: false }]);
+        assert_eq!(
+            sent.try_iter().collect::<Vec<_>>(),
+            [Command::Refresh { force: false }]
+        );
         // However fast the server is, the networks are on screen: the card waits for the next visit.
         assert!(!state.newsletter_update(open(), start));
         assert!(!state.newsletter.card);
@@ -1500,7 +1722,9 @@ mod tests {
         state.newsletter_update(moved(Stage::Queued), now);
         state.newsletter_update(moved(Stage::Off), now);
         let (words, problem) = state.status.take().unwrap();
-        assert!(problem && words == "The sign-up you saved did not go through. Try again in Settings.");
+        assert!(
+            problem && words == "The sign-up you saved did not go through. Try again in Settings."
+        );
     }
 
     #[test]
@@ -1513,9 +1737,20 @@ mod tests {
         state.newsletter.email.text = "you@example.com".into();
         state.newsletter_subscribe();
         state.newsletter_subscribe();
-        assert_eq!(sent.try_iter().collect::<Vec<_>>(), [Command::Act], "one press, one request");
-        assert_eq!(state.newsletter.intents.waiting(), Some(you()), "saved before it is sent");
-        state.newsletter_update(answered(Stage::Off, Answer::Refused("No".into())), Instant::now());
+        assert_eq!(
+            sent.try_iter().collect::<Vec<_>>(),
+            [Command::Act],
+            "one press, one request"
+        );
+        assert_eq!(
+            state.newsletter.intents.waiting(),
+            Some(you()),
+            "saved before it is sent"
+        );
+        state.newsletter_update(
+            answered(Stage::Off, Answer::Refused("No".into())),
+            Instant::now(),
+        );
         assert!(state.newsletter.card && !state.newsletter.sending);
         assert_eq!(state.newsletter.email.text, "you@example.com");
         state.newsletter_subscribe();
@@ -1554,7 +1789,9 @@ mod tests {
         let (mut state, sent) = useful();
         let looked = |state: &mut State, now| {
             state.newsletter_snapshot(now);
-            sent.try_iter().filter(|c| *c == Command::Refresh { force: true }).count()
+            sent.try_iter()
+                .filter(|c| *c == Command::Refresh { force: true })
+                .count()
         };
         let start = Instant::now();
         state.newsletter_check(start);
@@ -1567,7 +1804,10 @@ mod tests {
         assert_eq!(looked(&mut state, start + CHECK_EVERY), 0);
         state.window_focused = Some(true);
         assert_eq!(looked(&mut state, start + CHECK_EVERY), 1);
-        assert_eq!(looked(&mut state, start + CHECK_EVERY * 2 - Duration::from_secs(1)), 0);
+        assert_eq!(
+            looked(&mut state, start + CHECK_EVERY * 2 - Duration::from_secs(1)),
+            0
+        );
         assert_eq!(looked(&mut state, start + CHECK_EVERY * 2), 1);
     }
 
@@ -1582,10 +1822,17 @@ mod tests {
         for second in 0..600 {
             state.newsletter_snapshot(start + Duration::from_secs(second));
         }
-        assert_eq!(sent.try_iter().count(), 0, "the tick is enough while the window stays open");
+        assert_eq!(
+            sent.try_iter().count(),
+            0,
+            "the tick is enough while the window stays open"
+        );
         state.newsletter_returned(start);
         state.newsletter_returned(start + Duration::from_secs(5));
-        assert_eq!(sent.try_iter().collect::<Vec<_>>(), [Command::Refresh { force: false }]);
+        assert_eq!(
+            sent.try_iter().collect::<Vec<_>>(),
+            [Command::Refresh { force: false }]
+        );
     }
 
     /// Against a running server, with the real network client and file:
@@ -1601,18 +1848,24 @@ mod tests {
                 &url,
                 Arc::new(PrivateFile::open(path.clone())),
                 Arc::new(bydel_client::UreqClient::with_timeout(HTTP_TIMEOUT)),
-                Arc::new(Intents(PrivateFile::open(dir.join("newsletter-intent.json")))),
+                Arc::new(Intents(PrivateFile::open(
+                    dir.join("newsletter-intent.json"),
+                ))),
             )
         };
         let mut first = desk();
         assert!(first.run(Command::Refresh { force: false }).may_ask);
-        let email = std::env::var("INTERMUX_NEWSLETTER_EMAIL").unwrap_or_else(|_| "you@example.com".into());
+        let email =
+            std::env::var("INTERMUX_NEWSLETTER_EMAIL").unwrap_or_else(|_| "you@example.com".into());
         let intent = Intent::Subscribe {
             email,
             name: String::new(),
         };
         let update = act(&mut first, &intent);
-        assert_eq!((update.stage, update.answer), (Stage::Confirm, Some(Answer::Accepted)));
+        assert_eq!(
+            (update.stage, update.answer),
+            (Stage::Confirm, Some(Answer::Accepted))
+        );
         assert!(!dir.join("newsletter-intent.json").exists());
         // A restart remembers it.
         assert_eq!(desk().update(None).stage, Stage::Confirm);

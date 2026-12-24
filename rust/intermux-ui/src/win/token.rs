@@ -29,7 +29,14 @@ fn user_sid_of_token(token: &Handle) -> Option<String> {
     let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
     // SAFETY: the buffer is at least `needed` bytes; the SID pointer inside it is valid while `buffer` lives.
     unsafe {
-        GetTokenInformation(token.0, TokenUser, Some(buffer.as_mut_ptr().cast()), needed, &mut needed).ok()?;
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast()),
+            needed,
+            &mut needed,
+        )
+        .ok()?;
         let user = &*(buffer.as_ptr() as *const TOKEN_USER);
         let mut text = PWSTR::null();
         ConvertSidToStringSidW(user.User.Sid, &mut text).ok()?;

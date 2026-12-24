@@ -52,9 +52,12 @@ pub fn load(path: &Path) -> UiMemory {
     }
     let mut memory: UiMemory = serde_json::from_slice(&text).unwrap_or_default();
     // Keep only sizes a window can have.
-    memory.window = memory
-        .window
-        .filter(|[w, h]| w.is_finite() && h.is_finite() && (200.0..=16_384.0).contains(w) && (200.0..=16_384.0).contains(h));
+    memory.window = memory.window.filter(|[w, h]| {
+        w.is_finite()
+            && h.is_finite()
+            && (200.0..=16_384.0).contains(w)
+            && (200.0..=16_384.0).contains(h)
+    });
     memory.lane_order.truncate(256);
     memory
 }
@@ -85,7 +88,8 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("intermux-ui-memory-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("intermux-ui-memory-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -109,7 +113,11 @@ mod tests {
         save(&path, &memory).unwrap();
         assert_eq!(load(&path), memory);
         // No temporary file is left behind.
-        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("ui.json")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -124,13 +132,24 @@ mod tests {
         assert_eq!(load(&path), UiMemory::default());
         std::fs::write(&path, b"[1, 2, 3]").unwrap();
         assert_eq!(load(&path), UiMemory::default());
-        std::fs::write(&path, b"{\"page\": \"vpn\", \"window\": [5, 99999], \"unknown\": true}").unwrap();
+        std::fs::write(
+            &path,
+            b"{\"page\": \"vpn\", \"window\": [5, 99999], \"unknown\": true}",
+        )
+        .unwrap();
         let memory = load(&path);
         assert_eq!(memory.page, "vpn");
         assert_eq!(memory.window, None);
         // A corrupt file is replaced by the next save.
         std::fs::write(&path, b"\xff\xfe garbage").unwrap();
-        save(&path, &UiMemory { page: "settings".into(), ..UiMemory::default() }).unwrap();
+        save(
+            &path,
+            &UiMemory {
+                page: "settings".into(),
+                ..UiMemory::default()
+            },
+        )
+        .unwrap();
         assert_eq!(load(&path).page, "settings");
         let _ = std::fs::remove_dir_all(&dir);
     }

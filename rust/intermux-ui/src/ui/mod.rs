@@ -242,7 +242,11 @@ fn open_composer(state: &mut State, tx: &mut Tx) {
         Some(crate::model::Selection::Interface(name)) => Some(name.clone()),
         _ => None,
     }
-    .filter(|name| state.interface(name).is_some_and(crate::model::Interface::routable));
+    .filter(|name| {
+        state
+            .interface(name)
+            .is_some_and(crate::model::Interface::routable)
+    });
     state.compose(iface);
     tx.focus("app-search", true);
 }
@@ -342,16 +346,14 @@ fn sidebar(state: &State) -> El {
         .border_sides([0.0, 1.0, 0.0, 0.0], ink(LINE))
         .child(brand(state))
         .child({
-            let mut nav = col()
-                .gap(5.0)
-                .child(nav_item(
-                    "nav-routes",
-                    "Routes",
-                    "⇄",
-                    Page::Routes,
-                    state.page,
-                    None,
-                ));
+            let mut nav = col().gap(5.0).child(nav_item(
+                "nav-routes",
+                "Routes",
+                "⇄",
+                Page::Routes,
+                state.page,
+                None,
+            ));
             if !windows {
                 nav = nav.child(nav_item("nav-vpn", "VPN", "◇", Page::Vpn, state.page, None));
             }
@@ -397,9 +399,15 @@ fn sidebar(state: &State) -> El {
 /// The status line at the bottom: a connection problem, the operation running, a change that
 /// can be undone ("Firefox moved to Wi-Fi.  Undo  Dismiss"), or the last result.
 fn status(state: &State) -> Option<El> {
-    let error = state.snapshot_error.as_deref().map(|message| (message, true));
+    let error = state
+        .snapshot_error
+        .as_deref()
+        .map(|message| (message, true));
     let busy = state.busy().map(|label| (label, false));
-    let offer = state.offer.as_ref().map(|offer| (offer.text.as_str(), false));
+    let offer = state
+        .offer
+        .as_ref()
+        .map(|offer| (offer.text.as_str(), false));
     let action = state
         .status
         .as_ref()
@@ -421,7 +429,11 @@ fn status(state: &State) -> Option<El> {
                 .wrap(),
         );
     if error.is_none() && busy.is_none() {
-        if state.offer.as_ref().is_some_and(|offer| !offer.undo.is_empty()) {
+        if state
+            .offer
+            .as_ref()
+            .is_some_and(|offer| !offer.undo.is_empty())
+        {
             bar = bar.child(
                 button("undo", "Undo", Button::Quiet, true, |s| s.undo())
                     .help("Undo this change (Ctrl+Z)"),
@@ -448,7 +460,11 @@ fn status(state: &State) -> Option<El> {
 pub fn view(state: &State, ctx: &mut Cx<State>) -> El {
     ctx.foreground(ink(TEXT));
     ctx.focus_ring(2.0, 2.0, ink(FOCUS));
-    if state.snapshot.as_ref().is_some_and(|s| s.is_windows() && s.engine.needs_setup) {
+    if state
+        .snapshot
+        .as_ref()
+        .is_some_and(|s| s.is_windows() && s.engine.needs_setup)
+    {
         return pages::setup(state);
     }
     let (title, detail) = page_title(state.page);
@@ -560,7 +576,10 @@ pub fn view(state: &State, ctx: &mut Cx<State>) -> El {
         .accepts_files(move |path| actions::is_app_file(windows, path, actions::is_executable))
         .on_drop_rejected(|s: &mut State, _, _| {
             s.file_hover = None;
-            s.status = Some(("Not an application. Drop a program or its shortcut.".into(), true));
+            s.status = Some((
+                "Not an application. Drop a program or its shortcut.".into(),
+                true,
+            ));
         })
         .child(screen);
     for layer in dashboard::drag_layers(state) {

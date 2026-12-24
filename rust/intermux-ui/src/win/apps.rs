@@ -34,13 +34,16 @@ fn collect(dir: &Path, depth: usize, found: &mut Vec<StartApp>) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         if kind.is_dir() {
             collect(&path, depth + 1, found);
             continue;
         }
         let text = path.to_string_lossy().into_owned();
-        if !extension_is(&text, "lnk") || entry.metadata().map_or(true, |m| m.len() > MAX_LNK_BYTES) {
+        if !extension_is(&text, "lnk") || entry.metadata().map_or(true, |m| m.len() > MAX_LNK_BYTES)
+        {
             continue;
         }
         if let Some(app) = read_shortcut(&path) {
@@ -54,7 +57,10 @@ pub fn read_shortcut(path: &Path) -> Option<StartApp> {
     let data = std::fs::read(path).ok()?;
     let shortcut = lnk::parse(&data)?;
     let text = path.to_string_lossy().into_owned();
-    let dir = path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = path
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let resolved = shortcut.resolve(&dir, env_lookup)?;
     if !extension_is(&resolved.exe, "exe") {
         return None;
@@ -110,7 +116,10 @@ pub fn installed(history: &History) -> Vec<Value> {
         .iter()
         .map(|app| entry(&app.name, &app.exe, history.find(&app.exe).is_some()))
         .collect();
-    let known: HashSet<String> = rows.iter().filter_map(|r| r["path"].as_str().map(str::to_lowercase)).collect();
+    let known: HashSet<String> = rows
+        .iter()
+        .filter_map(|r| r["path"].as_str().map(str::to_lowercase))
+        .collect();
     for item in &history.items {
         if !known.contains(&item.app.to_lowercase()) {
             rows.push(entry(&item.name, &item.app, true));
@@ -125,7 +134,12 @@ pub fn installed(history: &History) -> Vec<Value> {
     let order = |row: &Value| {
         row["path"]
             .as_str()
-            .and_then(|path| history.items.iter().position(|item| item.app.eq_ignore_ascii_case(path)))
+            .and_then(|path| {
+                history
+                    .items
+                    .iter()
+                    .position(|item| item.app.eq_ignore_ascii_case(path))
+            })
             .unwrap_or(history.items.len())
     };
     rows.sort_by_key(order);
@@ -142,7 +156,10 @@ pub fn resolve(path: &str, history: &History) -> Value {
             name = app.name;
         }
     }
-    if let Some(app) = scan().into_iter().find(|app| app.exe.eq_ignore_ascii_case(&target)) {
+    if let Some(app) = scan()
+        .into_iter()
+        .find(|app| app.exe.eq_ignore_ascii_case(&target))
+    {
         name = app.name;
     }
     let previous = history.find(&target);
@@ -159,5 +176,7 @@ pub fn resolve(path: &str, history: &History) -> Value {
 
 /// The arguments and working folder of the Start menu shortcut for `exe`, when there is one.
 pub fn shortcut_for(exe: &str) -> Option<StartApp> {
-    scan().into_iter().find(|app| app.exe.eq_ignore_ascii_case(exe))
+    scan()
+        .into_iter()
+        .find(|app| app.exe.eq_ignore_ascii_case(exe))
 }

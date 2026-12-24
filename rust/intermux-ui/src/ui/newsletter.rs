@@ -12,21 +12,33 @@ pub(super) fn is_field(key: &str) -> bool {
 }
 
 fn email_box(state: &State) -> El {
-    text_box(EMAIL, "Email", "you@example.com", &state.newsletter.email, |s| {
-        &mut s.newsletter.email
-    })
+    text_box(
+        EMAIL,
+        "Email",
+        "you@example.com",
+        &state.newsletter.email,
+        |s| &mut s.newsletter.email,
+    )
     .on_submit(|s: &mut State, _| s.newsletter_subscribe())
 }
 
 fn name_box(state: &State) -> El {
-    text_box(NAME, "Name (optional)", "Name (optional)", &state.newsletter.name, |s| {
-        &mut s.newsletter.name
-    })
+    text_box(
+        NAME,
+        "Name (optional)",
+        "Name (optional)",
+        &state.newsletter.name,
+        |s| &mut s.newsletter.name,
+    )
     .on_submit(|s: &mut State, _| s.newsletter_subscribe())
 }
 
 fn subscribe_button(state: &State) -> El {
-    let label = if state.newsletter.sending { "Subscribing…" } else { "Subscribe" };
+    let label = if state.newsletter.sending {
+        "Subscribing…"
+    } else {
+        "Subscribe"
+    };
     button(
         "newsletter-subscribe",
         label,
@@ -59,7 +71,11 @@ fn promise() -> El {
         .flex_wrap()
         .center_y()
         .child(copy("Used only for this list.", 12.0, 450.0, FAINT))
-        .child(link("newsletter-privacy", "Privacy", newsletter::PRIVACY_URL))
+        .child(link(
+            "newsletter-privacy",
+            "Privacy",
+            newsletter::PRIVACY_URL,
+        ))
 }
 
 fn problem(state: &State) -> Option<El> {
@@ -71,7 +87,11 @@ fn problem(state: &State) -> Option<El> {
 pub(super) fn card(state: &State) -> El {
     let idle = !state.newsletter.sending;
     let fields = if state.narrow {
-        col().w_full().gap(8.0).child(email_box(state)).child(name_box(state))
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(email_box(state))
+            .child(name_box(state))
     } else {
         el().equal_columns(2)
             .w_full()
@@ -200,15 +220,25 @@ pub(super) fn settings_card(state: &State) -> El {
     }
     let cancelling = state.newsletter.cancelling;
     let another = || {
-        button_tx("newsletter-again", "Use another address", Button::Quiet, !cancelling, |s, tx| {
-            s.newsletter.again = true;
-            tx.focus(EMAIL, true);
-        })
+        button_tx(
+            "newsletter-again",
+            "Use another address",
+            Button::Quiet,
+            !cancelling,
+            |s, tx| {
+                s.newsletter.again = true;
+                tx.focus(EMAIL, true);
+            },
+        )
     };
     let cancel = || {
         button(
             "newsletter-cancel",
-            if cancelling { "Cancelling…" } else { "Cancel sign-up" },
+            if cancelling {
+                "Cancelling…"
+            } else {
+                "Cancel sign-up"
+            },
             Button::Quiet,
             !cancelling,
             State::newsletter_cancel,
@@ -274,7 +304,10 @@ mod tests {
 
     fn runtime(scene: &str, width: f32) -> (Runtime<State>, mpsc::Receiver<Command>) {
         let mut state = State::default();
-        let (_, set) = SCENES.iter().find(|(name, _)| *name == scene).expect("scene");
+        let (_, set) = SCENES
+            .iter()
+            .find(|(name, _)| *name == scene)
+            .expect("scene");
         set(&mut state);
         state.demo = false;
         let (tx, sent) = mpsc::channel();
@@ -292,7 +325,9 @@ mod tests {
     }
 
     fn click(runtime: &mut Runtime<State>, key: &str) {
-        let (x, y) = runtime.find(key).unwrap_or_else(|| panic!("no element {key}"));
+        let (x, y) = runtime
+            .find(key)
+            .unwrap_or_else(|| panic!("no element {key}"));
         runtime.pointer_move(x, y);
         runtime.pointer_down(x, y);
         runtime.frame(1.0 / 60.0);
@@ -335,7 +370,13 @@ mod tests {
         runtime.state.attach(tx);
         for field in [EMAIL, NAME] {
             click(&mut runtime, field);
-            for key in [Key::Delete, Key::Down, Key::Command('w'), Key::Command('r'), Key::Command('2')] {
+            for key in [
+                Key::Delete,
+                Key::Down,
+                Key::Command('w'),
+                Key::Command('r'),
+                Key::Command('2'),
+            ] {
                 press(&mut runtime, key);
             }
         }
@@ -361,7 +402,11 @@ mod tests {
     fn the_card_fits_a_narrow_window() {
         let (runtime, _sent) = runtime("newsletter", 700.0);
         assert!(runtime.state.narrow);
-        for key in ["newsletter-never", "newsletter-later", "newsletter-subscribe"] {
+        for key in [
+            "newsletter-never",
+            "newsletter-later",
+            "newsletter-subscribe",
+        ] {
             let (x, _) = runtime.find(key).expect("button");
             assert!(x < 660.0, "{key} at {x}");
         }
@@ -370,7 +415,11 @@ mod tests {
     #[test]
     fn settings_offers_the_right_step_for_each_stage() {
         for (scene, shown, hidden) in [
-            ("newsletter-settings", "newsletter-subscribe", "newsletter-again"),
+            (
+                "newsletter-settings",
+                "newsletter-subscribe",
+                "newsletter-again",
+            ),
             ("newsletter-confirm", "newsletter-again", EMAIL),
             ("newsletter-queued", "newsletter-cancel", EMAIL),
             ("newsletter-browser", "newsletter-browser", EMAIL),
@@ -384,10 +433,16 @@ mod tests {
         for scene in ["newsletter-queued", "newsletter-browser"] {
             let (mut runtime, sent) = runtime(scene, 1240.0);
             click(&mut runtime, "newsletter-cancel");
-            assert_eq!(runtime.state.newsletter.intents.waiting(), Some(Intent::Cancel));
+            assert_eq!(
+                runtime.state.newsletter.intents.waiting(),
+                Some(Intent::Cancel)
+            );
             assert_eq!(sent.try_iter().collect::<Vec<_>>(), [Command::Act]);
             assert!(runtime.a11y_json().contains("Cancelling…"));
-            assert!(runtime.find(EMAIL).is_none(), "{scene}: not off before the cancel has answered");
+            assert!(
+                runtime.find(EMAIL).is_none(),
+                "{scene}: not off before the cancel has answered"
+            );
         }
         let (mut runtime, _sent) = self::runtime("newsletter-confirm", 1240.0);
         click(&mut runtime, "newsletter-again");

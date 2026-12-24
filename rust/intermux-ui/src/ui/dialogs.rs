@@ -38,9 +38,13 @@ pub(super) fn dns_presets(state: &State) -> El {
         }));
     }
     if let Some(last) = state.memory.last_dns.clone().filter(|dns| !dns.is_empty()) {
-        presets = presets.child(button("dns-last", &last.clone(), Button::Quiet, true, move |s| {
-            s.field.text = last.clone()
-        }));
+        presets = presets.child(button(
+            "dns-last",
+            &last.clone(),
+            Button::Quiet,
+            true,
+            move |s| s.field.text = last.clone(),
+        ));
     }
     presets
 }
@@ -125,7 +129,9 @@ pub(super) fn overlay(state: &State) -> El {
         } => {
             let reset = matches!(action, ConfirmAction::Reset);
             let action = action.clone();
-            let mut confirm = card.label(prompt.clone()).child(title(prompt, detail.clone()));
+            let mut confirm = card
+                .label(prompt.clone())
+                .child(title(prompt, detail.clone()));
             if reset {
                 confirm = confirm.child(
                     button(
@@ -250,8 +256,13 @@ pub(super) fn overlay(state: &State) -> El {
             let routable: Vec<_> = state.lanes().into_iter().filter(|i| i.routable()).collect();
             if routable.is_empty() {
                 chooser = chooser.child(
-                    copy("Connect to a network before creating a route.", 13.0, 450.0, MUTED)
-                        .wrap(),
+                    copy(
+                        "Connect to a network before creating a route.",
+                        13.0,
+                        450.0,
+                        MUTED,
+                    )
+                    .wrap(),
                 );
             }
             for iface in routable {
@@ -275,7 +286,10 @@ pub(super) fn overlay(state: &State) -> El {
             let iface = iface.clone();
             let label = if dns { "DNS servers" } else { "Speed limit" };
             let detail = if state.windows() {
-                format!("These settings apply to apps routed through {}.", state.lane_title(&iface))
+                format!(
+                    "These settings apply to apps routed through {}.",
+                    state.lane_title(&iface)
+                )
             } else {
                 format!("These settings apply to routed apps that share the {iface} namespace.")
             };

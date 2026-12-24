@@ -72,8 +72,14 @@ mod tests {
 
     #[test]
     fn versions_compare_with_pre_releases() {
-        assert_eq!(compare_versions("3.0.0", "3.0.0-beta.1"), Some(Ordering::Greater));
-        assert_eq!(compare_versions("3.0.0-beta.1", "3.0.0-beta.1"), Some(Ordering::Equal));
+        assert_eq!(
+            compare_versions("3.0.0", "3.0.0-beta.1"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_versions("3.0.0-beta.1", "3.0.0-beta.1"),
+            Some(Ordering::Equal)
+        );
         assert_eq!(compare_versions("3.1", "3.0.9"), Some(Ordering::Greater));
         assert_eq!(compare_versions("v3.0.0", "3.0.0"), Some(Ordering::Equal));
         assert_eq!(compare_versions("x", "3.0.0"), None);

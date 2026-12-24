@@ -83,7 +83,11 @@ impl SavedRoute {
 
     /// The name shown for the app.
     pub fn display_name(&self) -> String {
-        if self.name.is_empty() { file_stem(&self.app).to_string() } else { self.name.clone() }
+        if self.name.is_empty() {
+            file_stem(&self.app).to_string()
+        } else {
+            self.name.clone()
+        }
     }
 }
 
@@ -99,7 +103,11 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { auto_restore: true, route_on_start: false, reconnect_on_move: true }
+        Self {
+            auto_restore: true,
+            route_on_start: false,
+            reconnect_on_move: true,
+        }
     }
 }
 
@@ -197,13 +205,15 @@ impl Store {
     fn clean(&mut self) {
         use crate::wincore::launch::is_absolute;
         self.version = STORE_VERSION;
-        self.routes.retain(|r| is_absolute(&r.app) && !r.iface.is_empty());
+        self.routes
+            .retain(|r| is_absolute(&r.app) && !r.iface.is_empty());
         for route in &mut self.routes {
             if !RUNNING_CHOICES.contains(&route.running_choice.as_str()) {
                 route.running_choice = ask();
             }
         }
-        self.recently_removed.retain(|r| is_absolute(&r.route.app) && !r.route.iface.is_empty());
+        self.recently_removed
+            .retain(|r| is_absolute(&r.route.app) && !r.route.iface.is_empty());
         self.recently_removed.truncate(RECENTLY_REMOVED_MAX);
         let excess = self.notices.len().saturating_sub(NOTICES_MAX);
         self.notices.drain(..excess);
@@ -226,7 +236,8 @@ impl Store {
     /// Saves a route, replacing the one for the same lane and app. A route for the same app on
     /// another lane stays: an app may be saved on several lanes, the newest is used to start it.
     pub fn upsert(&mut self, route: SavedRoute) {
-        self.recently_removed.retain(|r| !r.route.is(&route.iface, &route.app));
+        self.recently_removed
+            .retain(|r| !r.route.is(&route.iface, &route.app));
         match self.find_mut(&route.iface, &route.app) {
             Some(old) => *old = route,
             None => self.routes.insert(0, route),
@@ -242,14 +253,25 @@ impl Store {
     }
 
     pub fn push_recent(&mut self, route: SavedRoute, now: i64) {
-        self.recently_removed.retain(|r| !r.route.is(&route.iface, &route.app));
-        self.recently_removed.insert(0, RemovedRoute { route, removed_at: now });
+        self.recently_removed
+            .retain(|r| !r.route.is(&route.iface, &route.app));
+        self.recently_removed.insert(
+            0,
+            RemovedRoute {
+                route,
+                removed_at: now,
+            },
+        );
         self.recently_removed.truncate(RECENTLY_REMOVED_MAX);
     }
 
     /// A route to bring back: from Recently removed (taken out of it) or the saved one.
     pub fn take_for_restore(&mut self, iface: &str, app: &str) -> Option<SavedRoute> {
-        if let Some(index) = self.recently_removed.iter().position(|r| r.route.is(iface, app)) {
+        if let Some(index) = self
+            .recently_removed
+            .iter()
+            .position(|r| r.route.is(iface, app))
+        {
             return Some(self.recently_removed.remove(index).route);
         }
         self.find(iface, app).cloned()
@@ -280,7 +302,10 @@ impl Store {
 
     /// Records what an adapter looks like now. True when the memo changed.
     pub fn remember_adapter(&mut self, name: &str, kind: &str, ssid: Option<&str>) -> bool {
-        let memo = AdapterMemo { kind: kind.to_string(), ssid: ssid.map(str::to_string) };
+        let memo = AdapterMemo {
+            kind: kind.to_string(),
+            ssid: ssid.map(str::to_string),
+        };
         if self.adapters.get(name) == Some(&memo) {
             return false;
         }
@@ -304,7 +329,12 @@ impl Store {
     }
 
     pub fn notices_json(&self) -> Value {
-        Value::Array(self.notices.iter().map(|n| json!({"id": n.id, "text": n.text, "undo": n.undo})).collect())
+        Value::Array(
+            self.notices
+                .iter()
+                .map(|n| json!({"id": n.id, "text": n.text, "undo": n.undo}))
+                .collect(),
+        )
     }
 
     pub fn settings_json(&self) -> Value {
@@ -320,7 +350,9 @@ impl Store {
 pub fn load(path: &Path) -> (Store, Loaded) {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (Store::default(), Loaded::Fresh),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (Store::default(), Loaded::Fresh);
+        }
         Err(_) => String::new(),
     };
     match Store::parse(&text) {
@@ -333,7 +365,10 @@ pub fn load(path: &Path) -> (Store, Loaded) {
 }
 
 pub fn bad_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
     name.push(".bad");
     path.with_file_name(name)
 }
@@ -342,7 +377,10 @@ pub fn bad_path(path: &Path) -> PathBuf {
 pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir)?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     let result = (|| {
         let mut file = std::fs::File::create(&tmp)?;
@@ -372,7 +410,10 @@ pub fn migrate_live(
             continue;
         }
         let key = binding.app.to_lowercase();
-        let name = names.get(&key).cloned().unwrap_or_else(|| file_stem(&binding.app).to_string());
+        let name = names
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| file_stem(&binding.app).to_string());
         let mut route = SavedRoute::new(&binding.app, &name, &binding.iface);
         route.network = binding.network.clone();
         route.restore = binding.restore.unwrap_or(true);
@@ -380,7 +421,12 @@ pub fn migrate_live(
             route.dns = if text == "auto" {
                 json!("auto")
             } else {
-                Value::Array(text.split(',').map(|s| json!(s.trim())).filter(|v| v != "").collect())
+                Value::Array(
+                    text.split(',')
+                        .map(|s| json!(s.trim()))
+                        .filter(|v| v != "")
+                        .collect(),
+                )
             };
         }
         route.saved_at = now;
@@ -392,12 +438,28 @@ pub fn migrate_live(
 
 /// What the window calls a network: the Wi-Fi name, else the adapter name.
 fn network_word(network: Option<&str>, iface: &str) -> String {
-    network.filter(|n| !n.is_empty()).unwrap_or(iface).to_string()
+    network
+        .filter(|n| !n.is_empty())
+        .unwrap_or(iface)
+        .to_string()
 }
 
 /// The notice text for one engine event.
-pub fn notice_text(kind: &str, name: &str, network: Option<&str>, iface: &str, from: &str) -> Option<String> {
-    let net = network_word(network, if kind == "moved" && network.is_none() { from } else { iface });
+pub fn notice_text(
+    kind: &str,
+    name: &str,
+    network: Option<&str>,
+    iface: &str,
+    from: &str,
+) -> Option<String> {
+    let net = network_word(
+        network,
+        if kind == "moved" && network.is_none() {
+            from
+        } else {
+            iface
+        },
+    );
     Some(match kind {
         "waiting" => format!("{net} is gone. {name} paused until it returns."),
         "restored" => format!("{net} is back. {name} is routed through it again."),
@@ -411,30 +473,64 @@ pub fn notice_text(kind: &str, name: &str, network: Option<&str>, iface: &str, f
 /// moved to another adapter takes its saved choices along.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineCall {
-    SetOptions { id: String, restore: bool, network: Option<String> },
-    SetSettings { reconnect_on_move: bool },
-    Pin { app: String, iface: String, network: Option<String>, restore: bool },
-    Unpin { app: String },
-    SetDns { iface: String, dns: Value },
-    SetLimit { iface: String, down: Value, up: Value },
+    SetOptions {
+        id: String,
+        restore: bool,
+        network: Option<String>,
+    },
+    SetSettings {
+        reconnect_on_move: bool,
+    },
+    Pin {
+        app: String,
+        iface: String,
+        network: Option<String>,
+        restore: bool,
+    },
+    Unpin {
+        app: String,
+    },
+    SetDns {
+        iface: String,
+        dns: Value,
+    },
+    SetLimit {
+        iface: String,
+        down: Value,
+        up: Value,
+    },
 }
 
 impl EngineCall {
     /// The pipe action and params.
     pub fn request(&self) -> (&'static str, Value) {
         match self {
-            Self::SetOptions { id, restore, network } => {
-                ("set_route_options", json!({"id": id, "restore": restore, "network": network}))
-            }
-            Self::SetSettings { reconnect_on_move } => {
-                ("set_settings", json!({"reconnect_on_move": reconnect_on_move}))
-            }
-            Self::Pin { app, iface, network, restore } => {
-                ("pin_exe", json!({"app": app, "iface": iface, "network": network, "restore": restore}))
-            }
+            Self::SetOptions {
+                id,
+                restore,
+                network,
+            } => (
+                "set_route_options",
+                json!({"id": id, "restore": restore, "network": network}),
+            ),
+            Self::SetSettings { reconnect_on_move } => (
+                "set_settings",
+                json!({"reconnect_on_move": reconnect_on_move}),
+            ),
+            Self::Pin {
+                app,
+                iface,
+                network,
+                restore,
+            } => (
+                "pin_exe",
+                json!({"app": app, "iface": iface, "network": network, "restore": restore}),
+            ),
             Self::Unpin { app } => ("unpin_exe", json!({"app": app})),
             Self::SetDns { iface, dns } => ("set_dns", json!({"iface": iface, "dns": dns})),
-            Self::SetLimit { iface, down, up } => ("set_limit", json!({"iface": iface, "down": down, "up": up})),
+            Self::SetLimit { iface, down, up } => {
+                ("set_limit", json!({"iface": iface, "down": down, "up": up}))
+            }
         }
     }
 }
@@ -443,9 +539,17 @@ impl EngineCall {
 /// when a binding and a pin of the same app both report it), a removed route goes to Recently
 /// removed, a moved route follows its new adapter. Moves the event cursor. Returns the engine
 /// calls that must follow.
-pub fn apply_events(store: &mut Store, boot: &str, events: &[EngineEvent], now: i64) -> Vec<EngineCall> {
+pub fn apply_events(
+    store: &mut Store,
+    boot: &str,
+    events: &[EngineEvent],
+    now: i64,
+) -> Vec<EngineCall> {
     if store.events.boot != boot {
-        store.events = EventCursor { boot: boot.to_string(), last: 0 };
+        store.events = EventCursor {
+            boot: boot.to_string(),
+            last: 0,
+        };
     }
     let mut calls = Vec::new();
     let mut seen: Vec<(String, String, String)> = Vec::new();
@@ -454,16 +558,31 @@ pub fn apply_events(store: &mut Store, boot: &str, events: &[EngineEvent], now: 
             continue;
         }
         store.events.last = event.id;
-        let key = (event.kind.clone(), normalize(&event.app).to_lowercase(), event.iface.to_lowercase());
+        let key = (
+            event.kind.clone(),
+            normalize(&event.app).to_lowercase(),
+            event.iface.to_lowercase(),
+        );
         if seen.contains(&key) {
             continue;
         }
         seen.push(key);
-        let lane = if event.kind == "moved" { event.from_iface.as_str() } else { event.iface.as_str() };
+        let lane = if event.kind == "moved" {
+            event.from_iface.as_str()
+        } else {
+            event.iface.as_str()
+        };
         let name = store
             .find(lane, &event.app)
             .map(SavedRoute::display_name)
-            .unwrap_or_else(|| file_stem(if event.app_name.is_empty() { &event.app } else { &event.app_name }).to_string());
+            .unwrap_or_else(|| {
+                file_stem(if event.app_name.is_empty() {
+                    &event.app
+                } else {
+                    &event.app_name
+                })
+                .to_string()
+            });
         match event.kind.as_str() {
             "removed" => {
                 store.remove_to_recent(&event.iface, &event.app, now);
@@ -475,7 +594,10 @@ pub fn apply_events(store: &mut Store, boot: &str, events: &[EngineEvent], now: 
                     route.iface = event.iface.clone();
                     let route = route.clone();
                     if route.dns != keep() && !route.dns.is_null() {
-                        calls.push(EngineCall::SetDns { iface: route.iface.clone(), dns: route.dns.clone() });
+                        calls.push(EngineCall::SetDns {
+                            iface: route.iface.clone(),
+                            dns: route.dns.clone(),
+                        });
                     }
                     if let Some(limit) = route.limit.as_object() {
                         calls.push(EngineCall::SetLimit {
@@ -488,7 +610,13 @@ pub fn apply_events(store: &mut Store, boot: &str, events: &[EngineEvent], now: 
             }
             _ => {}
         }
-        if let Some(text) = notice_text(&event.kind, &name, event.network.as_deref(), &event.iface, &event.from_iface) {
+        if let Some(text) = notice_text(
+            &event.kind,
+            &name,
+            event.network.as_deref(),
+            &event.iface,
+            &event.from_iface,
+        ) {
             store.push_notice(text, None);
         }
     }
@@ -508,7 +636,11 @@ pub fn records_of<'a>(status: &'a EngineStatus, sid: &str) -> Vec<&'a EngineBind
 }
 
 pub fn pins_of<'a>(status: &'a EngineStatus, sid: &str) -> Vec<&'a EngineBinding> {
-    status.pins.iter().filter(|b| !b.owner_sid.is_empty() && b.owner_sid.eq_ignore_ascii_case(sid)).collect()
+    status
+        .pins
+        .iter()
+        .filter(|b| !b.owner_sid.is_empty() && b.owner_sid.eq_ignore_ascii_case(sid))
+        .collect()
 }
 
 /// The engine calls that make the engine match the store:
@@ -518,8 +650,13 @@ pub fn pins_of<'a>(status: &'a EngineStatus, sid: &str) -> Vec<&'a EngineBinding
 ///   pin on its newest saved lane; every other pin of the user goes.
 pub fn sync_plan(store: &Store, status: &EngineStatus, sid: &str) -> Vec<EngineCall> {
     let mut calls = Vec::new();
-    if status.settings.is_some_and(|s| s.reconnect_on_move != store.settings.reconnect_on_move) {
-        calls.push(EngineCall::SetSettings { reconnect_on_move: store.settings.reconnect_on_move });
+    if status
+        .settings
+        .is_some_and(|s| s.reconnect_on_move != store.settings.reconnect_on_move)
+    {
+        calls.push(EngineCall::SetSettings {
+            reconnect_on_move: store.settings.reconnect_on_move,
+        });
     }
     for record in records_of(status, sid) {
         let Some(route) = store.find(&record.iface, &record.app) else {
@@ -527,14 +664,20 @@ pub fn sync_plan(store: &Store, status: &EngineStatus, sid: &str) -> Vec<EngineC
         };
         let restore = store.effective_restore(route);
         if record.restore != Some(restore) || record.network != route.network {
-            calls.push(EngineCall::SetOptions { id: record.id.clone(), restore, network: route.network.clone() });
+            calls.push(EngineCall::SetOptions {
+                id: record.id.clone(),
+                restore,
+                network: route.network.clone(),
+            });
         }
     }
 
     let mut wanted: Vec<&SavedRoute> = Vec::new();
     if store.settings.route_on_start {
         for route in &store.routes {
-            if store.effective_restore(route) && !wanted.iter().any(|w| same_app(&w.app, &route.app)) {
+            if store.effective_restore(route)
+                && !wanted.iter().any(|w| same_app(&w.app, &route.app))
+            {
                 wanted.push(route);
             }
         }
@@ -543,7 +686,9 @@ pub fn sync_plan(store: &Store, status: &EngineStatus, sid: &str) -> Vec<EngineC
     for route in &wanted {
         let current = pins.iter().find(|p| same_app(&p.app, &route.app));
         let matches = current.is_some_and(|p| {
-            p.iface.eq_ignore_ascii_case(&route.iface) && p.network == route.network && p.restore == Some(true)
+            p.iface.eq_ignore_ascii_case(&route.iface)
+                && p.network == route.network
+                && p.restore == Some(true)
         });
         if !matches {
             calls.push(EngineCall::Pin {
@@ -556,7 +701,9 @@ pub fn sync_plan(store: &Store, status: &EngineStatus, sid: &str) -> Vec<EngineC
     }
     for pin in pins {
         if !wanted.iter().any(|w| same_app(&w.app, &pin.app)) {
-            calls.push(EngineCall::Unpin { app: pin.app.clone() });
+            calls.push(EngineCall::Unpin {
+                app: pin.app.clone(),
+            });
         }
     }
     calls
@@ -596,7 +743,11 @@ mod tests {
     #[test]
     fn defaults_round_trip_and_ids_survive() {
         let mut store = Store::default();
-        assert!(store.settings.auto_restore && !store.settings.route_on_start && store.settings.reconnect_on_move);
+        assert!(
+            store.settings.auto_restore
+                && !store.settings.route_on_start
+                && store.settings.reconnect_on_move
+        );
         let mut firefox = route(r"C:\Firefox\firefox.exe", "Wi-Fi");
         firefox.network = Some("mist".into());
         firefox.dns = json!(["1.1.1.1"]);
@@ -623,8 +774,16 @@ mod tests {
         assert_eq!(store.routes[0].dns, json!("keep"));
         assert_eq!(store.settings, Settings::default());
         // A store written before the setting existed reconnects on move (the default is on).
-        let old = Store::parse(r#"{"settings":{"auto_restore":false,"route_on_start":true}}"#).unwrap();
-        assert_eq!(old.settings, Settings { auto_restore: false, route_on_start: true, reconnect_on_move: true });
+        let old =
+            Store::parse(r#"{"settings":{"auto_restore":false,"route_on_start":true}}"#).unwrap();
+        assert_eq!(
+            old.settings,
+            Settings {
+                auto_restore: false,
+                route_on_start: true,
+                reconnect_on_move: true
+            }
+        );
         let off = Store::parse(r#"{"settings":{"reconnect_on_move":false}}"#).unwrap();
         assert!(!off.settings.reconnect_on_move);
         assert_eq!(off.settings_json()["reconnect_on_move"], false);
@@ -643,8 +802,10 @@ mod tests {
         let (read, how) = load(&path);
         assert_eq!((read, how), (store, Loaded::Read));
         // no temporary files left behind
-        let names: Vec<String> =
-            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
         assert_eq!(names, ["routes.json"]);
 
         std::fs::write(&path, "{broken").unwrap();
@@ -686,13 +847,20 @@ mod tests {
         assert!(store.forget("Wi-Fi", r"C:\app29.exe"));
         // saving a route again takes it out of Recently removed
         store.upsert(route(r"C:\app28.exe", "Wi-Fi"));
-        assert!(!store.recently_removed.iter().any(|r| r.route.app == r"C:\app28.exe"));
+        assert!(
+            !store
+                .recently_removed
+                .iter()
+                .any(|r| r.route.app == r"C:\app28.exe")
+        );
     }
 
     #[test]
     fn notice_ids_increase_and_only_ten_are_kept() {
         let mut store = Store::default();
-        let ids: Vec<u64> = (0..15).map(|i| store.push_notice(format!("n{i}"), None)).collect();
+        let ids: Vec<u64> = (0..15)
+            .map(|i| store.push_notice(format!("n{i}"), None))
+            .collect();
         assert_eq!(ids, (1..=15).collect::<Vec<_>>());
         assert_eq!(store.notices.len(), NOTICES_MAX);
         assert_eq!(store.notices[0].id, 6);
@@ -724,8 +892,20 @@ mod tests {
         ];
         assert!(apply_events(&mut store, "boot1", &events, 50).is_empty());
         let texts: Vec<&str> = store.notices.iter().map(|n| n.text.as_str()).collect();
-        assert_eq!(texts, ["mist is gone. Firefox paused until it returns.", "mist is back. Firefox is routed through it again."]);
-        assert_eq!(store.events, EventCursor { boot: "boot1".into(), last: 3 });
+        assert_eq!(
+            texts,
+            [
+                "mist is gone. Firefox paused until it returns.",
+                "mist is back. Firefox is routed through it again."
+            ]
+        );
+        assert_eq!(
+            store.events,
+            EventCursor {
+                boot: "boot1".into(),
+                last: 3
+            }
+        );
 
         // Already seen events are skipped.
         apply_events(&mut store, "boot1", &events, 50);
@@ -739,18 +919,42 @@ mod tests {
         assert_eq!(
             calls,
             vec![
-                EngineCall::SetDns { iface: "Wi-Fi 2".into(), dns: json!(["9.9.9.9"]) },
-                EngineCall::SetLimit { iface: "Wi-Fi 2".into(), down: json!(5.0), up: Value::Null },
+                EngineCall::SetDns {
+                    iface: "Wi-Fi 2".into(),
+                    dns: json!(["9.9.9.9"])
+                },
+                EngineCall::SetLimit {
+                    iface: "Wi-Fi 2".into(),
+                    down: json!(5.0),
+                    up: Value::Null
+                },
             ]
         );
-        assert_eq!(store.notices.last().unwrap().text, "mist is back on Wi-Fi 2. Firefox is routed through it again.");
+        assert_eq!(
+            store.notices.last().unwrap().text,
+            "mist is back on Wi-Fi 2. Firefox is routed through it again."
+        );
 
         // An engine restart starts the IDs over; removal sends the route to Recently removed.
-        apply_events(&mut store, "boot2", &[event(1, "removed", r"C:\chat.exe", "Ethernet", None)], 70);
+        apply_events(
+            &mut store,
+            "boot2",
+            &[event(1, "removed", r"C:\chat.exe", "Ethernet", None)],
+            70,
+        );
         assert!(store.find("Ethernet", r"C:\chat.exe").is_none());
         assert_eq!(store.recently_removed[0].route.app, r"C:\chat.exe");
-        assert_eq!(store.notices.last().unwrap().text, "Ethernet is gone. chat now uses the default network.");
-        assert_eq!(store.events, EventCursor { boot: "boot2".into(), last: 1 });
+        assert_eq!(
+            store.notices.last().unwrap().text,
+            "Ethernet is gone. chat now uses the default network."
+        );
+        assert_eq!(
+            store.events,
+            EventCursor {
+                boot: "boot2".into(),
+                last: 1
+            }
+        );
     }
 
     #[test]
@@ -765,8 +969,12 @@ mod tests {
         store.upsert(chat);
 
         let mut status = EngineStatus::default();
-        status.bindings.push(record("bind-1", "Wi-Fi", r"C:\Firefox\firefox.exe", me));
-        status.bindings.push(record("bind-2", "Wi-Fi", r"C:\other.exe", "S-other"));
+        status
+            .bindings
+            .push(record("bind-1", "Wi-Fi", r"C:\Firefox\firefox.exe", me));
+        status
+            .bindings
+            .push(record("bind-2", "Wi-Fi", r"C:\other.exe", "S-other"));
         let mut chat_rec = record("aa11bb22", "Ethernet", r"C:\chat.exe", me);
         chat_rec.restore = Some(false);
         status.adoptions.push(chat_rec);
@@ -774,13 +982,24 @@ mod tests {
         // The live Firefox route lacks its network; chat is already right.
         assert_eq!(
             sync_plan(&store, &status, me),
-            vec![EngineCall::SetOptions { id: "bind-1".into(), restore: true, network: Some("mist".into()) }]
+            vec![EngineCall::SetOptions {
+                id: "bind-1".into(),
+                restore: true,
+                network: Some("mist".into())
+            }]
         );
 
         // auto_restore off: every route is sent with restore=false.
         store.settings.auto_restore = false;
         let plan = sync_plan(&store, &status, me);
-        assert_eq!(plan, vec![EngineCall::SetOptions { id: "bind-1".into(), restore: false, network: Some("mist".into()) }]);
+        assert_eq!(
+            plan,
+            vec![EngineCall::SetOptions {
+                id: "bind-1".into(),
+                restore: false,
+                network: Some("mist".into())
+            }]
+        );
 
         // route_on_start pins only routes with effective restore; stale pins go.
         store.settings.auto_restore = true;
@@ -789,12 +1008,21 @@ mod tests {
         let mut stale = record("pin-1", "Wi-Fi", r"C:\old.exe", me);
         stale.restore = Some(true);
         status.pins.push(stale);
-        status.pins.push(record("pin-2", "Wi-Fi", r"C:\x.exe", "S-other"));
+        status
+            .pins
+            .push(record("pin-2", "Wi-Fi", r"C:\x.exe", "S-other"));
         assert_eq!(
             sync_plan(&store, &status, me),
             vec![
-                EngineCall::Pin { app: r"C:\Firefox\firefox.exe".into(), iface: "Wi-Fi".into(), network: Some("mist".into()), restore: true },
-                EngineCall::Unpin { app: r"C:\old.exe".into() },
+                EngineCall::Pin {
+                    app: r"C:\Firefox\firefox.exe".into(),
+                    iface: "Wi-Fi".into(),
+                    network: Some("mist".into()),
+                    restore: true
+                },
+                EngineCall::Unpin {
+                    app: r"C:\old.exe".into()
+                },
             ]
         );
         // Once pinned, nothing more to do; turning route_on_start off unpins.
@@ -803,14 +1031,26 @@ mod tests {
         status.pins = vec![pin];
         assert!(sync_plan(&store, &status, me).is_empty());
         store.settings.route_on_start = false;
-        assert_eq!(sync_plan(&store, &status, me), vec![EngineCall::Unpin { app: r"c:\firefox\FIREFOX.exe".into() }]);
+        assert_eq!(
+            sync_plan(&store, &status, me),
+            vec![EngineCall::Unpin {
+                app: r"c:\firefox\FIREFOX.exe".into()
+            }]
+        );
 
         // reconnect_on_move syncs to the engine when status reports engine settings.
         status.pins.clear();
-        status.settings = Some(crate::wincore::engine_api::EngineSettings { reconnect_on_move: true });
+        status.settings = Some(crate::wincore::engine_api::EngineSettings {
+            reconnect_on_move: true,
+        });
         assert!(sync_plan(&store, &status, me).is_empty());
         store.settings.reconnect_on_move = false;
-        assert_eq!(sync_plan(&store, &status, me), vec![EngineCall::SetSettings { reconnect_on_move: false }]);
+        assert_eq!(
+            sync_plan(&store, &status, me),
+            vec![EngineCall::SetSettings {
+                reconnect_on_move: false
+            }]
+        );
     }
 
     #[test]
@@ -818,28 +1058,56 @@ mod tests {
         let me = "S";
         let mut rec = record("bind-1", "Wi-Fi", r"C:\Firefox\firefox.exe", me);
         rec.network = Some("mist".into());
-        let names = BTreeMap::from([(r"c:\firefox\firefox.exe".to_string(), "Firefox".to_string())]);
-        let dns = BTreeMap::from([(r"c:\firefox\firefox.exe".to_string(), "1.1.1.1, 1.0.0.1".to_string())]);
+        let names =
+            BTreeMap::from([(r"c:\firefox\firefox.exe".to_string(), "Firefox".to_string())]);
+        let dns = BTreeMap::from([(
+            r"c:\firefox\firefox.exe".to_string(),
+            "1.1.1.1, 1.0.0.1".to_string(),
+        )]);
         let mut store = Store::default();
         migrate_live(&mut store, &[&rec, &rec], &names, &dns, 9);
         assert_eq!(store.routes.len(), 1);
         let saved = &store.routes[0];
-        assert_eq!((saved.name.as_str(), saved.network.as_deref()), ("Firefox", Some("mist")));
+        assert_eq!(
+            (saved.name.as_str(), saved.network.as_deref()),
+            ("Firefox", Some("mist"))
+        );
         assert_eq!(saved.dns, json!(["1.1.1.1", "1.0.0.1"]));
     }
 
     #[test]
     fn calls_map_to_pipe_actions() {
-        let (action, params) = EngineCall::Pin { app: "a".into(), iface: "Wi-Fi".into(), network: None, restore: true }.request();
+        let (action, params) = EngineCall::Pin {
+            app: "a".into(),
+            iface: "Wi-Fi".into(),
+            network: None,
+            restore: true,
+        }
+        .request();
         assert_eq!(action, "pin_exe");
-        assert_eq!(params, json!({"app": "a", "iface": "Wi-Fi", "network": null, "restore": true}));
-        assert_eq!(EngineCall::Unpin { app: "a".into() }.request().0, "unpin_exe");
         assert_eq!(
-            EngineCall::SetOptions { id: "x".into(), restore: false, network: None }.request().1,
+            params,
+            json!({"app": "a", "iface": "Wi-Fi", "network": null, "restore": true})
+        );
+        assert_eq!(
+            EngineCall::Unpin { app: "a".into() }.request().0,
+            "unpin_exe"
+        );
+        assert_eq!(
+            EngineCall::SetOptions {
+                id: "x".into(),
+                restore: false,
+                network: None
+            }
+            .request()
+            .1,
             json!({"id": "x", "restore": false, "network": null})
         );
         assert_eq!(
-            EngineCall::SetSettings { reconnect_on_move: false }.request(),
+            EngineCall::SetSettings {
+                reconnect_on_move: false
+            }
+            .request(),
             ("set_settings", json!({"reconnect_on_move": false}))
         );
     }
