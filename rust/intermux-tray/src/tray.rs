@@ -1,5 +1,5 @@
-//! ksni glue: renders a `model::View` as a StatusNotifierItem.
-use crate::model::{Action, IconState, Node, View};
+//! ksni glue: renders a `tray::View` as a StatusNotifierItem.
+use intermux_common::tray::{Action, IconState, Node, View};
 use ksni::{menu, Icon, MenuItem, Status, ToolTip};
 use tokio::sync::mpsc::UnboundedSender;
 

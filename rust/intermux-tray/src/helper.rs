@@ -1,5 +1,5 @@
 //! Root helper calls: `pkexec <helper> helper`, one JSON request on stdin, one JSON response on stdout.
-use crate::model::Action;
+use intermux_common::tray::{ops, Action};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -35,45 +35,13 @@ pub fn filter_env(vars: impl IntoIterator<Item = (String, String)>) -> BTreeMap<
         .collect()
 }
 
-/// The helper request for an action, or `None` for actions the tray handles itself.
+/// The helper request for an action, or `None` for actions the helper does not run from here.
 pub fn request(action: &Action, env: &BTreeMap<String, String>) -> Option<Value> {
-    let (name, params) = match action {
-        Action::Stop { iface, app, .. } => ("stop_app", json!({"iface": iface, "app": app})),
-        Action::Restart { iface, app, .. } => (
-            "restart_app",
-            json!({"iface": iface, "app": app, "env": env}),
-        ),
-        Action::Release { id, .. } => ("release_adoption", json!({"id": id})),
-        Action::SetLimit { iface, down, up } => {
-            ("set_limit", json!({"iface": iface, "down": down, "up": up}))
-        }
-        Action::OpenGui | Action::ToggleAutostart | Action::Quit => return None,
-    };
+    let (name, mut params) = ops::request(action)?;
+    if name == "restart_app" {
+        params["env"] = json!(env);
+    }
     Some(json!({"v": 1, "action": name, "params": params}))
-}
-
-/// The interface an action changes (only one call per interface at a time).
-pub fn busy_key(action: &Action) -> Option<&str> {
-    match action {
-        Action::Stop { iface, .. }
-        | Action::Restart { iface, .. }
-        | Action::Release { iface, .. }
-        | Action::SetLimit { iface, .. } => Some(iface),
-        _ => None,
-    }
-}
-
-/// Notification summary when an action fails.
-pub fn failure_summary(action: &Action) -> String {
-    match action {
-        Action::Stop { name, .. } => format!("InterMux: could not stop {name}"),
-        Action::Restart { name, .. } => format!("InterMux: could not restart {name}"),
-        Action::Release { name, .. } => format!("InterMux: could not release {name}"),
-        Action::SetLimit { iface, .. } => {
-            format!("InterMux: could not set the speed limit on {iface}")
-        }
-        _ => "InterMux: the action failed".into(),
-    }
 }
 
 pub fn argv() -> Vec<String> {
@@ -271,9 +239,6 @@ mod tests {
             r#"{"action":"set_limit","params":{"down":null,"iface":"wlan0","up":null},"v":1}"#
         );
         assert_eq!(request(&Action::Quit, &env()), None);
-        assert_eq!(busy_key(&none), Some("wlan0"));
-        assert_eq!(busy_key(&Action::OpenGui), None);
-        assert_eq!(failure_summary(&stop), "InterMux: could not stop firefox");
     }
 
     #[test]

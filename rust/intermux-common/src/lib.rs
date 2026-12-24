@@ -3,3 +3,4 @@ pub mod interface;
 pub mod protocol;
 pub mod state;
 pub mod traffic;
+pub mod tray;
