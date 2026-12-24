@@ -32,6 +32,7 @@ class Core private constructor(app: Context) {
     val host: AndroidHost
     val bridge: Bridge
     val widgets: WidgetUpdater
+    val updates by lazy { io.github.rishibhati.intermux.update.Updates(context) }
     private val netWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "intermux-nets").apply { isDaemon = true }
     }

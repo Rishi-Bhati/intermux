@@ -187,12 +187,15 @@ class MainActivity : Activity() {
         VpnConsent.attach(this)
         SimPermission.attach(this)
         startPolling()
+        core.updates.onChange = { render() }
+        core.updates.opened()
     }
 
     override fun onStop() {
         visible = false
         polling = false
         main.removeCallbacks(poll)
+        core.updates.onChange = null
         VpnConsent.detach(this)
         SimPermission.detach(this)
         super.onStop()
@@ -392,7 +395,7 @@ class MainActivity : Activity() {
             RoutesView.autoScrollTarget(this@MainActivity, this)
         }
         mainCol.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        Shell.statusLine(this)?.let { bar ->
+        (Shell.statusLine(this) ?: UpdatesView.notice(this))?.let { bar ->
             mainCol.addView(bar, ui.fill().apply { setMargins(ui.dp(inset), ui.dp(6), ui.dp(inset), ui.dp(10)) })
         }
         val bottomBar = if (ui.p.material && !wide) Shell.bottomBar(this) else null

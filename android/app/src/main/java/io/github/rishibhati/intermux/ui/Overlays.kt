@@ -18,7 +18,7 @@ import org.json.JSONObject
 /** The desktop dialogs (`dialogs.rs`) and the Add app popup, drawn as overlays in the same style. */
 object Overlays {
     /** The dialog card: PANEL, BORDER edge, padding 22, title 24 and its line. */
-    private fun card(a: MainActivity, title: String, detail: String?): LinearLayout {
+    internal fun card(a: MainActivity, title: String, detail: String?): LinearLayout {
         val ui = a.ui
         return ui.col(gap = 16).apply {
             if (ui.p.material) {

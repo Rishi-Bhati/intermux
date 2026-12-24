@@ -14,7 +14,7 @@ import org.json.JSONObject
 
 /**
  * The Settings page (desktop `settings.rs`): Saved routes, Recently removed, Networks (DNS and speed
- * limit per network), Always-on VPN, Recovery, Diagnostics, About. Two columns on tablets.
+ * limit per network), Always-on VPN, Recovery, Diagnostics, Updates, About. Two columns on tablets.
  */
 object SettingsView {
     fun build(a: MainActivity): View {
@@ -30,7 +30,8 @@ object SettingsView {
             }, ui.fill())
         }
         val main = listOf(savedRoutes(a, s, enabled), recentlyRemoved(a, s, enabled), networks(a, s, enabled), recovery(a, enabled))
-        val side = listOf(vpnControl(a, s, enabled), alwaysOn(a), appearance(a), widgets(a), diagnostics(a, enabled), about(a, s))
+        val side = listOf(vpnControl(a, s, enabled), alwaysOn(a), appearance(a), widgets(a), diagnostics(a, enabled),
+            section(a, "Updates", null, rows(a, UpdatesView.rows(a))), about(a, s))
         if (!a.wide) {
             (side.take(1) + main.take(3) + side.drop(1).take(2) + main.drop(3) + side.drop(3)).forEach { page.addView(it, ui.fill()) }
             return page

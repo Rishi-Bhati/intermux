@@ -1,5 +1,5 @@
 {
- "about": "The rules for update notices, read by the tests of every client: intermux/updates.py, rust/intermux-ui/src/updates and the Android app (update/Updates.kt). Change a rule here first.",
+ "about": "The rules for update notices, read by the tests of every client: intermux/updates.py, rust/intermux-ui/src/updates.rs and the Android app (update/Rules.kt). Change a rule here first.",
  "versions": [
   {"text": "3.0.0-beta.2.1", "version": "3.0.0-beta.2.1", "beta": true, "build": 0},
   {"text": "3.0.0~beta2.1", "version": "3.0.0-beta.2.1", "beta": true, "build": 0},
