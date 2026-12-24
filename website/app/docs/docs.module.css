@@ -259,13 +259,6 @@
   overflow-wrap: anywhere;
 }
 
-/* A link inside a sentence, as beside the newsletter form. */
-.textLink {
-  color: var(--text);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
 /* Terminal block */
 .code {
   margin: 0 0 20px;
