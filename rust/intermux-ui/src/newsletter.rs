@@ -483,21 +483,13 @@ fn serve(
     report: impl Fn(Update),
     open: impl Fn(&str),
 ) {
-    let left_over = desk.intents.waiting().is_some();
     // The saved state first: it needs no request.
     let first = desk.update(None);
     let mut stage = first.stage;
     report(first);
-    let at_start = if left_over {
-        Some(Command::Act)
-    } else if stage != Stage::Off {
-        // Only a copy that signed up looks for news about it.
-        Some(Command::Refresh { force: false })
-    } else {
-        None
-    };
-    if let Some(command) = at_start {
-        let update = desk.run(command);
+    if stage != Stage::Off {
+        // Sends a sign-up left from the last run, or looks for news about an older one.
+        let update = desk.run(Command::Refresh { force: false });
         // Nobody pressed anything just now: Settings shows the next step, and no page opens.
         desk.check_page = None;
         stage = update.stage;
