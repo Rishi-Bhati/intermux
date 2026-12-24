@@ -45,6 +45,7 @@ android/app/libs/engine-sources.jar
 android/signing.properties
 *.jks
 *.keystore
+e2e-android-out/
 
 # Notes, plans, handoffs, checkpoints and test media stay local. Never on GitHub.
 docs/
