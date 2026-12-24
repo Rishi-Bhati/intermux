@@ -225,7 +225,7 @@ class MainActivity : Activity(), Newsletter.Screen {
         theme()
         if (closing) closeOverlay()
         render()
-        if (news) Overlays.newsletter(this)
+        if (news) Overlays.newsletter(this, turned = true)
     }
 
     @Deprecated("Deprecated in Java")

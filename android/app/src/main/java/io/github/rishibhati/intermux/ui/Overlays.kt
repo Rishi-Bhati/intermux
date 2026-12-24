@@ -282,7 +282,8 @@ object Overlays {
 
     // ---- newsletter ----------------------------------------------------------------------------
 
-    fun newsletter(a: MainActivity) {
+    /** [turned]: the form comes back after a turn of the phone; then the keyboard waits for a tap. */
+    fun newsletter(a: MainActivity, turned: Boolean = false) {
         val ui = a.ui
         val news = a.core.news
         val c = card(a, "Hear about new versions", NewsletterView.DETAIL)
@@ -345,7 +346,7 @@ object Overlays {
         a.newsForm = ::show
         // The user pressed Subscribe to type an address.
         email.setSelection(email.length())
-        email.postDelayed({ if (email.isAttachedToWindow) openKeyboard(email) }, 150)
+        if (!turned) email.postDelayed({ if (email.isAttachedToWindow) openKeyboard(email) }, 150)
     }
 
     /** Android ignores the request while a new dialog's window does not have the focus yet. */
