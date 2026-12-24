@@ -5,6 +5,11 @@ on:
   push:
     branches: [main, "ci-**"]
 
+# A newer push to a ci-* branch cancels the older run; every other run is on its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/heads/ci-') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/ci-') }}
+
 permissions:
   contents: read
 
