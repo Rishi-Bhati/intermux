@@ -5,6 +5,7 @@ mod cli;
 mod dropped;
 mod model;
 mod newsletter;
+mod private_file;
 mod ui;
 mod wincore;
 #[cfg(windows)]

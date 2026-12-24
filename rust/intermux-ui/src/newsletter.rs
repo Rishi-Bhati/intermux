@@ -6,6 +6,7 @@
 //! for the list's public settings when the window is about to ask.
 
 use crate::model::{Page, RouteStatus, State};
+use crate::private_file::PrivateFile;
 use bydel_client::{
     BuildChannel, Bydel, HttpClient, PromptState, Storage, SubscribeNext, SubscribeParams, SubscribeResult,
 };
@@ -135,6 +136,17 @@ fn explain(code: &str) -> String {
 }
 
 // ---- the client's side ------------------------------------------------------------------------
+
+/// The client's own file storage would leave its file readable by every user of the computer.
+impl Storage for PrivateFile {
+    fn get(&self) -> Option<String> {
+        self.text()
+    }
+
+    fn set(&self, value: &str) {
+        self.write(value);
+    }
+}
 
 /// Bydel's client with the file it keeps, used from one thread.
 struct Desk {
@@ -289,7 +301,7 @@ impl Worker {
         thread::Builder::new()
             .name("newsletter".into())
             .spawn(move || {
-                let storage = bydel_client::FileStorage::new(&path);
+                let storage = PrivateFile::open(path);
                 let http = bydel_client::UreqClient::with_timeout(HTTP_TIMEOUT);
                 let desk = Desk::new(&url, Arc::new(storage), Arc::new(http), open_url);
                 serve(desk, &commands, &stopped, &flag, |update| {
@@ -912,7 +924,7 @@ mod tests {
         let desk = || {
             Desk::new(
                 &url,
-                Arc::new(bydel_client::FileStorage::new(&path)),
+                Arc::new(PrivateFile::open(path.clone())),
                 Arc::new(bydel_client::UreqClient::with_timeout(HTTP_TIMEOUT)),
                 |_| {},
             )
