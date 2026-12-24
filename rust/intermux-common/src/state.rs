@@ -18,6 +18,19 @@ pub struct Binding {
     pub created_at: String,
     pub pid: Option<i64>,
     pub uid: Option<i64>,
+    /// Taken off its route but still running: it uses the default network and is not a route.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub released: bool,
+    /// The interface it was moved to without a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
+}
+
+impl Binding {
+    /// The interface the route is shown and handled on.
+    pub fn lane(&self) -> &str {
+        self.moved_to.as_deref().unwrap_or(&self.iface)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,6 +160,10 @@ fn binding(v: &Value) -> Option<Binding> {
         created_at: string_default(&v["created_at"], ""),
         pid: integer(&v["pid"]).filter(|p| *p > 1),
         uid: v["uid"].as_i64().filter(|u| *u >= 0),
+        released: v["released"] == true,
+        moved_to: text(&v["moved_to"])
+            .filter(|s| valid_iface(s))
+            .map(str::to_owned),
     })
 }
 fn adoption(v: &Value) -> Option<Adoption> {
