@@ -20,6 +20,7 @@ import io.github.rishibhati.intermux.ui.MainActivity
 import io.github.rishibhati.intermux.ui.Palette
 import io.github.rishibhati.intermux.ui.Tone
 import io.github.rishibhati.intermux.ui.Ui
+import io.github.rishibhati.intermux.ui.Words
 import io.github.rishibhati.intermux.vpn.VpnConsent
 import org.json.JSONObject
 
@@ -108,6 +109,10 @@ class MovePickerActivity : Activity() {
         }, ui.weighted())
     }
 
+    /** An app without a route enters the VPN now, and Android ends its open connections whatever the setting says. */
+    private fun moveHint(m: WidgetModel): String =
+        "Moves are live. " + Words.moveNote(name, reconnect = m.reconnectOnMove || m.app(pkg) == null)
+
     private fun waitsUntil(lane: WLane): String = when (lane.problem) {
         "Not in use" -> "$name waits until it is the data SIM"
         "Unplugged" -> "$name waits until it is plugged in"
@@ -124,8 +129,8 @@ class MovePickerActivity : Activity() {
     /** Move to…: the lanes, then Default network. Picking one moves at once (the pick is the choice). */
     private fun picker(m: WidgetModel) {
         sheet.removeViews(1, sheet.childCount - 1)
-        sheet.addView(header("Move $name to…", "Moves are live. $name reconnects on the new network."), ui.fill())
         val current = m.app(pkg)
+        sheet.addView(header("Move $name to…", moveHint(m)), ui.fill())
         val lanes = m.lanes.filter { it.routable || it.name == current?.lane }.sortedBy { it.index }
         if (lanes.isEmpty()) sheet.addView(ui.copy("Connect to a network first.", 13f, 450, Tone.MUTED))
         for (lane in lanes) {
@@ -133,7 +138,11 @@ class MovePickerActivity : Activity() {
             sheet.addView(choice(lane.glyph, lane.tone, lane.title, text, tone, current?.lane == lane.name) { go(lane.name) }, ui.fill())
         }
         sheet.addView(choice(Glyph.HOME, Tone.FAINT, "Default network",
-            if (current == null) "$name uses it now" else "Remove the route", Tone.MUTED, current == null) { go("") }, ui.fill())
+            when {
+                current == null -> "$name uses it now"
+                m.reconnectOnMove -> "Remove the route"
+                else -> "Remove the route. Its open connections end."
+            }, Tone.MUTED, current == null) { go("") }, ui.fill())
         sheet.addView(ui.row().apply {
             gravity = Gravity.END
             addView(ui.button("Cancel") { finish() })
@@ -164,7 +173,7 @@ class MovePickerActivity : Activity() {
             sheet.addView(header("Move $name to the default network?", "InterMux stops routing $name. It uses the default network."), ui.fill())
         } else {
             val title = lane?.title ?: target
-            sheet.addView(header("Move $name to $title?", "Moves are live. $name reconnects on the new network."), ui.fill())
+            sheet.addView(header("Move $name to $title?", moveHint(m)), ui.fill())
             lane?.problem?.let { sheet.addView(ui.copy("$title: $it. ${waitsUntil(lane)}.", 13f, 600, Tone.AMBER)) }
             if (lane?.cellular == true && lane.problem == null) {
                 sheet.addView(ui.copy("It uses mobile data, which your plan may charge for.", 12.5f, 450, Tone.MUTED))

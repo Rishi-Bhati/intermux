@@ -104,6 +104,7 @@ class ModelTest {
         assertTrue(snap.settingsKnown)
         assertTrue(snap.autoRestore)
         assertFalse(snap.routeOnStart)
+        assertTrue(snap.reconnectOnMove)
         assertFalse(snap.canStopApps)
         assertTrue(snap.liveMove)
         assertEquals("android", snap.platform)
@@ -169,10 +170,19 @@ class ModelTest {
     }
 
     @Test
+    fun moveNoteFollowsTheReconnectSetting() {
+        val off = Snap.parse(JSONObject("""{"settings":{"reconnect_on_move":false}}"""))
+        assertFalse(off.reconnectOnMove)
+        assertEquals("Maps keeps its open connections on the old network until they close.", Words.moveNote("Maps", off.reconnectOnMove))
+        assertEquals("Maps reconnects on the new network.", Words.moveNote("Maps", snap.reconnectOnMove))
+    }
+
+    @Test
     fun emptySnapshotHasDefaults() {
         val s = Snap.parse(JSONObject("{}"))
         assertTrue(s.lanes.isEmpty())
         assertFalse(s.settingsKnown)
+        assertTrue(s.reconnectOnMove)
         assertNull(s.defaultLane())
     }
 
