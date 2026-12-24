@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "channels": {
+    "stable": {
+      "version": "2.2.1",
+      "date": "2026-11-18",
+      "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v2.2.1",
+      "summary": "A \"No password prompts\" switch in the window.",
+      "platforms": {
+        "linux": {
+          "asset": "intermux-linux-x86_64.tar.gz",
+          "sha256": "e0437c316db297032b95f69a08634982477fb6bec2305da94c5a8859c5e4e5e9"
+        }
+      }
+    },
+    "beta": {
+      "version": "3.0.0-beta.2.1",
+      "date": "2026-12-06",
+      "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0-beta.2.1",
+      "summary": "The card layout is back, with a new Settings page and app icons you can drag onto a network.",
+      "platforms": {
+        "linux": {
+          "asset": "intermux-linux-x86_64.tar.gz",
+          "sha256": "00fa4c8f1b32e2f9a2986016fa9a765212708de60553151ccd94571c59893efb"
+        },
+        "windows": {
+          "asset": "InterMux.exe",
+          "sha256": "e62c4abf1ba9c6f049c398cec208747757342d1d60406692fd5d581ccefb751c"
+        }
+      }
+    }
+  }
+}
