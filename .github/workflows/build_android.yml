@@ -1,0 +1,143 @@
+name: Build InterMux Android
+
+# The Go engine (gomobile) and the Kotlin app. The APKs built here are for tests: they are signed
+# with the runner's debug key, so they do not update an app signed with the release key.
+on:
+  push:
+    branches: [main, feat/windows-v3, "ci-**"]
+    paths:
+      - "android/**"
+      - "windows/engine/**"
+      - "rust/intermux-ui/Cargo.toml"
+      - "scripts/build-android*.sh"
+      - "scripts/e2e-android.sh"
+      - ".github/workflows/build_android.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - "windows/engine/**"
+      - "scripts/e2e-android.sh"
+      - ".github/workflows/build_android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NDK_VERSION: "29.0.14206865"
+
+jobs:
+  build:
+    name: Build, test and lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: windows/engine/go.mod
+          cache-dependency-path: windows/engine/go.sum
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install the Android SDK parts
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "ndk;$NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Install gomobile
+        working-directory: windows/engine
+        # The version comes from go.mod, so it always matches the engine.
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Engine tests
+        working-directory: windows/engine
+        run: go test ./...
+
+      - name: Build the engine
+        run: scripts/build-android-engine.sh
+
+      - name: Unit tests and lint
+        working-directory: android
+        run: ./gradlew testDebugUnitTest lintDebug --stacktrace
+
+      - name: Build the APKs
+        working-directory: android
+        run: |
+          ./gradlew assembleDebug assembleRelease
+          ls -l app/build/outputs/apk/*/*.apk
+          # The owner's limit for the arm64 release APK.
+          size=$(stat -c %s app/build/outputs/apk/release/app-release.apk)
+          [ "$size" -lt 12000000 ] || { echo "::error::the release APK is $size bytes, over 12 MB"; exit 1; }
+
+      - name: Upload the APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: InterMux-Android
+          path: android/app/build/outputs/apk/*/*.apk
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload test and lint reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-reports
+          path: android/app/build/reports
+          retention-days: 7
+
+  emulator:
+    name: Install and start on Android ${{ matrix.api }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported version, and the tester's version.
+        api: [29, 34]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download the APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: InterMux-Android
+          path: apk
+
+      - name: Allow KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Start the app and check that it stays up
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: scripts/e2e-android.sh apk/debug/app-debug.apk
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-emulator-${{ matrix.api }}
+          path: e2e-android-out
+          retention-days: 7
