@@ -164,7 +164,6 @@ type Engine struct {
 
 	statePath      string
 	persist        atomic.Bool // set once the saved state has been loaded; saves before that would clobber it
-	vpnSyncPending atomic.Bool
 	saveMu         sync.Mutex
 	lastSaved      []byte
 
@@ -480,6 +479,8 @@ func (e *Engine) teardownTUNLocked() {
 	}
 }
 
+// ensureVPNRoutesForNIC gives nic the default routes it lacks. Windows drops them together with
+// the adapter, so an adapter that came back needs them again, also under the same name.
 func (e *Engine) ensureVPNRoutesForNIC(nic nics.NICInfo) error {
 	e.lockTUN()
 	defer e.unlockTUN()
@@ -487,23 +488,37 @@ func (e *Engine) ensureVPNRoutesForNIC(nic nics.NICInfo) error {
 	e.mu.RLock()
 	enabled := e.wintunEnabled
 	key := strings.ToLower(nic.Name)
-	_, exists := e.vpnRoutes[key]
+	var handles, stale []nics.VPNRouteHandle
+	for _, h := range e.vpnRoutes[key] {
+		if h.LUID == nic.LUID {
+			handles = append(handles, h)
+		} else {
+			stale = append(stale, h)
+		}
+	}
 	e.mu.RUnlock()
 
-	if !enabled || exists || e.vpnRouter == nil {
+	if !enabled || e.vpnRouter == nil {
 		return nil
 	}
 	j := e.ensureJournalLocked()
-	handles, err := e.vpnRouter.EnsureDefaultRoutes(e.ctx, nic, j)
-	if err != nil {
-		return err
+	if len(stale) > 0 {
+		// The adapter was created again: clear the old one's journal entries.
+		_ = e.vpnRouter.RemoveDefaultRoutes(stale, j)
 	}
+	added, err := e.vpnRouter.EnsureDefaultRoutes(e.ctx, nic, j)
+	for _, a := range added {
+		handles = slices.DeleteFunc(handles, func(h nics.VPNRouteHandle) bool { return h.Prefix == a.Prefix })
+		handles = append(handles, a)
+	}
+	e.mu.Lock()
 	if len(handles) > 0 {
-		e.mu.Lock()
 		e.vpnRoutes[key] = handles
-		e.mu.Unlock()
+	} else {
+		delete(e.vpnRoutes, key)
 	}
-	return nil
+	e.mu.Unlock()
+	return err
 }
 
 func (e *Engine) cleanupUnusedVPNRoutes() {

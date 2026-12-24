@@ -1,13 +1,19 @@
 mod autostart;
 mod daemon;
-mod format;
 mod helper;
 mod model;
+mod moves;
 mod notify;
 mod tray;
 
+use intermux_common::tray::{
+    self as shared,
+    ops::{self, Outcome},
+    request::{self, MoveRequest},
+    Action,
+};
 use ksni::TrayMethods;
-use model::{Action, Snapshot};
+use model::Daemon;
 use nix::fcntl::{Flock, FlockArg};
 use std::{
     collections::BTreeSet,
@@ -31,7 +37,7 @@ fn main() {
     match args.next().as_deref() {
         None => (),
         Some("--version") => {
-            println!("intermux-tray {}", model::VERSION);
+            println!("intermux-tray {}", shared::VERSION);
             return;
         }
         Some(_) => {
@@ -98,21 +104,53 @@ fn open_window() {
     }
 }
 
+/// Brings the open window forward, or opens one.
+fn raise_window(commands: &mpsc::Sender<daemon::Command>) {
+    let (reply, answer) = oneshot::channel();
+    let _ = commands.try_send(daemon::Command::RaiseGui(reply));
+    tokio::spawn(async move {
+        let raised = tokio::time::timeout(Duration::from_secs(2), answer).await;
+        if !matches!(raised, Ok(Ok(Some(true)))) {
+            open_window();
+        }
+    });
+}
+
+/// Tells the window which move to ask about.
+fn leave_request(ask: &MoveRequest) {
+    let Some(path) = request::default_path() else {
+        return;
+    };
+    if let Err(e) = request::write(&path, ask) {
+        log::warn!("cannot write {}: {e}", path.display());
+    }
+}
+
+/// Blocking: a password prompt may be part of it.
+fn run_action(action: &Action) -> Result<Outcome, String> {
+    if matches!(action, Action::Move { .. } | Action::MoveToDefault { .. }) {
+        return moves::run(action);
+    }
+    let env = helper::filter_env(std::env::vars());
+    let request = helper::request(action, &env).expect("helper action");
+    helper::call(&request, helper::spawn).map(|_| Outcome::Done)
+}
+
 struct App {
     uid: i64,
-    snap: Snapshot,
+    daemon: Daemon,
     busy: BTreeSet<String>,
     autostart_path: Option<PathBuf>,
     autostart: bool,
     tray: Option<ksni::Handle<tray::Tray>>,
     notifier: notify::Notifier,
     no_tray_sent: bool,
-    limiter: model::RateLimiter,
+    limiter: shared::RateLimiter,
 }
 
 impl App {
-    fn view(&self) -> model::View {
-        model::build(&self.snap, self.uid, &self.busy, self.autostart)
+    fn view(&self) -> shared::View {
+        shared::build(&self.daemon.snapshot(self.uid), &self.busy, self.autostart)
     }
     async fn refresh(&self) {
         if let Some(handle) = &self.tray {
@@ -143,14 +181,14 @@ async fn run() -> std::io::Result<()> {
     let autostart_path = autostart::path();
     let mut app = App {
         uid: i64::from(nix::unistd::getuid().as_raw()),
-        snap: Snapshot::default(),
+        daemon: Daemon::default(),
         busy: BTreeSet::new(),
         autostart: autostart_path.as_deref().is_some_and(autostart::is_enabled),
         autostart_path,
         tray: None,
         notifier: notify::Notifier::new().await,
         no_tray_sent: false,
-        limiter: model::RateLimiter::new(Duration::from_secs(10)),
+        limiter: shared::RateLimiter::new(Duration::from_secs(10)),
     };
 
     let watcher = app.notifier.has_watcher().await;
@@ -186,18 +224,20 @@ async fn run() -> std::io::Result<()> {
             _ = sigint.recv() => break,
             Some(update) = update_rx.recv() => {
                 match update {
-                    daemon::Update::Connected => app.snap.connected = true,
+                    daemon::Update::Connected => app.daemon.connected = true,
                     daemon::Update::Disconnected => {
-                        if app.snap.connected {
+                        if app.daemon.connected {
                             log::info!("disconnected from the daemon");
                         }
-                        app.snap = Snapshot::default();
+                        app.daemon = Daemon::default();
                     }
-                    daemon::Update::Interfaces(list) => app.snap.interfaces = list,
-                    daemon::Update::Bindings(b, a) => (app.snap.bindings, app.snap.adoptions) = (b, a),
-                    daemon::Update::Traffic(t) => app.snap.traffic = t,
+                    daemon::Update::Interfaces(list) => app.daemon.interfaces = list,
+                    daemon::Update::Bindings(b, a) => (app.daemon.bindings, app.daemon.adoptions) = (b, a),
+                    daemon::Update::Traffic(t) => app.daemon.traffic = t,
                     daemon::Update::Event(event, data) => {
-                        if let Some((iface, text)) = model::notification(&event, &data, &app.snap, app.uid) {
+                        let note = model::change(&event, &data, app.uid)
+                            .and_then(|c| shared::notification(&c, &app.daemon.snapshot(app.uid)));
+                        if let Some((iface, text)) = note {
                             if app.limiter.allow(&iface, Instant::now()) {
                                 app.notifier.send(text, String::new());
                             }
@@ -209,16 +249,7 @@ async fn run() -> std::io::Result<()> {
             Some(event) = ui_rx.recv() => match event {
                 UiEvent::NoTray => app.no_tray(),
                 UiEvent::Action(Action::Quit) => break,
-                UiEvent::Action(Action::OpenGui) => {
-                    let (reply, answer) = oneshot::channel();
-                    let _ = command_tx.try_send(daemon::Command::RaiseGui(reply));
-                    tokio::spawn(async move {
-                        let raised = tokio::time::timeout(Duration::from_secs(2), answer).await;
-                        if !matches!(raised, Ok(Ok(Some(true)))) {
-                            open_window();
-                        }
-                    });
-                }
+                UiEvent::Action(Action::OpenGui) => raise_window(&command_tx),
                 UiEvent::Action(Action::ToggleAutostart) => {
                     if let Some(path) = &app.autostart_path {
                         if let Err(e) = autostart::set(path, !app.autostart) {
@@ -229,15 +260,13 @@ async fn run() -> std::io::Result<()> {
                     app.refresh().await;
                 }
                 UiEvent::Action(action) => {
-                    let Some(iface) = helper::busy_key(&action).map(str::to_string) else { continue };
+                    let Some(iface) = ops::busy_key(&action).map(str::to_string) else { continue };
                     if !app.busy.insert(iface.clone()) {
                         continue;
                     }
-                    let env = helper::filter_env(std::env::vars());
-                    let request = helper::request(&action, &env).expect("helper action");
                     let done = done_tx.clone();
                     tokio::task::spawn_blocking(move || {
-                        let result = helper::call(&request, helper::spawn);
+                        let result = run_action(&action);
                         let _ = done.send((iface, action, result));
                     });
                     app.refresh().await;
@@ -245,9 +274,16 @@ async fn run() -> std::io::Result<()> {
             },
             Some((iface, action, result)) = done_rx.recv() => {
                 app.busy.remove(&iface);
-                if let Err(message) = result {
-                    log::warn!("{}: {message}", helper::failure_summary(&action));
-                    app.notifier.send(helper::failure_summary(&action), message);
+                match result {
+                    Ok(Outcome::Done) => (),
+                    Ok(Outcome::AskInWindow(ask)) => {
+                        leave_request(&ask);
+                        raise_window(&command_tx);
+                    }
+                    Err(message) => {
+                        log::warn!("{}: {message}", ops::failure_summary(&action));
+                        app.notifier.send(ops::failure_summary(&action), message);
+                    }
                 }
                 app.refresh().await;
             }

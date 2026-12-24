@@ -117,7 +117,9 @@ func TestSnapshotGolden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v (run with -update to create it)", err)
 	}
-	if strings.TrimSpace(string(want)) != strings.TrimSpace(string(got)) {
+	// A Windows checkout may turn the golden file's line ends into CRLF.
+	wantText := strings.ReplaceAll(string(want), "\r\n", "\n")
+	if strings.TrimSpace(wantText) != strings.TrimSpace(string(got)) {
 		t.Fatalf("snapshot differs from %s (run with -update after checking):\n%s", path, got)
 	}
 }

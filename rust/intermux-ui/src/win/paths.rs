@@ -62,6 +62,10 @@ pub fn install_dir() -> PathBuf {
     program_files().join("InterMux")
 }
 
+pub fn installed_app() -> PathBuf {
+    install_dir().join("InterMux.exe")
+}
+
 pub fn installed_engine() -> PathBuf {
     install_dir().join("intermux-net.exe")
 }
@@ -106,13 +110,22 @@ pub fn reports_dir() -> PathBuf {
     user_dir().join("reports")
 }
 
-pub fn start_menu_shortcut() -> PathBuf {
+fn start_menu_link(name: &str) -> PathBuf {
     program_data()
         .join("Microsoft")
         .join("Windows")
         .join("Start Menu")
         .join("Programs")
-        .join("InterMux.lnk")
+        .join(name)
+}
+
+pub fn start_menu_shortcut() -> PathBuf {
+    start_menu_link("InterMux.lnk")
+}
+
+/// The same name as the Linux edition's menu entry.
+pub fn tray_shortcut() -> PathBuf {
+    start_menu_link("InterMux tray.lnk")
 }
 
 /// The folders searched for Start menu shortcuts.

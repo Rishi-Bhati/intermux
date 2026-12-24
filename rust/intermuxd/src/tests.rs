@@ -107,6 +107,25 @@ fn liveness_uses_inodes_cgroup_and_live_uid_for_old_bindings() {
             .routed,
         2
     );
+    // Moved without a restart: shown on the interface it was moved to. Taken off its route: gone.
+    let build = |state: &_| {
+        view::build(
+            state,
+            &links,
+            &tree.config(),
+            &tree.0.join("netns"),
+            &tree.0.join("cgroups"),
+        )
+    };
+    state.bindings[0].moved_to = Some("eth9".into());
+    let moved = build(&state);
+    assert_eq!(moved.bindings[0].iface, "eth9");
+    let missing = moved.interfaces.iter().find(|i| i.name == "eth9").unwrap();
+    assert_eq!((missing.state.as_str(), missing.routed), ("missing", 1));
+    state.bindings[0].released = true;
+    assert!(build(&state).bindings.is_empty());
+    state.bindings[0].moved_to = None;
+    state.bindings[0].released = false;
     fs::remove_dir_all(tree.0.join("proc/4242")).unwrap();
     fs::remove_dir_all(tree.0.join("proc/4250")).unwrap();
     let dead = view::build(

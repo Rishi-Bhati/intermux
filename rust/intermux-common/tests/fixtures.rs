@@ -55,6 +55,12 @@ fn state_fixtures_and_legacy_defaults() {
         current,
         load_state(&fixtures().join("state-mixed.json")).unwrap()
     );
+    let mut moved = json_file("state-current.json");
+    moved["bindings"][0]["moved_to"] = json!("wg0");
+    moved["bindings"][0]["released"] = json!(true);
+    let moved = &State::from_value(&moved).unwrap().bindings[0];
+    assert_eq!((moved.lane(), moved.released), ("wg0", true));
+    assert_eq!(current.bindings[0].lane(), current.bindings[0].iface);
     let old = load_state(&fixtures().join("state-old.json")).unwrap();
     assert_eq!(old.bindings[0].uid, None);
     assert_eq!(old.bindings[0].pid, None);

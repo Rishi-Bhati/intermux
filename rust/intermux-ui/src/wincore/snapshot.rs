@@ -100,7 +100,10 @@ impl RateTracker {
 
 /// A rough adapter kind from the Windows interface type and the adapter's names.
 pub fn guess_kind(if_type: u32, name: &str, description: &str) -> &'static str {
-    let text = format!("{name} {description}").to_lowercase();
+    // Inside a Hyper-V or Azure machine this card is the real network, not a virtual switch.
+    let text = format!("{name} {description}")
+        .to_lowercase()
+        .replace("microsoft hyper-v network adapter", "");
     let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
     if has(&[
         "wireguard",

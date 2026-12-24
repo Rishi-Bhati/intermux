@@ -80,8 +80,10 @@ fn ansi(bytes: &[u8]) -> String {
 
 fn utf16(bytes: &[u8]) -> String {
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     String::from_utf16_lossy(&units)
 }
@@ -94,7 +96,11 @@ fn c_string(data: &[u8], offset: usize) -> Option<&[u8]> {
 
 fn c_string_utf16(data: &[u8], offset: usize) -> Option<String> {
     let rest = data.get(offset..)?;
-    let end = rest.chunks_exact(2).position(|pair| pair == [0, 0])?;
+    let end = rest
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .position(|pair| *pair == [0, 0])?;
     Some(utf16(&rest[..end * 2]))
 }
 
@@ -200,8 +206,10 @@ pub fn parse(data: &[u8]) -> Option<Shortcut> {
             // TargetAnsi (260 bytes) then TargetUnicode (520 bytes).
             let unicode_part = &payload[260..];
             let end = unicode_part
-                .chunks_exact(2)
-                .position(|pair| pair == [0, 0])
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .position(|pair| *pair == [0, 0])
                 .unwrap_or(260);
             let target = utf16(&unicode_part[..end * 2]);
             if !target.is_empty() && shortcut.target.is_none() {

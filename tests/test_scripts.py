@@ -105,7 +105,7 @@ class PackagingTests(unittest.TestCase):
         self.assertIn("native", (ROOT / "packaging/debian/source/format").read_text())
         first = (ROOT / "packaging/debian/changelog").read_text().splitlines()[0]
         # A native package has no "-revision"; a pre-release uses Debian's "~" so it sorts before the final.
-        self.assertRegex(first, r"^intermux \(\d+(\.\d+)*(~[a-z]+\d+)?\) ")
+        self.assertRegex(first, r"^intermux \(\d+(\.\d+)*(~[a-z]+\d+(\.\d+)*)?\) ")
 
     def test_pyinstaller_pins_match(self) -> None:
         install = re.search(r'PYINSTALLER_VERSION="([\d.]+)"', (ROOT / "install.sh").read_text())

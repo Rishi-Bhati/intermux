@@ -94,6 +94,8 @@ data class WidgetModel(
     /** Rendered from the saved copy while InterMux's process was not running. */
     val lastKnown: Boolean,
     val ratesOn: Boolean,
+    /** The setting "Reconnect open connections when moving an app". */
+    val reconnectOnMove: Boolean = true,
 ) {
     fun lane(name: String): WLane? = lanes.firstOrNull { it.name == name }
 
@@ -208,6 +210,7 @@ data class WidgetModel(
                 },
             )
             return WidgetModel(
+                reconnectOnMove = snap.reconnectOnMove,
                 head = head,
                 title = title,
                 sub = known + sub,

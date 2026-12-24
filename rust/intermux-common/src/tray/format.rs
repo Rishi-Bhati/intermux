@@ -34,6 +34,17 @@ pub fn kind_label(kind: &str) -> &'static str {
     }
 }
 
+/// "wlan0 — Wi-Fi". Windows names adapters after their kind ("Wi-Fi 2"), so there the kind is not
+/// said twice.
+pub fn network_label(name: &str, kind: &str) -> String {
+    let kind = kind_label(kind);
+    if name.to_lowercase().starts_with(&kind.to_lowercase()) {
+        name.into()
+    } else {
+        format!("{name} — {kind}")
+    }
+}
+
 /// The word shown instead of speeds; `None` while connected.
 pub fn state_word(state: &str) -> Option<&'static str> {
     match state {
@@ -83,6 +94,10 @@ mod tests {
     fn labels() {
         assert_eq!(kind_label("wifi"), "Wi-Fi");
         assert_eq!(kind_label("virtual"), "Other");
+        assert_eq!(network_label("wlan0", "wifi"), "wlan0 — Wi-Fi");
+        assert_eq!(network_label("Wi-Fi 2", "wifi"), "Wi-Fi 2");
+        assert_eq!(network_label("Ethernet", "ethernet"), "Ethernet");
+        assert_eq!(network_label("Office", "vpn"), "Office — VPN");
         assert_eq!(state_word("connected"), None);
         assert_eq!(state_word("down"), Some("Disconnected"));
         assert_eq!(state_word("no_route"), Some("No gateway"));

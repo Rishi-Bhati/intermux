@@ -83,6 +83,10 @@ pub fn scan() -> Vec<StartApp> {
     for dir in paths::start_menu_dirs() {
         collect(&dir, 0, &mut found);
     }
+    // "InterMux tray" starts the same program as "InterMux".
+    found.retain(|app| {
+        app.arguments != "--tray" || !file_name(&app.exe).eq_ignore_ascii_case("InterMux.exe")
+    });
     let mut seen = HashSet::new();
     found.retain(|app| seen.insert(app.exe.to_lowercase()));
     found.sort_by_key(|app| app.name.to_lowercase());

@@ -82,7 +82,7 @@ object Overlays {
     /** "Move application": the other connected networks. Moves on Android never restart the app. */
     fun moveTo(a: MainActivity, r: Route) {
         val s = a.snap ?: return
-        val c = card(a, "Move application", "Choose a different interface for ${r.name}.")
+        val c = card(a, "Move application", "Choose a different interface for ${r.name}. " + Words.moveNote(r.name, s.reconnectOnMove))
         val targets = s.moveTargets(r.iface)
         if (targets.isEmpty()) {
             c.addView(a.ui.copy("Connect to a network before creating a route.", 13f, 450, Tone.MUTED))

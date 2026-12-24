@@ -1,10 +1,11 @@
 use crate::model::{Failure, Request, State};
+use intermux_common::tray::request;
 use rune::AppHandle;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
@@ -244,6 +245,18 @@ fn refresh(handle: &AppHandle<State>) {
     });
 }
 
+/// Picks up a move the tray left for the window to ask about.
+fn asked_move(handle: &AppHandle<State>, path: Option<&Path>) {
+    let request = path.and_then(|path| request::take(path, request::now()));
+    handle.update_if(move |state, _| {
+        let now = Instant::now();
+        if let Some(request) = request {
+            state.ask_move(request, now);
+        }
+        state.show_asked_move(now)
+    });
+}
+
 pub struct Bridge {
     input: Sender<Input>,
     worker: Option<JoinHandle<()>>,
@@ -282,10 +295,12 @@ fn run(handle: AppHandle<State>, input: Sender<Input>, events: Receiver<Input>) 
     let mut retry = Instant::now();
     let mut next_snapshot = retry + SNAPSHOT_INTERVAL;
     let mut was_connected = false;
+    let request_file = request::default_path();
     loop {
         let now = Instant::now();
         if now >= next_snapshot {
             refresh(&handle);
+            asked_move(&handle, request_file.as_deref());
             next_snapshot = now + SNAPSHOT_INTERVAL;
         }
         match events.recv_timeout(next_snapshot.saturating_duration_since(now)) {

@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import io.github.rishibhati.intermux.BuildInfo
+import io.github.rishibhati.intermux.bridge.Reports
 import io.github.rishibhati.intermux.widget.BoardWidget
 import io.github.rishibhati.intermux.widget.WidgetPrefs
 import io.github.rishibhati.intermux.widget.WidgetRates
@@ -68,6 +69,7 @@ object SettingsView {
         val known = s != null
         val auto = s?.autoRestore ?: false
         val onStart = s?.routeOnStart ?: false
+        val reconnect = s?.reconnectOnMove ?: false
         val items = listOf(
             ui.switchRow(
                 "Restore routes automatically when their network comes back",
@@ -79,6 +81,11 @@ object SettingsView {
                 "Applies to saved routes that restore automatically.",
                 known && onStart, enabled,
             ) { a.run("set_settings", JSONObject().put("route_on_start", !onStart)) { a.refreshNow() } },
+            ui.switchRow(
+                "Reconnect open connections when moving an app",
+                "Open connections end and the app reconnects on its new network. Turn off to keep downloads and SSH sessions going on the old network until they close.",
+                known && reconnect, enabled,
+            ) { a.run("set_settings", JSONObject().put("reconnect_on_move", !reconnect)) { a.refreshNow() } },
         )
         val saved = s?.routes?.count { it.restore }
         return section(a, "Saved routes", saved?.let { "$it saved" }, rows(a, items))
@@ -278,6 +285,13 @@ object SettingsView {
                 addView(ui.button("Share log", enabled = enabled) {
                     a.core.bridge.call("open_log", JSONObject()) { reply ->
                         if (!reply.contains("\"ok\":true")) a.say("No log has been written yet.", problem = true)
+                    }
+                })
+                addView(ui.button("Open reporting portal") {
+                    try {
+                        a.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(Reports.PORTAL_URL)))
+                    } catch (e: android.content.ActivityNotFoundException) {
+                        a.say("No browser could open the reporting portal.", problem = true)
                     }
                 })
             }, ui.fill())

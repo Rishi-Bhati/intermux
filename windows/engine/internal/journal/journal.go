@@ -285,6 +285,9 @@ func copyMap(m map[string]string) map[string]string {
 	return cp
 }
 
+// SecureDir creates dir if needed and protects it like the journal's folder.
+func SecureDir(dir string) error { return ensureSecureDirPlatform(dir) }
+
 // WriteProtectedFile writes data to path atomically with the same protection as the journal:
 // the directory and file get a protected DACL (SYSTEM and Administrators only) on Windows,
 // mode 0600 elsewhere. Used for other engine state kept beside the journal.

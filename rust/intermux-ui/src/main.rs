@@ -62,6 +62,8 @@ fn main() -> ExitCode {
         cli::Command::Setup => return exit_with(win::setup::run_setup()),
         #[cfg(windows)]
         cli::Command::Uninstall => return exit_with(win::setup::run_uninstall()),
+        #[cfg(windows)]
+        cli::Command::Tray => return exit_with(win::tray::run()),
         _ => {}
     }
     // The native launcher is deliberately outside the privileged polkit executable.

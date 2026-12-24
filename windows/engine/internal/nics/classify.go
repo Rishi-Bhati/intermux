@@ -156,6 +156,10 @@ var virtualKeywords = []string{
 	"npcap", "loopback", "teredo", "isatap", "6to4", "kernel debug",
 }
 
+// hyperVGuestNIC is the network card Windows sees inside a Hyper-V or Azure virtual machine. It is
+// that machine's real network, unlike the host's "Hyper-V Virtual Ethernet Adapter" switches.
+const hyperVGuestNIC = "microsoft hyper-v network adapter"
+
 var usbKeywords = []string{"rndis", "usb", "tether", "apple mobile", "android"}
 var btKeywords = []string{"bluetooth", "bnep", "pan"}
 var mobileKeywords = []string{"cellular", "mobile broadband", "wwan", "4g lte", "5g nr"}
@@ -173,6 +177,7 @@ func containsAny(s string, words []string) bool {
 // ClassifyKind determines adapter kind from Windows IfType, description, and friendly name.
 func ClassifyKind(ifType uint32, name, desc string) Kind {
 	combined := strings.ToLower(name + " " + desc)
+	combined = strings.ReplaceAll(combined, hyperVGuestNIC, "")
 	if containsAny(combined, vpnKeywords) || ifType == ifTypeTunnel || ifType == ifTypePPP {
 		return KindVPN
 	}

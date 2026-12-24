@@ -2,7 +2,7 @@
 //! the service and edits the registry. Both run elevated; without elevation they ask for it first.
 
 use super::log::Log;
-use super::{paths, payload, pipe, service, shell, token, wide};
+use super::{autostart, paths, payload, pipe, service, shell, token, tray, wide};
 use crate::wincore::engine_api::{SERVICE_NAME, ping_version};
 use serde_json::json;
 use std::ffi::c_void;
@@ -44,6 +44,10 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 const STOP_WAIT: Duration = Duration::from_secs(20);
 const START_WAIT: Duration = Duration::from_secs(25);
+const TRAY_WAIT: Duration = Duration::from_secs(5);
+/// How long an uninstall waits for programs that still run from the InterMux folder: a tray in
+/// another user's session closes by itself when it sees that the engine is gone.
+const FOLDER_WAIT: Duration = Duration::from_secs(25);
 
 fn quoted(path: &Path) -> String {
     format!("\"{}\"", path.display())
@@ -93,8 +97,16 @@ pub fn describe_exit(code: u32) -> &'static str {
 }
 
 pub fn run_setup() -> u8 {
+    super::keep_std_handles();
     if !token::is_elevated() {
-        return relaunch_elevated("--setup");
+        // Setup closes a running tray to replace its file; only this side may start it again, with
+        // the user's own rights.
+        let had_tray = tray::is_running();
+        let code = relaunch_elevated("--setup");
+        if had_tray {
+            tray::start();
+        }
+        return code;
     }
     let log = Log::new(paths::setup_log());
     log.line(&format!(
@@ -145,10 +157,17 @@ fn replace_file(target: &Path, data: &[u8]) -> Result<(), String> {
     if std::fs::rename(&new, target).is_ok() {
         return Ok(());
     }
-    let old = target.with_extension("old");
-    let _ = std::fs::remove_file(&old);
+    // Clear away copies moved aside earlier; one that still runs (a tray in another session) stays,
+    // and this one gets the next free name.
+    let aside: Vec<_> = (0..10)
+        .map(|n| target.with_extension(format!("old{n}")))
+        .collect();
+    for old in aside.iter().chain([&target.with_extension("old")]) {
+        let _ = std::fs::remove_file(old);
+    }
+    let old = aside.iter().find(|old| !old.exists()).unwrap_or(&aside[0]);
     if target.exists() {
-        std::fs::rename(target, &old)
+        std::fs::rename(target, old)
             .map_err(|e| format!("could not replace {}: {e}", target.display()))?;
     }
     std::fs::rename(&new, target)
@@ -346,7 +365,12 @@ fn install_service(manager: &service::Scm, engine: &Path) -> Result<service::Scm
 
 // ---- Start menu shortcut and the Apps & features entry ----
 
-fn create_shortcut(link_path: &Path, target: &Path) -> Result<(), String> {
+fn create_shortcut(
+    link_path: &Path,
+    target: &Path,
+    arguments: &str,
+    description: &str,
+) -> Result<(), String> {
     if let Some(dir) = link_path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -359,7 +383,9 @@ fn create_shortcut(link_path: &Path, target: &Path) -> Result<(), String> {
             link.SetPath(PCWSTR(target_w.as_ptr()))?;
             let dir_w = wide(target.parent().unwrap_or(Path::new("")).as_os_str());
             link.SetWorkingDirectory(PCWSTR(dir_w.as_ptr()))?;
-            let text = wide("Route apps through the network adapter you choose");
+            let arguments = wide(arguments);
+            link.SetArguments(PCWSTR(arguments.as_ptr()))?;
+            let text = wide(description);
             link.SetDescription(PCWSTR(text.as_ptr()))?;
             link.SetIconLocation(PCWSTR(target_w.as_ptr()), 0)?;
             let file: IPersistFile = link.cast()?;
@@ -485,6 +511,7 @@ fn install(log: &Log) -> Result<(), String> {
     let dir = paths::install_dir();
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    tray::stop(TRAY_WAIT);
     let manager = open_manager()?;
     if let Some(existing) = open_service(&manager)? {
         log.line("stopping the running engine");
@@ -493,7 +520,7 @@ fn install(log: &Log) -> Result<(), String> {
     let engine = paths::installed_engine();
     replace_file(&engine, payload::ENGINE_EXE)?;
     replace_file(&dir.join("wintun.dll"), payload::WINTUN_DLL)?;
-    copy_self(&dir.join("InterMux.exe"))?;
+    copy_self(&paths::installed_app())?;
     log.line(&format!("files written to {}", dir.display()));
 
     let handle = install_service(&manager, &engine)?;
@@ -503,7 +530,19 @@ fn install(log: &Log) -> Result<(), String> {
     wait_for_engine(log)?;
 
     let size_kb = ((payload::ENGINE_EXE.len() + payload::WINTUN_DLL.len()) / 1024) as u32 + 20_000;
-    create_shortcut(&paths::start_menu_shortcut(), &dir.join("InterMux.exe"))?;
+    let app = paths::installed_app();
+    create_shortcut(
+        &paths::start_menu_shortcut(),
+        &app,
+        "",
+        "Route apps through the network adapter you choose",
+    )?;
+    create_shortcut(
+        &paths::tray_shortcut(),
+        &app,
+        "--tray",
+        "Quick access to InterMux from the notification area",
+    )?;
     register_uninstaller(&dir, size_kb)?;
     Ok(())
 }
@@ -524,7 +563,10 @@ fn uninstall(log: &Log) -> Result<(), String> {
         api(unsafe { DeleteService(handle.0) }, "deleting the service")?;
     }
     drop(manager);
+    tray::stop(TRAY_WAIT);
+    autostart::remove_for_all_users();
     let _ = std::fs::remove_file(paths::start_menu_shortcut());
+    let _ = std::fs::remove_file(paths::tray_shortcut());
     remove_uninstaller();
     log.line("service, shortcut and registry entry removed");
     remove_folder(&paths::install_dir())?;
@@ -538,13 +580,23 @@ fn remove_folder(dir: &Path) -> Result<(), String> {
         .ok()
         .is_some_and(|me| me.starts_with(dir));
     if !inside {
-        return match std::fs::remove_dir_all(dir) {
-            Ok(()) => Ok(()),
-            Err(_) if !dir.exists() => Ok(()),
-            Err(e) => Err(format!("could not remove {}: {e}", dir.display())),
-        };
+        let deadline = Instant::now() + FOLDER_WAIT;
+        loop {
+            match std::fs::remove_dir_all(dir) {
+                Ok(()) => return Ok(()),
+                Err(_) if !dir.exists() => return Ok(()),
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(500))
+                }
+                Err(e) => return Err(format!("could not remove {}: {e}", dir.display())),
+            }
+        }
     }
-    let script = format!("ping -n 3 127.0.0.1 >nul & rmdir /S /Q {}", quoted(dir));
+    // About two seconds per try, until the folder is gone.
+    let folder = quoted(dir);
+    let script = format!(
+        "for /L %i in (1,1,15) do @if exist {folder} (ping -n 3 127.0.0.1 >nul & rmdir /S /Q {folder} 2>nul)"
+    );
     std::process::Command::new("cmd.exe")
         .arg("/C")
         .raw_arg(script)

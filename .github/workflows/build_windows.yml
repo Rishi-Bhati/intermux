@@ -3,19 +3,60 @@ name: Build InterMux Windows
 # One file, InterMux.exe: the Rune window, the bridge, setup, and the embedded Go engine.
 on:
   push:
-    branches: [main, feat/windows-v3]
+    branches: [main, feat/windows-v3, "ci-**"]
     paths:
       - "windows/**"
       - "rust/intermux-ui/**"
+      - "rust/intermux-common/**"
       - "scripts/**"
       - ".github/workflows/build_windows.yml"
     tags: ["windows-v*"]
   workflow_dispatch:
 
+# A newer push to a ci-* branch cancels the older run; every other run is on its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/heads/ci-') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/ci-') }}
+
 permissions:
   contents: read
 
 jobs:
+  engine-e2e:
+    name: Route apps through two networks
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: windows/engine/go.mod
+          cache-dependency-path: |
+            windows/engine/go.sum
+            windows/engine/e2e/fakenet/go.sum
+
+      - name: Build the engine and the test network
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $out = New-Item -ItemType Directory -Force -Path dist/e2e
+          ./scripts/fetch-wintun.ps1 -Arch amd64 -OutDir $out.FullName -Force
+          $env:CGO_ENABLED = "0"
+          Push-Location windows/engine
+          go build -trimpath -o "$($out.FullName)/intermux-net.exe" ./cmd/intermux-net
+          if ($LASTEXITCODE -ne 0) { throw "engine build failed" }
+          Set-Location e2e/fakenet
+          go build -trimpath -o "$($out.FullName)/fakenet.exe" .
+          if ($LASTEXITCODE -ne 0) { throw "fakenet build failed" }
+          Pop-Location
+
+      - name: Route apps and check which network each one used
+        shell: pwsh
+        run: ./scripts/e2e-windows.ps1 -Engine dist/e2e/intermux-net.exe -Wintun dist/e2e/wintun.dll -Fakenet dist/e2e/fakenet.exe
+
   build-windows:
     name: Build and smoke-test InterMux.exe
     runs-on: windows-latest   # a real Windows VM; the runner account is an administrator
@@ -76,7 +117,79 @@ jobs:
         shell: pwsh
         run: ./scripts/pipe-ping.ps1
 
-      - name: Smoke test, uninstall removes the service
+      - name: Smoke test, the tray
+        shell: pwsh
+        run: |
+          $exe = "$env:ProgramFiles\InterMux\InterMux.exe"
+          Add-Type -Namespace Smoke -Name Win -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);'
+          function Get-TrayWindow { [Smoke.Win]::FindWindow("InterMuxTray", [NullString]::Value) }
+          function Start-Tray {
+            $p = Start-Process -FilePath $exe -ArgumentList "--tray" -PassThru
+            $null = $p.Handle   # keeps the exit code readable
+            foreach ($i in 1..20) { if ((Get-TrayWindow) -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 500 }
+            if ($p.HasExited) { throw "the tray exited with $($p.ExitCode)" }
+            if ((Get-TrayWindow) -eq [IntPtr]::Zero) { throw "the tray made no window" }
+            $p
+          }
+          if (-not (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\InterMux tray.lnk")) { throw "no Start menu entry for the tray" }
+
+          $tray = Start-Tray
+          $second = Start-Process -FilePath $exe -ArgumentList "--tray" -PassThru
+          $null = $second.Handle
+          if (-not $second.WaitForExit(10000)) { throw "a second tray kept running" }
+          if ($second.ExitCode -ne 0 -or $tray.HasExited) { throw "the second tray did not leave the first alone" }
+          Start-Sleep -Seconds 10
+          $tray.Refresh()
+          if ($tray.HasExited) { throw "the tray exited with $($tray.ExitCode)" }
+          Write-Host ("tray: {0:N1} MB private, {1:N2} s CPU after {2:N0} s" -f ($tray.PrivateMemorySize64 / 1MB), $tray.TotalProcessorTime.TotalSeconds, ((Get-Date) - $tray.StartTime).TotalSeconds)
+
+          # Closing it ends the process.
+          $null = [Smoke.Win]::PostMessage((Get-TrayWindow), 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+          if (-not $tray.WaitForExit(10000)) { throw "the tray did not close" }
+          if ($tray.ExitCode -ne 0) { throw "the tray closed with $($tray.ExitCode)" }
+
+          # Setup over a running tray (an update) closes it and succeeds.
+          $tray = Start-Tray
+          $p = Start-Process -FilePath (Resolve-Path ./dist/InterMux.exe).Path -ArgumentList "--setup" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "setup over a running tray exited with $($p.ExitCode)" }
+          if (-not $tray.WaitForExit(5000)) { throw "setup left the old tray running" }
+
+          # For the uninstall step: a running tray, and what "Start at sign-in" writes.
+          $null = Start-Tray
+          $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          if (-not (Test-Path $run)) { $null = New-Item $run -Force }   # a fresh profile has no such key
+          Set-ItemProperty $run -Name "InterMux tray" -Value "`"$exe`" --tray"
+
+      # The window waits for its bridge's output to end. A tray that the bridge started again after
+      # setup must not hold that pipe open.
+      - name: Smoke test, the bridge closes while the tray it started runs on
+        shell: pwsh
+        run: |
+          function Get-Tray { Get-CimInstance Win32_Process -Filter "Name='InterMux.exe'" | Where-Object CommandLine -Match '--tray' }
+          $before = @(Get-Tray)
+          if ($before.Count -ne 1) { throw "expected one running tray, found $($before.Count)" }
+          $info = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path ./dist/InterMux.exe).Path, "--bridge")
+          $info.UseShellExecute = $false
+          $info.RedirectStandardInput = $true
+          $info.RedirectStandardOutput = $true
+          $bridge = [System.Diagnostics.Process]::Start($info)
+          $bridge.StandardInput.WriteLine('{"v":1,"id":1,"op":"setup_engine","args":{}}')
+          $bridge.StandardInput.Flush()
+          do {
+            $read = $bridge.StandardOutput.ReadLineAsync()
+            if (-not $read.Wait(180000)) { throw "the bridge did not answer" }
+            if ($null -eq $read.Result) { throw "the bridge closed without an answer" }
+            Write-Host $read.Result
+          } until ($read.Result -match '"id":\s*1\b')
+          if ($read.Result -notmatch '"result"') { throw "setup through the bridge failed" }
+          Start-Sleep -Seconds 3
+          $after = @(Get-Tray)
+          if ($after.Count -ne 1 -or $after[0].ProcessId -eq $before[0].ProcessId) { throw "setup did not start the tray again" }
+          $bridge.StandardInput.Close()
+          if (-not $bridge.WaitForExit(15000)) { throw "the bridge did not exit" }
+          if (-not $bridge.StandardOutput.ReadToEndAsync().Wait(5000)) { throw "the tray holds the bridge's output open" }
+
+      - name: Smoke test, uninstall removes the service and the tray
         shell: pwsh
         run: |
           $exe = "$env:ProgramFiles\InterMux\InterMux.exe"
@@ -84,6 +197,10 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "uninstall exited with $($p.ExitCode)" }
           sc.exe query InterMuxEngine | Out-Null
           if ($LASTEXITCODE -eq 0) { throw "the InterMuxEngine service still exists" }
+          if (Get-CimInstance Win32_Process -Filter "Name='InterMux.exe'" | Where-Object CommandLine -Match '--tray') { throw "the tray still runs" }
+          $run = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue
+          if ($run.PSObject.Properties.Name -contains "InterMux tray") { throw "the tray's sign-in entry still exists" }
+          if (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\InterMux tray.lnk") { throw "the tray's Start menu entry still exists" }
           # sc.exe exits 1060 when the service is gone; that is the expected result here.
           exit 0
 

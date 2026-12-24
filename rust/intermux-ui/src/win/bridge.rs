@@ -4,7 +4,7 @@
 //! the engine over its named pipe. Requests come on stdin, replies go to stdout; the three
 //! queues (snapshots, reads, actions) keep a slow action from delaying the window's refresh.
 
-use super::{apps, gate, log::Log, paths, payload, pipe, proc, service, setup, shell, token};
+use super::{apps, gate, log::Log, paths, payload, pipe, proc, service, setup, shell, token, tray};
 use crate::wincore::engine_api::{
     self, EngineBinding, EngineNic, EngineStatus, SERVICE_NAME, bind_register_params,
     parse_counters, parse_events, parse_interfaces, parse_status, with_route_flags,
@@ -16,7 +16,7 @@ use crate::wincore::protocol::{
     result_message,
 };
 use crate::wincore::report::{civil_from_unix, report_file_name, write_zip};
-use crate::wincore::routes::{self, EngineCall, Loaded, SavedRoute, Store};
+use crate::wincore::routes::{self, EngineCall, Loaded, SavedRoute, Store, StoreFile};
 use crate::wincore::snapshot::{self, Inputs, Proc, RateTracker};
 use crate::wincore::text::tail_lines;
 use serde_json::{Value, json};
@@ -106,7 +106,7 @@ struct Ctx {
     reports: Mutex<Vec<PathBuf>>,
     out: Mutex<()>,
     closed: AtomicBool,
-    store: Mutex<Store>,
+    store: Mutex<StoreFile>,
     /// The store file did not exist: save the routes live in the engine on the first snapshot.
     migrate: AtomicBool,
     starting: Mutex<Vec<(String, String)>>,
@@ -188,19 +188,17 @@ impl Ctx {
 
     // ---- saved routes -----------------------------------------------------------------------
 
-    fn store(&self) -> std::sync::MutexGuard<'_, Store> {
-        self.store.lock().unwrap_or_else(|e| e.into_inner())
+    /// The saved routes as they are on disk now (the tray's bridge may have changed them).
+    fn store(&self) -> std::sync::MutexGuard<'_, StoreFile> {
+        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        store.refresh();
+        store
     }
 
     /// Changes the store and writes it when anything changed.
     fn edit<R>(&self, change: impl FnOnce(&mut Store) -> R) -> R {
-        let mut store = self.store();
-        let before = store.clone();
-        let result = change(&mut store);
-        if *store != before
-            && let Err(error) =
-                routes::write_atomic(&paths::routes_file(), store.to_json().as_bytes())
-        {
+        let (result, written) = self.store().edit(change);
+        if let Err(error) = written {
             self.log
                 .line(&format!("could not save the routes: {error}"));
         }
@@ -429,7 +427,7 @@ impl Ctx {
         rates.update(&snapshot::rate_samples(&nics, counters.as_ref()), uptime);
         let procs: Vec<Proc> = proc::list();
         let names = self.app_names(&status);
-        let store = self.store().clone();
+        let store: Store = (**self.store()).clone();
         let starting = self
             .starting
             .lock()
@@ -1244,7 +1242,13 @@ impl Ctx {
         let exe = std::env::current_exe().map_err(|e| {
             BridgeError::new("setup_failed", format!("Could not find InterMux.exe: {e}"))
         })?;
-        match shell::run_elevated(&exe, "--setup") {
+        // Setup closes a running tray to replace its file.
+        let had_tray = tray::is_running();
+        let outcome = shell::run_elevated(&exe, "--setup");
+        if had_tray {
+            tray::start();
+        }
+        match outcome {
             Err(shell::Elevated::Cancelled) => {
                 Err(BridgeError::new("cancelled", "Setup was cancelled."))
             }
@@ -1400,6 +1404,7 @@ fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> Option<()> {
 }
 
 pub fn run() -> u8 {
+    super::keep_std_handles();
     let log = Log::new(paths::bridge_log());
     let Some(sid) = token::current_user_sid() else {
         log.line("cannot read the user's SID");
@@ -1409,7 +1414,7 @@ pub fn run() -> u8 {
     if token::is_elevated() {
         log.line("running elevated; bound apps will inherit administrator rights");
     }
-    let (store, loaded) = routes::load(&paths::routes_file());
+    let (store, loaded) = StoreFile::open(&paths::routes_file());
     match loaded {
         Loaded::Corrupt => {
             log.line("routes.json was unreadable; kept it as routes.json.bad and started empty")

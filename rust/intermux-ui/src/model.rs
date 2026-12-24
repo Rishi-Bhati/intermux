@@ -1,6 +1,7 @@
 use crate::bridge::Input;
 use crate::newsletter::Newsletter;
 use crate::ui::memory::{self, UiMemory};
+use intermux_common::tray::request::MoveRequest;
 use rune::{Image, ImageCache, TextEdit, Waker};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,6 +17,8 @@ pub const BATCH_WINDOW: Duration = Duration::from_secs(1);
 pub const UNDO_TIME: Duration = Duration::from_secs(8);
 /// How long UI memory waits for more changes before it writes `ui.json`.
 pub const MEMORY_DELAY: Duration = Duration::from_millis(600);
+/// How long a move from the tray waits for its route to be listed and for an open dialog to close.
+const ASK_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub struct Request {
@@ -675,6 +678,8 @@ pub struct State {
     pub details_open: bool,
     pub composer: Composer,
     pub dialog: Option<Dialog>,
+    /// A move the tray left for this window to ask about, and when it stops waiting.
+    asked: Option<(MoveRequest, Instant)>,
     pub remember: bool,
     pub field: TextEdit,
     pub field2: TextEdit,
@@ -1389,6 +1394,35 @@ impl State {
             "adopt" => Some("close"),
             _ => None,
         }
+    }
+
+    /// Takes over a move from the tray whose app is running with no remembered choice.
+    pub fn ask_move(&mut self, request: MoveRequest, now: Instant) {
+        self.asked = Some((request, now + ASK_WAIT));
+    }
+
+    /// Shows the tray's move as the usual "Application running" question, once the app's route is
+    /// known and no other dialog is open. True when it was shown.
+    pub fn show_asked_move(&mut self, now: Instant) -> bool {
+        let Some((request, until)) = &self.asked else {
+            return false;
+        };
+        if now >= *until {
+            self.asked = None;
+            return false;
+        }
+        let (key, to) = (route_key(&request.iface, &request.app), request.to.clone());
+        if self.dialog.is_some() || self.binding(&key).is_none() || self.interface(&to).is_none() {
+            return false;
+        }
+        self.asked = None;
+        if self.page != Page::Routes {
+            self.change_page(Page::Routes);
+        }
+        self.select(Selection::App(key.clone()));
+        self.remember = true;
+        self.dialog = Some(Dialog::MoveChoice { key, to });
+        true
     }
 
     pub fn move_route(&mut self, key: &str, to: &str, policy: &str, remember: bool) {
@@ -3103,6 +3137,35 @@ mod tests {
         assert_eq!(error.retry_button().0, "Retry");
         // Errors the window makes itself carry no code.
         assert_eq!(Failure::from("Disconnected").code, "");
+    }
+
+    #[test]
+    fn a_move_from_the_tray_asks_once_its_route_is_known_and_no_dialog_is_open() {
+        let (mut state, requests) = state_with("ask", true);
+        let snapshot = state.snapshot.take();
+        let now = Instant::now();
+        state.page = Page::Settings;
+        state.ask_move(MoveRequest::new("wlan0", "/usr/bin/firefox", "eth0"), now);
+        assert!(!state.show_asked_move(now));
+        state.snapshot = snapshot;
+        state.dialog = Some(Dialog::Import);
+        assert!(!state.show_asked_move(now));
+        state.dialog = None;
+        assert!(state.show_asked_move(now));
+        let key = route_key("wlan0", "/usr/bin/firefox");
+        assert!(
+            matches!(&state.dialog, Some(Dialog::MoveChoice { key: k, to }) if *k == key && to == "eth0")
+        );
+        assert!(state.page == Page::Routes && state.remember);
+        assert_eq!(state.selection, Some(Selection::App(key)));
+        // Nothing was sent, and the question is not asked again.
+        assert!(requests.try_recv().is_err());
+        state.dialog = None;
+        assert!(!state.show_asked_move(now));
+        // One that waited too long is dropped.
+        state.ask_move(MoveRequest::new("wlan0", "/usr/bin/firefox", "eth0"), now);
+        assert!(!state.show_asked_move(now + ASK_WAIT));
+        assert!(!state.show_asked_move(now));
     }
 
     #[test]
