@@ -3,6 +3,7 @@
 
 pub mod adapters;
 pub mod apps;
+pub mod autostart;
 pub mod bridge;
 pub mod gate;
 pub mod log;
@@ -14,6 +15,7 @@ pub mod service;
 pub mod setup;
 pub mod shell;
 pub mod token;
+pub mod tray;
 
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};

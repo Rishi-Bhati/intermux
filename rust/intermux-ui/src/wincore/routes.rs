@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 pub const STORE_VERSION: u32 = 1;
 pub const RECENTLY_REMOVED_MAX: usize = 20;
@@ -330,6 +331,81 @@ pub fn load(path: &Path) -> (Store, Loaded) {
             (Store::default(), Loaded::Corrupt)
         }
     }
+}
+
+/// The store file as one process sees it. The window's bridge and the tray's bridge both write it,
+/// so every change takes a lock file and starts from what is on disk, and every read looks for a
+/// newer file first.
+pub struct StoreFile {
+    path: PathBuf,
+    store: Store,
+    /// Modification time and size of the file `store` was read from.
+    seen: Option<(SystemTime, u64)>,
+}
+
+impl std::ops::Deref for StoreFile {
+    type Target = Store;
+    fn deref(&self) -> &Store {
+        &self.store
+    }
+}
+
+impl StoreFile {
+    pub fn open(path: &Path) -> (Self, Loaded) {
+        let seen = stamp(path);
+        let (store, loaded) = load(path);
+        (Self { path: path.into(), store, seen }, loaded)
+    }
+
+    /// For a reader that never writes: an unreadable file is left alone.
+    pub fn reader(path: &Path) -> Self {
+        let mut file = Self { path: path.into(), store: Store::default(), seen: None };
+        file.refresh();
+        file
+    }
+
+    /// Takes over a newer file. One that cannot be read right now changes nothing.
+    pub fn refresh(&mut self) {
+        let now = stamp(&self.path);
+        if now.is_none() || now == self.seen {
+            return;
+        }
+        if let Some(store) = std::fs::read_to_string(&self.path).ok().as_deref().and_then(Store::parse) {
+            self.store = store;
+            self.seen = now;
+        }
+    }
+
+    /// Changes the store and writes it when anything changed.
+    pub fn edit<R>(&mut self, change: impl FnOnce(&mut Store) -> R) -> (R, std::io::Result<()>) {
+        // Released when the handle closes, a crash included.
+        let _lock = self.lock();
+        self.refresh();
+        let before = self.store.clone();
+        let result = change(&mut self.store);
+        if self.store == before {
+            return (result, Ok(()));
+        }
+        let written = write_atomic(&self.path, self.store.to_json().as_bytes());
+        if written.is_ok() {
+            self.seen = stamp(&self.path);
+        }
+        (result, written)
+    }
+
+    fn lock(&self) -> Option<std::fs::File> {
+        std::fs::create_dir_all(self.path.parent()?).ok()?;
+        let mut name = self.path.file_name()?.to_os_string();
+        name.push(".lock");
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.path.with_file_name(name)).ok()?;
+        file.lock().ok()?;
+        Some(file)
+    }
+}
+
+fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 pub fn bad_path(path: &Path) -> PathBuf {
@@ -842,5 +918,30 @@ mod tests {
             EngineCall::SetSettings { reconnect_on_move: false }.request(),
             ("set_settings", json!({"reconnect_on_move": false}))
         );
+    }
+
+    #[test]
+    fn two_processes_never_overwrite_each_others_changes() {
+        let dir = std::env::temp_dir().join(format!("intermux-store-{}", std::process::id()));
+        let path = dir.join("routes.json");
+        let (mut window, loaded) = StoreFile::open(&path);
+        assert_eq!(loaded, Loaded::Fresh);
+        window.edit(|s| s.upsert(SavedRoute::new(r"C:\a.exe", "a", "Wi-Fi"))).1.unwrap();
+        let (mut tray, loaded) = StoreFile::open(&path);
+        assert_eq!(loaded, Loaded::Read);
+        tray.edit(|s| s.find_mut("Wi-Fi", r"C:\a.exe").unwrap().iface = "Ethernet".into()).1.unwrap();
+        // The window still holds the old route; its next change starts from the tray's.
+        window.edit(|s| s.upsert(SavedRoute::new(r"C:\b.exe", "b", "Wi-Fi"))).1.unwrap();
+        assert!(window.find("Ethernet", r"C:\a.exe").is_some());
+        assert!(window.find("Wi-Fi", r"C:\a.exe").is_none());
+        tray.refresh();
+        assert_eq!(tray.routes.len(), 2);
+        // A reader keeps what it has when the file is damaged, and leaves the file alone.
+        let mut reader = StoreFile::reader(&path);
+        std::fs::write(&path, "nonsense").unwrap();
+        reader.refresh();
+        assert_eq!(reader.routes.len(), 2);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "nonsense");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
