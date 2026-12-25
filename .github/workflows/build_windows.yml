@@ -77,7 +77,9 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: windows/engine/go.mod
-          cache-dependency-path: windows/engine/go.sum
+          cache-dependency-path: |
+            windows/engine/go.sum
+            windows/engine/e2e/fakenet/go.sum
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@master
@@ -141,12 +143,45 @@ jobs:
           Write-Host $out
           if ($p.ExitCode -ne 0 -or $out -notmatch 'InterMux \d') { throw "unexpected --version result" }
 
-      # Leaves nothing installed.
-      - name: An update keeps the routes, and setup checks its folder
+      # A network that answers with its own name, for the two tests after it.
+      - name: Build the test network
+        id: fakenet
         if: ${{ !cancelled() && steps.exe.outcome == 'success' }}
         timeout-minutes: 10
         shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $out = (New-Item -ItemType Directory -Force -Path dist/testnet).FullName
+          Copy-Item dist/work/wintun.dll $out
+          $env:CGO_ENABLED = "0"
+          Set-Location windows/engine/e2e/fakenet
+          go build -trimpath -o "$out/fakenet.exe" .
+          if ($LASTEXITCODE -ne 0) { throw "fakenet build failed" }
+
+      # Leaves nothing installed.
+      - name: An update keeps the routes, and setup checks its folder
+        if: ${{ !cancelled() && steps.fakenet.outcome == 'success' }}
+        timeout-minutes: 15
+        shell: pwsh
         run: ./scripts/test-update-windows.ps1
+
+      # Installs and uninstalls by itself. Green only when every check was made and passed.
+      - name: A normal user installs, routes, reopens, updates and uninstalls
+        if: ${{ !cancelled() && steps.fakenet.outcome == 'success' }}
+        timeout-minutes: 30
+        shell: powershell   # Windows PowerShell 5.1, as on users' machines
+        run: |
+          ./scripts/test-normal-user.ps1 6>&1 | Tee-Object -Variable log
+          if (@($log | ForEach-Object { "$_" }) -notcontains "NORMAL USER: ok") { throw "the checks as a normal user did not pass" }
+
+      - name: Upload the pictures of the window
+        if: ${{ !cancelled() && steps.fakenet.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: InterMux-Windows-pictures
+          path: dist/pictures/*.png
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Smoke test, setup installs and starts the service
         id: install
@@ -168,22 +203,6 @@ jobs:
         timeout-minutes: 10
         shell: pwsh
         run: ./scripts/pipe-ping.ps1
-
-      # A runner may not let a new user start a program, so this alone does not stop anything. The
-      # step after it makes the job red unless the checks passed or the script says that they could
-      # not be tried. A script that ends without a result has failed.
-      - name: What a normal user can do with the engine
-        id: normal
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        timeout-minutes: 10
-        continue-on-error: true
-        shell: powershell
-        run: ./scripts/test-normal-user.ps1
-
-      - name: The checks as a normal user passed
-        if: ${{ !cancelled() && steps.normal.outcome != 'skipped' && steps.normal.outputs.result != 'ok' && steps.normal.outputs.result != 'could not be tried' }}
-        shell: pwsh
-        run: throw "the checks as a normal user failed or did not come to an end, see the step before"
 
       - name: Smoke test, the tray
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -279,6 +298,10 @@ jobs:
           $exe = "$env:ProgramFiles\InterMux\InterMux.exe"
           $p = Start-Process -FilePath $exe -ArgumentList "--uninstall","--quiet" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "uninstall exited with $($p.ExitCode)" }
+          # A program cannot remove itself: a helper takes the folder away when it has ended. The next
+          # step installs into the same folder, so wait for that.
+          foreach ($i in 1..80) { if (-not (Test-Path "$env:ProgramFiles\InterMux")) { break }; Start-Sleep -Milliseconds 500 }
+          if (Test-Path "$env:ProgramFiles\InterMux") { throw "the program folder is still there: $((Get-ChildItem "$env:ProgramFiles\InterMux").Name -join ', ')" }
           sc.exe query InterMuxEngine | Out-Null
           if ($LASTEXITCODE -eq 0) { throw "the InterMuxEngine service still exists" }
           if (Get-CimInstance Win32_Process -Filter "Name='InterMux.exe'" | Where-Object CommandLine -Match '--tray') { throw "the tray still runs" }

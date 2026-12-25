@@ -5,15 +5,18 @@ use crate::wincore::trust::{self, Disk, Entry, FILE_SDDL, FOLDER_SDDL, Facts};
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::path::{Path, PathBuf};
-use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+use std::sync::{Mutex, PoisonError};
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE, HLOCAL, LUID, LocalFree};
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SDDL_REVISION_1, SE_FILE_OBJECT, SE_OBJECT_TYPE,
 };
 use windows::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, GetAce, OWNER_SECURITY_INFORMATION,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-    SetKernelObjectSecurity,
+    ACCESS_ALLOWED_ACE, ACL, AdjustTokenPrivileges, DACL_SECURITY_INFORMATION, GetAce,
+    LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_BACKUP_NAME,
+    SE_PRIVILEGE_ENABLED, SE_RESTORE_NAME, SECURITY_ATTRIBUTES, SetKernelObjectSecurity,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_APPEND_DATA,
@@ -22,6 +25,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_SHARE_WRITE, GetFileInformationByHandle, MOVE_FILE_FLAGS, MoveFileExW, OPEN_ALWAYS,
     OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, WRITE_DAC,
 };
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
 /// A security descriptor that Windows allocated.
@@ -214,11 +218,93 @@ fn plain(error: windows::core::Error) -> io::Error {
     }
 }
 
-/// Opens a file or folder itself, never what a link points to.
+/// The rights to back up and to restore files, for as long as this lives. An administrator has
+/// them, but they are off until asked for.
+struct Privileges {
+    token: Handle,
+    before: Vec<TOKEN_PRIVILEGES>,
+}
+
+impl Privileges {
+    fn enable() -> windows::core::Result<Self> {
+        let mut token = HANDLE::default();
+        // SAFETY: the out pointer is valid; the token is closed by `Handle`.
+        unsafe {
+            OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                &mut token,
+            )?;
+        }
+        let mut all = Self {
+            token: Handle(token),
+            before: Vec::new(),
+        };
+        for name in [SE_BACKUP_NAME, SE_RESTORE_NAME] {
+            let mut id = LUID::default();
+            let mut before = TOKEN_PRIVILEGES::default(); // none, when it was on already
+            let mut size = 0;
+            // SAFETY: the name is a constant of Windows; every structure lives through its call and
+            // has room for the one entry that is asked for.
+            unsafe {
+                LookupPrivilegeValueW(None, name, &mut id)?;
+                let want = TOKEN_PRIVILEGES {
+                    PrivilegeCount: 1,
+                    Privileges: [LUID_AND_ATTRIBUTES {
+                        Luid: id,
+                        Attributes: SE_PRIVILEGE_ENABLED,
+                    }],
+                };
+                AdjustTokenPrivileges(
+                    all.token.0,
+                    false,
+                    Some(&want),
+                    std::mem::size_of::<TOKEN_PRIVILEGES>() as u32,
+                    Some(&mut before),
+                    Some(&mut size),
+                )?;
+            }
+            all.before.push(before);
+        }
+        Ok(all)
+    }
+}
+
+impl Drop for Privileges {
+    fn drop(&mut self) {
+        for before in &self.before {
+            // SAFETY: the token is open and `before` is what Windows gave.
+            unsafe {
+                let _ = AdjustTokenPrivileges(self.token.0, false, Some(before), 0, None, None);
+            }
+        }
+    }
+}
+
+/// Runs `action`, and once more with the rights to back up and to restore files when access was
+/// denied, so that a file with an empty access list can be opened too. Without administrator rights
+/// the second try is denied like the first.
+fn as_administrator<T>(action: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    /// Privileges belong to the whole process, so only one thread changes them at a time.
+    static ONE: Mutex<()> = Mutex::new(());
+    match action() {
+        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED.0 as i32) => {
+            let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+            let Ok(_privileges) = Privileges::enable() else {
+                return Err(error);
+            };
+            action()
+        }
+        result => result,
+    }
+}
+
+/// Opens a file or folder itself, never what a link points to, also when its access list is
+/// empty.
 fn open(path: &Path, access: u32) -> io::Result<Handle> {
     let name = wide(path);
     // SAFETY: `name` is NUL terminated and outlives the call; the handle is closed by `Handle`.
-    unsafe {
+    as_administrator(|| unsafe {
         CreateFileW(
             PCWSTR(name.as_ptr()),
             access,
@@ -228,9 +314,9 @@ fn open(path: &Path, access: u32) -> io::Result<Handle> {
             FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
             None,
         )
-    }
-    .map(Handle)
-    .map_err(plain)
+        .map(Handle)
+        .map_err(plain)
+    })
 }
 
 impl Disk for RealDisk {
@@ -274,14 +360,14 @@ impl Disk for RealDisk {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         let (from, to) = (wide(from), wide(to));
         // SAFETY: both names are NUL terminated and outlive the call.
-        unsafe {
+        as_administrator(|| unsafe {
             MoveFileExW(
                 PCWSTR(from.as_ptr()),
                 PCWSTR(to.as_ptr()),
                 MOVE_FILE_FLAGS(0),
             )
-        }
-        .map_err(plain)
+            .map_err(plain)
+        })
     }
 }
 
@@ -391,6 +477,42 @@ mod tests {
             )
         }
         .unwrap_or_else(|error| panic!("{sddl}: {error}"));
+    }
+
+    /// Files with an empty access list are kept, also when the folder itself has its list already.
+    #[test]
+    fn a_folder_with_empty_lists_is_kept() {
+        if !super::super::token::is_elevated() {
+            return;
+        }
+        let base = base("empty");
+        let folder = base.join("InterMux");
+        assert_eq!(secure(&RealDisk, &folder, 1), Ok(None));
+        let (state, logs) = (folder.join("routes-state.json"), folder.join("logs"));
+        let (setup_log, engine_log) = (folder.join("setup.log"), logs.join("engine.log"));
+        fs::create_dir(&logs).unwrap();
+        for file in [&state, &setup_log, &engine_log] {
+            fs::write(file, "text").unwrap();
+        }
+        for path in [&state, &setup_log, &engine_log, &logs] {
+            // Which owner Windows takes by itself depends on a setting. The engine is SYSTEM.
+            let path = path.to_str().unwrap();
+            cmd(&["icacls", path, "/setowner", "*S-1-5-18"]);
+        }
+        let locked = FILE_SDDL.trim_start_matches("O:BA");
+        for own in [locked, FOLDER_SDDL.trim_start_matches("O:BA")] {
+            allow(&state, locked);
+            for path in [&engine_log, &logs, &setup_log] {
+                allow(path, "D:");
+            }
+            allow(&folder, own);
+            assert_eq!(secure(&RealDisk, &folder, 2), Ok(None), "{own}");
+            for file in [&state, &setup_log, &engine_log] {
+                assert_eq!(fs::read_to_string(file).unwrap(), "text", "{own}");
+            }
+            drop(open_append(&setup_log).unwrap());
+        }
+        fs::remove_dir_all(base).unwrap();
     }
 
     /// One thing is wrong each time, and the reason must name it.

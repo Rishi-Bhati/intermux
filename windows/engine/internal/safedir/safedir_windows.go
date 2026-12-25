@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -51,6 +52,44 @@ func SecurityAttributes(sddl string) (*windows.SecurityAttributes, error) {
 
 type system struct{}
 
+// asAdministrator runs do, and once more with the rights to back up and to restore files when access
+// was denied, so that a file with an empty access list can be opened too. Without administrator
+// rights the second try is denied like the first.
+func asAdministrator(do func() error) error {
+	err := do()
+	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		return err
+	}
+	privileges.Lock()
+	defer privileges.Unlock()
+	var token windows.Token
+	if windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &token) != nil {
+		return err
+	}
+	defer token.Close()
+	for _, name := range []string{"SeBackupPrivilege", "SeRestorePrivilege"} {
+		n16, nameErr := windows.UTF16PtrFromString(name)
+		if nameErr != nil {
+			return err
+		}
+		want := windows.Tokenprivileges{PrivilegeCount: 1}
+		want.Privileges[0].Attributes = windows.SE_PRIVILEGE_ENABLED
+		if windows.LookupPrivilegeValue(nil, n16, &want.Privileges[0].Luid) != nil {
+			return err
+		}
+		var before windows.Tokenprivileges // none, when it was on already
+		var size uint32
+		if windows.AdjustTokenPrivileges(token, false, &want, uint32(unsafe.Sizeof(before)), &before, &size) != nil {
+			return err
+		}
+		defer func() { _ = windows.AdjustTokenPrivileges(token, false, &before, 0, nil, nil) }()
+	}
+	return do()
+}
+
+// privileges belong to the whole process, so only one asAdministrator changes them at a time.
+var privileges sync.Mutex
+
 func openPath(path string, access, how, flags uint32, sa *windows.SecurityAttributes) (windows.Handle, error) {
 	p16, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -62,6 +101,15 @@ func openPath(path string, access, how, flags uint32, sa *windows.SecurityAttrib
 		return 0, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	return h, nil
+}
+
+// openAny is openPath for something that is there, also when its access list is empty.
+func openAny(path string, access uint32) (h windows.Handle, err error) {
+	err = asAdministrator(func() error {
+		h, err = openPath(path, access, windows.OPEN_EXISTING, 0, nil)
+		return err
+	})
+	return h, err
 }
 
 func factsOf(h windows.Handle) (Facts, error) {
@@ -103,7 +151,7 @@ func (system) create(dir string) error {
 }
 
 func (system) look(path string) (Facts, error) {
-	h, err := openPath(path, toLook, windows.OPEN_EXISTING, 0, nil)
+	h, err := openAny(path, toLook)
 	if err != nil {
 		return Facts{}, err
 	}
@@ -113,7 +161,7 @@ func (system) look(path string) (Facts, error) {
 }
 
 func (system) lock(path string) error {
-	h, err := openPath(path, toLook|windows.WRITE_DAC, windows.OPEN_EXISTING, 0, nil)
+	h, err := openAny(path, toLook|windows.WRITE_DAC)
 	if err != nil {
 		return err
 	}
@@ -193,7 +241,7 @@ func (system) move(from, to string) error {
 	if err != nil {
 		return err
 	}
-	if err := windows.MoveFileEx(f16, t16, 0); err != nil {
+	if err := asAdministrator(func() error { return windows.MoveFileEx(f16, t16, 0) }); err != nil {
 		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
 	}
 	return nil

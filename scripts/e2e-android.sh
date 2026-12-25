@@ -25,12 +25,24 @@ mkdir -p "$out"
 finish() { [ -z "$server" ] || kill "$server" 2> /dev/null || true; rm -rf "$www"; }
 trap finish EXIT
 pass() { echo "PASS  $*"; }
-fail() {
+# wrong: a check failed, and the ones after it do not need it. fail: the rest of this part needs it.
+wrongs=0
+wrong() {
   echo "FAIL  $*"
+  wrongs=$((wrongs + 1))
   adb logcat -d > "$out/logcat.txt" || true
-  snapshot > "$out/snapshot.json" || true
-  shot failed || true
-  exit 1
+  snapshot > "$out/snapshot-$SECONDS.json" || true
+  shot "failed-$SECONDS" || true
+}
+fail() { wrong "$@"; exit 1; }
+# part <function>: runs it by itself, so that its failure does not hide what the other parts find.
+part() {
+  local code
+  set +e
+  ( set -e; wrongs=0; "$1"; [ "$wrongs" = 0 ] )
+  code=$?
+  set -e
+  [ "$code" = 0 ] || { echo "FAIL  part $1"; wrongs=$((wrongs + 1)); }
 }
 shot() { adb exec-out screencap -p > "$out/$1.png"; }
 
@@ -52,7 +64,19 @@ snapshot() { op '{"op":"snapshot"}'; }
 snap_is() { snapshot | jq -e ".ok and (.result | $1)" > /dev/null 2>&1; }
 
 running() { adb shell pidof "$pkg" | tr -d '\r'; }
-window_open() { adb shell dumpsys activity activities | grep "$pkg/.ui.MainActivity" > /dev/null; }
+
+# What Android says about an activity of InterMux, e.g. .ui.MainActivity. "dumpsys activity activities"
+# also names activities that have ended (the last paused one), so only its line about the resumed one counts.
+resumed() { adb shell dumpsys activity activities | tr -d '\r' | grep -E "([mM]Resumed|topResumed|^ *Resumed)Activity[:=].* $pkg/$1[ }]"; }
+# windows_of <activity>: its windows, each with isVisible. An activity that was opened and is behind
+# another one has a window too; one that ended, or never showed anything, has none.
+windows_of() {
+  adb shell dumpsys window windows | tr -d '\r' | awk -v name=" $pkg/$pkg$1}" '
+    /^ *Window #/ { mine = index($0, name) > 0; if (mine) print }
+    mine && /isVisible=/ { print }'
+}
+visible() { resumed "$1" > /dev/null || windows_of "$1" | grep "isVisible=true" > /dev/null; }
+window_open() { visible .ui.MainActivity; }
 # healthy <step>: the engine answers and has seen the networks, and the same process is alive 3 s later.
 healthy() {
   local pid
@@ -62,7 +86,7 @@ healthy() {
   shot "$1"
   [ "$(running)" = "$pid" ] || fail "$1: InterMux died"
   if adb logcat -d -b crash | grep -E "FATAL EXCEPTION|Fatal signal|panic:"; then fail "$1: InterMux crashed"; fi
-  window_open || fail "$1: the window is not open"
+  wait_for 10 window_open || fail "$1: the window is not open"
   pass "$1"
 }
 
@@ -180,75 +204,113 @@ said=
 asked() { said=$(adb shell cat "/data/data/$caller/files/result" 2> /dev/null | tr -d '\r'); [[ "$said" == *done ]]; }
 ask() {
   adb shell rm -f "/data/data/$caller/files/result"
-  adb shell am start -W -f 0x10008000 -n "$caller/.CallerActivity" --es job "$1" --es id "${2:-none}" > /dev/null
+  # The id may have a network's name in it, so it is quoted for the shell over there.
+  adb shell "am start -W -f 0x10008000 -n '$caller/.CallerActivity' --es job '$1' --es id '${2:-none}'" > /dev/null
   wait_for 20 asked || fail "the test app did not finish '$1': $said"
   echo "$said" | sed 's/^/      /'
 }
 # outcome <refused|sent> <attempts...>: how Android answered each of them.
 outcome() {
   local want=$1 what; shift
-  for what in "$@"; do [[ $'\n'"$said"$'\n' == *$'\n'"$what $want"$'\n'* ]] || fail "'$what' should be $want"; done
+  for what in "$@"; do [[ $'\n'"$said"$'\n' == *$'\n'"$what $want"$'\n'* ]] || wrong "'$what' should be $want"; done
 }
 vpn_on() { snap_is '.engine.vpn_active'; }
 vpn_off() { snap_is '.engine.vpn_active | not'; }
 in_front() { adb shell dumpsys activity activities | grep -E "(mResumedActivity|topResumedActivity)[:=].* $app/" > /dev/null; }
 
-before=$(running)
-ask requests "$app"
-outcome refused turn-off open-through link move-sheet service-stop service-move reports
-sleep 5
-[ "$(running)" = "$before" ] || fail "InterMux's process is not the same after the requests"
-vpn_on || fail "the VPN is off after the requests"
-routed_to "$mobile" || fail "the route is not the same after the requests"
-adb shell cat "/data/data/$pkg/shared_prefs/widgets.xml" 2> /dev/null > "$out/widgets.xml" || true
-if grep 4242 "$out/widgets.xml" > /dev/null; then fail "a widget that is not there has an app"; fi
-if adb shell dumpsys activity activities | grep "$pkg/.widget.AppSwitchSetupActivity" > /dev/null; then fail "the widget setup opened for a widget that is not there"; fi
-uses "after the requests the routed app uses mobile data" "$uid" "$mobile" "$wifi"
+# The widget setup ends at once when there is no such widget. It is closed when it is not the
+# resumed activity and has no window. The answer must also name a window, or it proves nothing.
+setup=.widget.AppSwitchSetupActivity
+setup_closed() {
+  local windows
+  windows=$(adb shell dumpsys window windows) || return 1
+  [[ "$windows" == *"Window #"* ]] || return 1
+  [ -z "$(resumed "$setup")" ] && [ -z "$(windows_of "$setup")" ]
+}
+# What Android knows about it, for the log: where it still names it, and when it was made, ended and destroyed.
+about_setup() {
+  echo "      resumed: $(resumed "$setup" || echo no)"
+  echo "      windows: $(windows_of "$setup" | tr '\n' ' ' | grep . || echo none)"
+  echo "      still named by the list of activities:"
+  adb shell dumpsys activity activities | tr -d '\r' | grep -F "$pkg/$setup" | sed 's/^ */        /' | cut -c1-200 || echo "        nowhere"
+  echo "      events:"
+  adb logcat -d -b events | tr -d '\r' | grep -E "[aw]m_(create|finish|destroy|pause|resume|set_resumed|add_to_stopping)" | grep AppSwitchSetupActivity |
+    sed 's/^/        /' | cut -c1-200 || echo "        none"
+}
+
+other_apps() {
+  local before
+  before=$(running)
+  ask requests "$app"
+  outcome refused turn-off open-through link move-sheet service-stop service-move reports
+  outcome sent widget-app widget-setup unreadable
+  sleep 5
+  [ "$(running)" = "$before" ] || wrong "InterMux's process is not the same after the requests"
+  adb shell cat "/data/data/$pkg/shared_prefs/widgets.xml" 2> /dev/null > "$out/widgets.xml" || true
+  if grep 4242 "$out/widgets.xml" > /dev/null; then wrong "a widget that is not there has an app"; fi
+  wait_for 10 setup_closed || wrong "the widget setup is open for a widget that is not there"
+  about_setup
+  vpn_on || fail "the VPN is off after the requests"
+  routed_to "$mobile" || fail "the route is not the same after the requests"
+  uses "after the requests the routed app uses mobile data" "$uid" "$mobile" "$wifi"
+}
 
 # The same app as the launcher, the only app that may use shortcuts.
-adb shell cmd package set-home-activity --user 0 "$caller/.CallerActivity" > /dev/null
-adb shell cmd shortcut reset-all-throttling > /dev/null || true
 shortcut=
 has_shortcuts() {
   ask shortcuts > /dev/null
   shortcut=$(sed -n "s/^shortcut \(open:$app:.*\)/\1/p" <<< "$said" | head -n1)
   [ -n "$shortcut" ] && [[ "$said" == *"shortcut turn_off"* ]] && [[ "$said" == *"shortcut route_app"* ]]
 }
-wait_for 40 has_shortcuts || fail "the launcher does not get InterMux's shortcuts: $said"
-ask pin "$shortcut"
-outcome sent pin
-# The app is on Wi-Fi and the VPN is off when the pinned shortcut is used.
-do_op "{\"op\":\"move_app\",\"args\":{\"app\":\"$app\",\"iface\":\"$mobile\",\"to\":\"$wifi\",\"running_policy\":\"adopt\"}}" "move to Wi-Fi again"
-wait_for 20 routed_to "$wifi" || fail "the route did not move to Wi-Fi"
+launcher() {
+  adb shell cmd package set-home-activity --user 0 "$caller/.CallerActivity"
+  adb shell cmd shortcut reset-all-throttling > /dev/null || true
+  wait_for 40 has_shortcuts || fail "the launcher does not get InterMux's shortcuts: $said"
+  ask pin "$shortcut"
+  outcome sent pin
+  # The app is on Wi-Fi and the VPN is off when the pinned shortcut is used.
+  do_op "{\"op\":\"move_app\",\"args\":{\"app\":\"$app\",\"iface\":\"$mobile\",\"to\":\"$wifi\",\"running_policy\":\"adopt\"}}" "move to Wi-Fi again"
+  wait_for 20 routed_to "$wifi" || fail "the route did not move to Wi-Fi"
 
-ask start turn_off
-outcome sent start
-wait_for 20 vpn_off || fail "the Turn off shortcut does not work"
-pass "a shortcut that turns the VPN off works from the launcher"
+  ask start turn_off
+  outcome sent start
+  wait_for 20 vpn_off || fail "the Turn off shortcut does not work"
+  pass "a shortcut that turns the VPN off works from the launcher"
 
-ask turn-on
-outcome refused turn-on service-on
-outcome sent window
-wait_for 20 window_open || fail "InterMux does not open for another app"
-sleep 5
-vpn_off || fail "the VPN is on after the requests"
-pass "the VPN and the routes stay as they are when an ordinary app sends requests"
+  ask turn-on
+  outcome refused turn-on service-on
+  outcome sent window
+  wait_for 20 window_open || wrong "InterMux does not open for another app"
+  sleep 5
+  if vpn_off; then pass "the VPN stays off when an ordinary app sends requests"; else wrong "the VPN is on after the requests"; fi
 
-ask start "$shortcut"
-outcome sent start
-wait_for 30 routed_to "$mobile" || fail "the pinned shortcut does not route its app"
-wait_for 30 vpn_on || fail "the pinned shortcut does not start the VPN"
-wait_for 30 in_front || fail "the pinned shortcut does not open its app"
-shot shortcut
-uses "a pinned shortcut routes its app and opens it" "$uid" "$mobile" "$wifi"
-adb uninstall "$caller" > /dev/null
+  ask start "$shortcut"
+  outcome sent start
+  wait_for 30 routed_to "$mobile" || fail "the pinned shortcut does not route its app"
+  wait_for 30 vpn_on || fail "the pinned shortcut does not start the VPN"
+  wait_for 30 in_front || wrong "the pinned shortcut does not open its app"
+  shot shortcut
+  uses "a pinned shortcut routes its app and opens it" "$uid" "$mobile" "$wifi"
+}
 
-do_op "{\"op\":\"remove_route\",\"args\":{\"app\":\"$app\",\"iface\":\"$mobile\"}}" "remove the route"
-wait_for 20 snap_is '(.bindings | length == 0) and (.engine.vpn_active | not)' || fail "the VPN stays up without routes"
-wait_for 20 answers "$uid" || fail "the app has no connection after its route was removed"
-uses "a removed route puts the app back on Wi-Fi" "$uid" "$wifi" "$mobile"
+# The route may be on either network when a part before stopped early.
+no_routes() {
+  local iface
+  for iface in $(snapshot | jq -r ".result.bindings[] | select(.app == \"$app\") | .iface"); do
+    do_op "{\"op\":\"remove_route\",\"args\":{\"app\":\"$app\",\"iface\":\"$iface\"}}" "remove the route"
+  done
+  wait_for 20 snap_is '(.bindings | length == 0) and (.engine.vpn_active | not)' || fail "the VPN stays up without routes"
+  wait_for 20 answers "$uid" || fail "the app has no connection after its route was removed"
+  uses "a removed route puts the app back on Wi-Fi" "$uid" "$wifi" "$mobile"
+}
 
-[ -n "$(running)" ] || fail "InterMux died during the routing checks"
-if adb logcat -d -b crash | grep -E "FATAL EXCEPTION|Fatal signal|panic:"; then fail "InterMux crashed during the routing checks"; fi
+part other_apps
+part launcher
+adb uninstall "$caller" > /dev/null || true
+part no_routes
+
+[ -n "$(running)" ] || wrong "InterMux died during the routing checks"
+if adb logcat -d -b crash | grep -E "FATAL EXCEPTION|Fatal signal|panic:"; then wrong "InterMux crashed during the routing checks"; fi
 adb logcat -d > "$out/logcat.txt"
+[ "$wrongs" = 0 ] || { echo "Not all checks passed, see FAIL above."; exit 1; }
 echo "All checks passed."

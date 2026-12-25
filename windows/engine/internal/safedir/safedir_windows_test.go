@@ -35,7 +35,7 @@ func give(t *testing.T, path, sid string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := openPath(path, windows.WRITE_OWNER, windows.OPEN_EXISTING, 0, nil)
+	h, err := openAny(path, windows.WRITE_OWNER)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func allow(t *testing.T, path, sddl string) {
 	if err != nil {
 		t.Fatalf("%s: %v", sddl, err)
 	}
-	h, err := openPath(path, windows.WRITE_DAC, windows.OPEN_EXISTING, 0, nil)
+	h, err := openAny(path, windows.WRITE_DAC)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +148,11 @@ func TestWindowsFolderWithAnEmptyListIsKept(t *testing.T) {
 	if replaced, err := Secure(dir); err != nil || replaced != "" {
 		t.Fatalf("%q %v", replaced, err)
 	}
+	for _, path := range []string{log, filepath.Dir(log), setupLog} {
+		if sddl := sddlOf(t, path); !strings.Contains(sddl, ";FA;;;SY)") || !strings.Contains(sddl, ";FA;;;BA)") {
+			t.Errorf("the access list of %s is %s", path, sddl)
+		}
+	}
 	if raw, err := ReadFile(state); err != nil || string(raw) != "routes" {
 		t.Fatalf("%q %v", raw, err)
 	}
@@ -161,6 +166,26 @@ func TestWindowsFolderWithAnEmptyListIsKept(t *testing.T) {
 		t.Fatalf("%q %v", raw, err)
 	}
 	if raw, err := os.ReadFile(setupLog); err != nil || string(raw) != "setup" {
+		t.Fatalf("%q %v", raw, err)
+	}
+}
+
+// The folder is locked, but not yet what is in it. Some of it belongs to SYSTEM, whose files
+// administrators do not own.
+func TestWindowsHalfLockedFolderIsKept(t *testing.T) {
+	needsAdmin(t)
+	dir := engineFolder(t)
+	log := filepath.Join(dir, "logs", "engine.log")
+	for _, path := range []string{log, filepath.Dir(log)} {
+		if out, err := runCmd("icacls", path, "/setowner", "*S-1-5-18"); err != nil {
+			t.Fatalf("icacls: %v %s", err, out)
+		}
+		allow(t, path, "D:")
+	}
+	if replaced, err := Secure(dir); err != nil || replaced != "" {
+		t.Fatalf("%q %v", replaced, err)
+	}
+	if raw, err := os.ReadFile(log); err != nil || string(raw) != "one " {
 		t.Fatalf("%q %v", raw, err)
 	}
 }
@@ -185,6 +210,16 @@ func TestWindowsFolderOfAUserIsMovedAside(t *testing.T) {
 		reason string
 	}{
 		"the folder": {func(t *testing.T, dir string) { give(t, dir, sid) }, "InterMux belongs to " + sid},
+		"a folder with an empty list": {func(t *testing.T, dir string) {
+			give(t, dir, sid)
+			allow(t, dir, "D:")
+			t.Cleanup(func() { // so that it can be deleted
+				aside, _ := filepath.Glob(dir + ".replaced-*")
+				for _, path := range aside {
+					allow(t, path, own)
+				}
+			})
+		}, "InterMux belongs to " + sid},
 		"a junction": {func(t *testing.T, dir string) { remove(dir); junction(t, dir, elsewhere) }, "InterMux is a link"},
 		"a junction of BA": {func(t *testing.T, dir string) {
 			remove(dir)
