@@ -23,6 +23,7 @@ Earlier releases are described in [release_notes.md](release_notes.md).
 
 ### Fixed
 
+- **Uninstalling on Windows removes the background service.** The install script's uninstaller left the InterMuxEngine service behind. Windows now asks for administrator rights to remove it; if you refuse, nothing is removed and InterMux says so.
 - **The Linux tray shows a moved app on its new network.** After a move without restarting, the tray still listed the app on the old network. It also kept listing apps whose route was removed while they ran.
 
 ## [3.0.0-beta.2.1] — 2026-12-06

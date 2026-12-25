@@ -10,8 +10,9 @@
 # It downloads InterMux.exe from the newest GitHub release that has one, checks
 # its SHA-256 when GitHub publishes a digest for it, puts it in
 # %LOCALAPPDATA%\Programs\InterMux and adds a Start menu shortcut and an
-# "Installed apps" entry. InterMux itself asks for administrator rights (UAC)
-# when it starts.
+# "Installed apps" entry. Windows asks for administrator rights only when InterMux
+# sets up its background service (the first time, and after an update), and to
+# remove that service.
 
 param(
     [string]$Version = $env:INTERMUX_VERSION,
@@ -37,21 +38,41 @@ function Stop-InterMux {
         Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
-function Remove-InterMux {
-    Write-Step 'Removing InterMux'
-    Stop-InterMux
-    Remove-Item -LiteralPath $Shortcut -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $UninstallKey -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
-    Write-Ok 'InterMux has been removed.'
+# Paths go into single-quoted strings, so double any single quote (e.g. a user named O'Neil).
+function Format-Quoted($s) { "'" + ($s -replace "'", "''") + "'" }
+
+# The uninstaller: run by -Uninstall, and saved beside the program for "Installed apps".
+# The app removes its own service. When it cannot, everything stays, so the user can try again.
+$UninstallText = @"
+`$ErrorActionPreference = 'SilentlyContinue'
+if (Get-Service -Name 'InterMuxEngine') {
+    `$app = Join-Path `$env:ProgramFiles 'InterMux\InterMux.exe'
+    if (-not (Test-Path -LiteralPath `$app)) { `$app = $(Format-Quoted $ExePath) }
+    Write-Host 'Removing the InterMux service. Windows asks for administrator rights.'
+    `$run = Start-Process -FilePath `$app -ArgumentList '--uninstall', '--quiet' -Wait -PassThru
+    if (-not `$run -or `$run.ExitCode -ne 0 -or (Get-Service -Name 'InterMuxEngine')) {
+        Write-Host 'InterMux was not removed: its service is still installed.' -ForegroundColor Yellow
+        Write-Host 'Uninstall it again and choose Yes when Windows asks for administrator rights.'
+        if (`$PSCommandPath) { `$null = Read-Host 'Press Enter to close' }
+        return
+    }
 }
+Get-Process -Name 'InterMux' | Where-Object { `$_.Path -eq $(Format-Quoted $ExePath) } | Stop-Process -Force -PassThru | Wait-Process -Timeout 10
+Remove-Item -LiteralPath $(Format-Quoted $Shortcut) -Force
+Remove-Item -LiteralPath $(Format-Quoted $UninstallKey) -Recurse -Force
+Push-Location `$env:TEMP
+Remove-Item -LiteralPath $(Format-Quoted $InstallDir) -Recurse -Force
+Pop-Location
+Write-Host 'InterMux has been removed. Your own data in %LOCALAPPDATA%\InterMux was left in place.'
+"@
 
 if (-not [Environment]::Is64BitOperatingSystem) {
     throw 'InterMux for Windows needs 64-bit Windows 10 or 11.'
 }
 
 if ($Uninstall) {
-    Remove-InterMux
+    Write-Step 'Removing InterMux'
+    & ([scriptblock]::Create($UninstallText))
     return
 }
 
@@ -113,18 +134,8 @@ $lnk.Description = 'Bind applications to specific network interfaces'
 $lnk.Save()
 
 # "Installed apps" entry with a local uninstaller (no download needed to remove it).
-# Paths go into single-quoted strings, so double any single quote (e.g. a user named O'Neil).
-function Format-Quoted($s) { "'" + ($s -replace "'", "''") + "'" }
 $uninstallScript = Join-Path $InstallDir 'uninstall.ps1'
-@"
-`$ErrorActionPreference = 'SilentlyContinue'
-Get-Process -Name 'InterMux' | Where-Object { `$_.Path -eq $(Format-Quoted $ExePath) } | Stop-Process -Force
-Remove-Item -LiteralPath $(Format-Quoted $Shortcut) -Force
-Remove-Item -LiteralPath $(Format-Quoted $UninstallKey) -Recurse -Force
-Set-Location `$env:TEMP
-Remove-Item -LiteralPath $(Format-Quoted $InstallDir) -Recurse -Force
-Write-Host 'InterMux has been removed.'
-"@ | Set-Content -LiteralPath $uninstallScript -Encoding UTF8
+Set-Content -LiteralPath $uninstallScript -Value $UninstallText -Encoding UTF8
 
 New-Item -Path $UninstallKey -Force | Out-Null
 $props = @{
@@ -142,5 +153,5 @@ New-ItemProperty -Path $UninstallKey -Name 'NoRepair' -Value 1 -PropertyType DWo
 
 Write-Host ''
 Write-Ok "InterMux $displayVersion is installed."
-Write-Host '    Open it from the Start menu (search "InterMux"). Windows asks for administrator rights when it starts.'
+Write-Host '    Open it from the Start menu (search "InterMux"). Windows asks for administrator rights once, to set up its service.'
 Write-Host '    Update later by running this installer again; uninstall from Settings > Apps.'

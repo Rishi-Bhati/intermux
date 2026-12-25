@@ -9,6 +9,9 @@ on:
       - "rust/intermux-ui/**"
       - "rust/intermux-common/**"
       - "scripts/**"
+      - "get/install.ps1"
+      - "tests/data/**"
+      - "update.json"
       - ".github/workflows/build_windows.yml"
     tags: ["windows-v*"]
   workflow_dispatch:
@@ -203,6 +206,13 @@ jobs:
           if (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\InterMux tray.lnk") { throw "the tray's Start menu entry still exists" }
           # sc.exe exits 1060 when the service is gone; that is the expected result here.
           exit 0
+
+      - name: The install script installs, and its uninstaller removes the service
+        shell: powershell   # Windows PowerShell 5.1, as on users' machines
+        run: |
+          $p = Start-Process -FilePath (Resolve-Path ./dist/InterMux.exe).Path -ArgumentList "--setup" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "setup exited with $($p.ExitCode)" }
+          ./scripts/test-install-windows.ps1
 
       - name: Upload InterMux.exe
         uses: actions/upload-artifact@v4

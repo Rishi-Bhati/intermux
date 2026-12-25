@@ -39,7 +39,9 @@ Downloads `InterMux.exe` from the newest release that has one (pre-releases incl
 the SHA-256 digest GitHub publishes for release assets (when GitHub has one; otherwise it says so and
 skips the check), and installs it per user to
 `%LOCALAPPDATA%\Programs\InterMux` with a Start menu shortcut and an entry in Settings > Apps (which
-uninstalls it). No admin rights are needed to install; InterMux asks for them when it starts.
+uninstalls it). No admin rights are needed to install. Windows asks for them when InterMux sets up its
+background service (the first time, and after an update), and when uninstalling removes that service. If
+that is refused, nothing is removed.
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.ps1))) -Version 2.0
