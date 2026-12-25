@@ -25,6 +25,9 @@ class CallerActivity : Activity() {
         val id = intent.getStringExtra("id").orEmpty()
         when (job) {
             "requests" -> requests(id)
+            // One start per job: of several activities started together, Android may create only the last.
+            "widget-setup" -> attempt(job) { startActivity(widgetSetup().putExtra("appWidgetId", STRANGE_WIDGET)) }
+            "widget-setup-unreadable" -> attempt(job) { startActivity(unreadable(widgetSetup())) }
             "turn-on" -> turnOn()
             "shortcuts" -> attempt("list") { shortcuts().forEach { out.appendLine("shortcut $it") } }
             "pin" -> attempt("pin") { launcher().pinShortcuts(TARGET, listOf(id), Process.myUserHandle()) }
@@ -56,12 +59,13 @@ class CallerActivity : Activity() {
                     .putExtra("appWidgetId", STRANGE_WIDGET).putExtra("${EXTRA}APP", app).putExtra("${EXTRA}NAME", "Something else"),
             )
         }
-        attempt("widget-setup") { startActivity(to("widget.AppSwitchSetupActivity").putExtra("appWidgetId", STRANGE_WIDGET)) }
-        // InterMux does not have this class, so it cannot read these extras.
-        for (name in listOf("widget.AppSwitchSetupActivity", "ui.MainActivity")) {
-            attempt("unreadable") { startActivity(to(name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("appWidgetId", OnlyHere())) }
-        }
+        attempt("unreadable") { startActivity(unreadable(to("ui.MainActivity"))) }
     }
+
+    private fun widgetSetup() = to("widget.AppSwitchSetupActivity")
+
+    /** InterMux does not have this class, so it cannot read these extras. */
+    private fun unreadable(intent: Intent) = intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("appWidgetId", OnlyHere())
 
     /** Requests to turn the VPN on. InterMux's own window may open, like from the launcher. */
     private fun turnOn() {

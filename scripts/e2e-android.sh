@@ -205,8 +205,10 @@ asked() { said=$(adb shell cat "/data/data/$caller/files/result" 2> /dev/null | 
 ask() {
   adb shell rm -f "/data/data/$caller/files/result"
   # The id may have a network's name in it, so it is quoted for the shell over there.
-  adb shell "am start -W -f 0x10008000 -n '$caller/.CallerActivity' --es job '$1' --es id '${2:-none}'" > /dev/null
-  wait_for 20 asked || fail "the test app did not finish '$1': $said"
+  # No -W: it could wait for the test app's own window, which another activity may cover.
+  adb shell "am start -f 0x10008000 -n '$caller/.CallerActivity' --es job '$1' --es id '${2:-none}'" > /dev/null
+  # To stderr, because has_shortcuts throws the listing away.
+  wait_for 20 asked || fail "the test app did not finish '$1': $said" >&2
   echo "$said" | sed 's/^/      /'
 }
 # outcome <refused|sent> <attempts...>: how Android answered each of them.
@@ -227,6 +229,33 @@ setup_closed() {
   [[ "$windows" == *"Window #"* ]] || return 1
   [ -z "$(resumed "$setup")" ] && [ -z "$(windows_of "$setup")" ]
 }
+# The events log says what became of each start. Android 10 and 14 write the same events, as am_ and wm_:
+#   create_activity [user, token, ...]          its record was made; it may never run
+#   on_create_called [..., class, ...]          its onCreate ran to the end (written by InterMux's process)
+#   finish_activity, destroy_activity [user, token, ...]   it ended
+setup_events() {
+  local events
+  events=$(adb logcat -d -b events) || return 1
+  tr -d '\r' <<< "$events" | grep -E "[aw]m_(create_activity|on_create_called|finish_activity|destroy_activity): .*AppSwitchSetupActivity" || true
+}
+# setup_starts: the tokens of the starts so far.
+setup_starts() {
+  local events
+  events=$(setup_events) || return 1
+  sed -n 's/.*m_create_activity: \[[0-9]*,\([0-9]*\),.*/\1/p' <<< "$events" | tr '\n' ' '
+}
+# setup_ran <setup_starts before it>: a newer start ran and ended.
+setup_ran() {
+  local events
+  events=$(setup_events) || return 1
+  awk -v old=" $1 " '
+    { token = $0; sub(/^[^[]*\[[0-9]*,/, "", token); sub(/,.*/, "", token) }
+    /m_create_activity:/ { if (!index(old, " " token " ")) { made = token; ran = ended = 0 }; next }
+    made == "" { next }
+    /m_on_create_called:/ { ran = 1; next }
+    token == made { ended = 1 }
+    END { exit !(ran && ended) }' <<< "$events"
+}
 # What Android knows about it, for the log: where it still names it, and when it was made, ended and destroyed.
 about_setup() {
   echo "      resumed: $(resumed "$setup" || echo no)"
@@ -234,8 +263,21 @@ about_setup() {
   echo "      still named by the list of activities:"
   adb shell dumpsys activity activities | tr -d '\r' | grep -F "$pkg/$setup" | sed 's/^ */        /' | cut -c1-200 || echo "        nowhere"
   echo "      events:"
-  adb logcat -d -b events | tr -d '\r' | grep -E "[aw]m_(create|finish|destroy|pause|resume|set_resumed|add_to_stopping)" | grep AppSwitchSetupActivity |
+  adb logcat -d -b events | tr -d '\r' | grep -E "[aw]m_(create|on_create|on_destroy|finish|destroy|pause|resume|set_resumed|add_to_stopping)" | grep AppSwitchSetupActivity |
     sed 's/^/        /' | cut -c1-200 || echo "        none"
+}
+
+# setup_ends <job of the test app>: it starts the widget setup once, which runs and closes by itself.
+setup_ends() {
+  local before starts
+  before=$(running) || fail "$1: InterMux is not running"
+  starts=$(setup_starts) || fail "$1: no events log"
+  ask "$1"
+  outcome sent "$1"
+  wait_for 20 setup_ran "$starts" || wrong "$1: the widget setup did not run and end"
+  wait_for 10 setup_closed || wrong "$1: the widget setup is open for a widget that is not there"
+  about_setup
+  [ "$(running)" = "$before" ] || wrong "$1: InterMux's process is not the same as before"
 }
 
 other_apps() {
@@ -243,13 +285,13 @@ other_apps() {
   before=$(running)
   ask requests "$app"
   outcome refused turn-off open-through link move-sheet service-stop service-move reports
-  outcome sent widget-app widget-setup unreadable
+  outcome sent widget-app unreadable
   sleep 5
   [ "$(running)" = "$before" ] || wrong "InterMux's process is not the same after the requests"
+  setup_ends widget-setup
+  setup_ends widget-setup-unreadable
   adb shell cat "/data/data/$pkg/shared_prefs/widgets.xml" 2> /dev/null > "$out/widgets.xml" || true
   if grep 4242 "$out/widgets.xml" > /dev/null; then wrong "a widget that is not there has an app"; fi
-  wait_for 10 setup_closed || wrong "the widget setup is open for a widget that is not there"
-  about_setup
   vpn_on || fail "the VPN is off after the requests"
   routed_to "$mobile" || fail "the route is not the same after the requests"
   uses "after the requests the routed app uses mobile data" "$uid" "$mobile" "$wifi"
