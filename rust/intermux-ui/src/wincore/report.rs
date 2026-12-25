@@ -2,6 +2,9 @@
 
 pub const MAX_ENTRY: usize = 64 * 1024 * 1024;
 
+/// The web form for bug reports and feature requests: the page `intermux/report.py` opens on Linux.
+pub const PORTAL_URL: &str = "https://reportary.onrender.com/p/nWQbq2dDTlsy89u6XBWG2UV0pz9-vQuR_WnRuU7U7bWUMVi5rqRlwDxhs8j_w6r9/";
+
 /// `(year, month, day, hour, minute, second)` of a Unix time in UTC.
 pub fn civil_from_unix(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
     let days = secs.div_euclid(86_400);
@@ -121,6 +124,12 @@ pub fn write_zip(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_portal_is_the_same_page_as_on_linux() {
+        let linux = include_str!("../../../../intermux/report.py");
+        assert!(linux.contains(&format!("REPORT_PAGE_URL = \"{PORTAL_URL}\"")));
+    }
 
     /// Reads every entry back through the central directory, checking CRCs and sizes.
     fn read_zip(data: &[u8]) -> Vec<(String, Vec<u8>)> {

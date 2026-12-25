@@ -11,7 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-/// Opens a file or folder with its default handler (`ShellExecuteW "open"`).
+/// Opens a file, a folder or a web address with its default handler (`ShellExecuteW "open"`).
 pub fn open(path: &std::path::Path) -> Result<(), String> {
     let target = wide(path.as_os_str());
     // SAFETY: both strings are NUL terminated and outlive the call.

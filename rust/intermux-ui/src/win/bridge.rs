@@ -15,7 +15,7 @@ use crate::wincore::protocol::{
     self, BridgeError, MAX_LINE, Queue, Request, error_message, parse_line, queue_for,
     result_message,
 };
-use crate::wincore::report::{civil_from_unix, report_file_name, write_zip};
+use crate::wincore::report::{PORTAL_URL, civil_from_unix, report_file_name, write_zip};
 use crate::wincore::routes::{self, EngineCall, Loaded, SavedRoute, Store, StoreFile};
 use crate::wincore::snapshot::{self, Inputs, Proc, RateTracker};
 use crate::wincore::text::tail_lines;
@@ -1320,17 +1320,7 @@ impl Ctx {
             "vpn_list" => Ok(json!([])),
             "vpn_connect" | "vpn_disconnect" | "vpn_import" => Err(not_supported("VPN control")),
             "save_report" => self.save_report(),
-            "open_report" => {
-                let dir = paths::reports_dir();
-                if dir.is_dir() {
-                    self.open(&dir)
-                } else {
-                    Err(BridgeError::new(
-                        "not_found",
-                        "No report has been saved yet.",
-                    ))
-                }
-            }
+            "open_report" => self.open(Path::new(PORTAL_URL)),
             "open_report_folder" => self.open_report_folder(args),
             "open_log" => self.open_log(args),
             "setup_engine" => self.setup_engine(),
