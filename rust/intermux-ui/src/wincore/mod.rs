@@ -12,3 +12,4 @@ pub mod report;
 pub mod routes;
 pub mod snapshot;
 pub mod text;
+pub mod tray;

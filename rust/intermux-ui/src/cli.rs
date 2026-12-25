@@ -11,6 +11,8 @@ pub enum Command {
     Setup,
     /// Remove an installation (Windows).
     Uninstall,
+    /// Show the notification-area icon (Windows).
+    Tray,
     /// Open the window.
     Window,
 }
@@ -29,6 +31,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Command {
         Some("--bridge") => Command::Bridge,
         Some("--setup") => Command::Setup,
         Some("--uninstall") => Command::Uninstall,
+        Some("--tray") => Command::Tray,
         _ => Command::Window,
     }
 }
@@ -47,6 +50,7 @@ mod tests {
         assert_eq!(parse_args(&["--bridge"]), Command::Bridge);
         assert_eq!(parse_args(&["--setup"]), Command::Setup);
         assert_eq!(parse_args(&["--uninstall"]), Command::Uninstall);
+        assert_eq!(parse_args(&["--tray"]), Command::Tray);
     }
 
     #[test]
@@ -58,6 +62,9 @@ mod tests {
 
     #[test]
     fn version_line_names_the_crate_version() {
-        assert_eq!(version_line(), format!("InterMux {}", env!("CARGO_PKG_VERSION")));
+        assert_eq!(
+            version_line(),
+            format!("InterMux {}", env!("CARGO_PKG_VERSION"))
+        );
     }
 }

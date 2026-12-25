@@ -199,6 +199,16 @@ class RouteOpsTests(Base):
         with self.assertRaises(NotFoundError):
             engine.stop_app("wlan0", APP, uid=1000)
 
+    def test_restart_app_starts_it_again_on_the_moved_lane(self):
+        self.st.bindings = [binding(moved_to="eth0")]
+        with mock.patch.object(engine.procs, "descendants", return_value=[50]), \
+             mock.patch.object(engine.procs, "terminate", return_value=[]), \
+             mock.patch.object(engine, "bind", return_value={}) as bind:
+            engine.restart_app("eth0", APP, user=USER, env={})
+            with self.assertRaises(NotFoundError):
+                engine.restart_app("wlan0", APP, user=USER, env={})
+        self.assertEqual([call.args for call in bind.call_args_list], [(APP, "eth0")])
+
 
 class BindTests(Base):
     def test_a_new_route_on_the_namespace_lane_is_refused_while_a_moved_app_runs(self):

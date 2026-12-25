@@ -4,18 +4,19 @@
 //! the engine over its named pipe. Requests come on stdin, replies go to stdout; the three
 //! queues (snapshots, reads, actions) keep a slow action from delaying the window's refresh.
 
-use super::{apps, gate, log::Log, paths, payload, pipe, proc, service, setup, shell, token};
+use super::{apps, gate, log::Log, paths, payload, pipe, proc, service, setup, shell, token, tray};
 use crate::wincore::engine_api::{
-    self, EngineBinding, EngineNic, EngineStatus, SERVICE_NAME, bind_register_params, parse_counters,
-    parse_events, parse_interfaces, parse_status, with_route_flags,
+    self, EngineBinding, EngineNic, EngineStatus, SERVICE_NAME, bind_register_params,
+    parse_counters, parse_events, parse_interfaces, parse_status, with_route_flags,
 };
-use crate::wincore::routes::{self, EngineCall, Loaded, SavedRoute, Store};
 use crate::wincore::history::{History, Item};
 use crate::wincore::launch::{self, command_line, file_name, normalize, profile_args};
 use crate::wincore::protocol::{
-    self, BridgeError, MAX_LINE, Queue, Request, error_message, parse_line, queue_for, result_message,
+    self, BridgeError, MAX_LINE, Queue, Request, error_message, parse_line, queue_for,
+    result_message,
 };
 use crate::wincore::report::{civil_from_unix, report_file_name, write_zip};
+use crate::wincore::routes::{self, EngineCall, Loaded, SavedRoute, Store, StoreFile};
 use crate::wincore::snapshot::{self, Inputs, Proc, RateTracker};
 use crate::wincore::text::tail_lines;
 use serde_json::{Value, json};
@@ -23,7 +24,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -36,15 +40,23 @@ const KILL_WAIT: Duration = Duration::from_secs(3);
 const REPORT_TAIL: u64 = 2 * 1024 * 1024;
 
 fn now_secs() -> i64 {
-    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 fn setup_required() -> BridgeError {
-    BridgeError::new("setup_required", "InterMux needs its one-time setup first. Choose Set up InterMux.")
+    BridgeError::new(
+        "setup_required",
+        "InterMux needs its one-time setup first. Choose Set up InterMux.",
+    )
 }
 
 fn not_supported(what: &str) -> BridgeError {
-    BridgeError::new("unsupported", format!("{what} is not available on Windows yet."))
+    BridgeError::new(
+        "unsupported",
+        format!("{what} is not available on Windows yet."),
+    )
 }
 
 fn same_path(a: &str, b: &str) -> bool {
@@ -94,7 +106,7 @@ struct Ctx {
     reports: Mutex<Vec<PathBuf>>,
     out: Mutex<()>,
     closed: AtomicBool,
-    store: Mutex<Store>,
+    store: Mutex<StoreFile>,
     /// The store file did not exist: save the routes live in the engine on the first snapshot.
     migrate: AtomicBool,
     starting: Mutex<Vec<(String, String)>>,
@@ -132,12 +144,18 @@ impl Ctx {
             }
         }
         if !service::wait_running(SERVICE_NAME, ENGINE_START_WAIT) {
-            return Err(BridgeError::new("engine_unavailable", "The InterMux engine service did not start."));
+            return Err(BridgeError::new(
+                "engine_unavailable",
+                "The InterMux engine service did not start.",
+            ));
         }
         let deadline = Instant::now() + ENGINE_START_WAIT;
         while pipe::call("ping", json!({})).is_err() {
             if Instant::now() >= deadline {
-                return Err(BridgeError::new("engine_unavailable", "The InterMux engine is not answering."));
+                return Err(BridgeError::new(
+                    "engine_unavailable",
+                    "The InterMux engine is not answering.",
+                ));
             }
             thread::sleep(Duration::from_millis(200));
         }
@@ -155,7 +173,8 @@ impl Ctx {
     }
 
     fn status(&self) -> Result<EngineStatus, BridgeError> {
-        self.engine("status", json!({})).map(|data| parse_status(&data))
+        self.engine("status", json!({}))
+            .map(|data| parse_status(&data))
     }
 
     fn mine<'a>(&self, status: &'a EngineStatus) -> Vec<&'a EngineBinding> {
@@ -169,19 +188,19 @@ impl Ctx {
 
     // ---- saved routes -----------------------------------------------------------------------
 
-    fn store(&self) -> std::sync::MutexGuard<'_, Store> {
-        self.store.lock().unwrap_or_else(|e| e.into_inner())
+    /// The saved routes as they are on disk now (the tray's bridge may have changed them).
+    fn store(&self) -> std::sync::MutexGuard<'_, StoreFile> {
+        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        store.refresh();
+        store
     }
 
     /// Changes the store and writes it when anything changed.
     fn edit<R>(&self, change: impl FnOnce(&mut Store) -> R) -> R {
-        let mut store = self.store();
-        let before = store.clone();
-        let result = change(&mut store);
-        if *store != before
-            && let Err(error) = routes::write_atomic(&paths::routes_file(), store.to_json().as_bytes())
-        {
-            self.log.line(&format!("could not save the routes: {error}"));
+        let (result, written) = self.store().edit(change);
+        if let Err(error) = written {
+            self.log
+                .line(&format!("could not save the routes: {error}"));
         }
         result
     }
@@ -191,7 +210,8 @@ impl Ctx {
         for call in calls {
             let (action, params) = call.request();
             if let Err(error) = self.engine(action, params) {
-                self.log.line(&format!("{action} failed: {}", error.message));
+                self.log
+                    .line(&format!("{action} failed: {}", error.message));
             }
         }
     }
@@ -210,22 +230,41 @@ impl Ctx {
 
     /// The Wi-Fi name an adapter is on right now, from the engine.
     fn ssid_of(&self, iface: &str) -> Option<String> {
-        let data = self.engine("interfaces", json!({"include_all": true})).ok()?;
-        parse_interfaces(&data).into_iter().find(|n| n.name.eq_ignore_ascii_case(iface)).and_then(|n| n.ssid)
+        let data = self
+            .engine("interfaces", json!({"include_all": true}))
+            .ok()?;
+        parse_interfaces(&data)
+            .into_iter()
+            .find(|n| n.name.eq_ignore_ascii_case(iface))
+            .and_then(|n| n.ssid)
     }
 
     /// Effective engine flags for a route on `iface`: restore (with the global setting) and network.
     fn flags_for(&self, restore: bool, network: Option<&str>) -> (bool, Option<String>) {
         let store = self.store();
-        (restore && store.settings.auto_restore, network.map(str::to_string))
+        (
+            restore && store.settings.auto_restore,
+            network.map(str::to_string),
+        )
     }
 
     /// Saves (or refreshes) the route after a successful bind or adopt.
-    fn save_route(&self, iface: &str, app: &str, restore: bool, network: Option<String>, dns: &Value, limit: &Value) {
+    fn save_route(
+        &self,
+        iface: &str,
+        app: &str,
+        restore: bool,
+        network: Option<String>,
+        dns: &Value,
+        limit: &Value,
+    ) {
         let name = self.display_name(app);
         let now = now_secs();
         self.edit(|store| {
-            let mut route = store.find(iface, app).cloned().unwrap_or_else(|| SavedRoute::new(app, &name, iface));
+            let mut route = store
+                .find(iface, app)
+                .cloned()
+                .unwrap_or_else(|| SavedRoute::new(app, &name, iface));
             route.app = app.to_string();
             if route.name.is_empty() {
                 route.name = name.clone();
@@ -256,9 +295,16 @@ impl Ctx {
 
     /// Takes every live route of `app` on `iface` off the engine (no process is ended).
     fn drop_live(&self, status: &EngineStatus, iface: &str, app: &str) {
-        let pins: Vec<EngineBinding> =
-            routes::pins_of(status, &self.sid).into_iter().filter(|p| p.iface == iface && same_path(&p.app, app)).cloned().collect();
-        for record in self.bindings_of(status, app, Some(iface)).iter().chain(&pins) {
+        let pins: Vec<EngineBinding> = routes::pins_of(status, &self.sid)
+            .into_iter()
+            .filter(|p| p.iface == iface && same_path(&p.app, app))
+            .cloned()
+            .collect();
+        for record in self
+            .bindings_of(status, app, Some(iface))
+            .iter()
+            .chain(&pins)
+        {
             self.unregister(record);
         }
     }
@@ -269,7 +315,10 @@ impl Ctx {
             let store = self.store();
             (store.events.boot.clone(), store.events.last)
         };
-        if !status.events_boot.is_empty() && status.events_boot == boot && status.events_last <= since {
+        if !status.events_boot.is_empty()
+            && status.events_boot == boot
+            && status.events_last <= since
+        {
             return;
         }
         let Ok(mut data) = pipe::call("events", json!({"since": since})) else {
@@ -294,7 +343,10 @@ impl Ctx {
     /// What adapters look like now, so a lane whose adapter disappears keeps its kind and name.
     fn remember_adapters(&self, nics: &[EngineNic]) {
         self.edit(|store| {
-            for nic in nics.iter().filter(|n| n.up && !n.name.eq_ignore_ascii_case(snapshot::WINTUN_ADAPTER)) {
+            for nic in nics
+                .iter()
+                .filter(|n| n.up && !n.name.eq_ignore_ascii_case(snapshot::WINTUN_ADAPTER))
+            {
                 store.remember_adapter(&nic.name, &nic.kind, nic.ssid.as_deref());
             }
             // Forget adapters no route refers to, so the file does not grow without bound.
@@ -305,7 +357,9 @@ impl Ctx {
                 .chain(store.recently_removed.iter().map(|r| r.route.iface.clone()))
                 .chain(nics.iter().map(|n| n.name.clone()))
                 .collect();
-            store.adapters.retain(|name, _| used.iter().any(|u| u.eq_ignore_ascii_case(name)));
+            store
+                .adapters
+                .retain(|name, _| used.iter().any(|u| u.eq_ignore_ascii_case(name)));
         });
     }
 
@@ -314,8 +368,16 @@ impl Ctx {
             return;
         }
         let history = self.history();
-        let names: BTreeMap<String, String> = history.items.iter().map(|i| (i.app.to_lowercase(), i.name.clone())).collect();
-        let dns: BTreeMap<String, String> = history.items.iter().map(|i| (i.app.to_lowercase(), i.dns.clone())).collect();
+        let names: BTreeMap<String, String> = history
+            .items
+            .iter()
+            .map(|i| (i.app.to_lowercase(), i.name.clone()))
+            .collect();
+        let dns: BTreeMap<String, String> = history
+            .items
+            .iter()
+            .map(|i| (i.app.to_lowercase(), i.dns.clone()))
+            .collect();
         let live = routes::records_of(status, &self.sid);
         let now = now_secs();
         self.edit(|store| routes::migrate_live(store, &live, &names, &dns, now));
@@ -352,7 +414,11 @@ impl Ctx {
             .then(|| {
                 let names: Vec<&str> = nics.iter().map(|n| n.name.as_str()).collect();
                 let ids: Vec<&str> = self.mine(&status).iter().map(|b| b.id.as_str()).collect();
-                pipe::call("counters", json!({"ifaces": names, "bindings": ids, "pids": []})).ok()
+                pipe::call(
+                    "counters",
+                    json!({"ifaces": names, "bindings": ids, "pids": []}),
+                )
+                .ok()
             })
             .flatten()
             .map(|data| parse_counters(&data));
@@ -361,8 +427,12 @@ impl Ctx {
         rates.update(&snapshot::rate_samples(&nics, counters.as_ref()), uptime);
         let procs: Vec<Proc> = proc::list();
         let names = self.app_names(&status);
-        let store = self.store().clone();
-        let starting = self.starting.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let store: Store = (**self.store()).clone();
+        let starting = self
+            .starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         Ok(snapshot::assemble(&Inputs {
             nics: &nics,
             status: &status,
@@ -390,17 +460,25 @@ impl Ctx {
         }
         *last = Some(Instant::now());
         match service::status(SERVICE_NAME) {
-            Ok(service::Status::Stopped) => service::start(SERVICE_NAME).map_err(|e| self.log.line(&e)),
+            Ok(service::Status::Stopped) => {
+                service::start(SERVICE_NAME).map_err(|e| self.log.line(&e))
+            }
             _ => Ok(()),
         }
     }
 
     fn app_names(&self, _status: &EngineStatus) -> HashMap<String, String> {
-        self.history().items.into_iter().map(|item| (item.app.to_lowercase(), item.name)).collect()
+        self.history()
+            .items
+            .into_iter()
+            .map(|item| (item.app.to_lowercase(), item.name))
+            .collect()
     }
 
     fn history(&self) -> History {
-        std::fs::read_to_string(paths::history_file()).map(|text| History::parse(&text)).unwrap_or_default()
+        std::fs::read_to_string(paths::history_file())
+            .map(|text| History::parse(&text))
+            .unwrap_or_default()
     }
 
     fn remember(&self, item: Item) {
@@ -411,14 +489,20 @@ impl Ctx {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Err(error) = std::fs::write(&path, history.to_json()) {
-            self.log.line(&format!("could not save the history: {error}"));
+            self.log
+                .line(&format!("could not save the history: {error}"));
         }
     }
 
     fn running_apps(&self, args: &Value) -> Reply {
         let table = proc::list_user_with_images(&self.sid);
         let mut counts = serde_json::Map::new();
-        for path in args["paths"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        for path in args["paths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
             let count = table.iter().filter(|p| same_path(&p.exe, path)).count();
             counts.insert(path.to_string(), json!(count));
         }
@@ -429,7 +513,11 @@ impl Ctx {
 
     fn app_processes(&self, app: &str) -> Vec<u32> {
         let table = proc::list_user_with_images(&self.sid);
-        let roots: Vec<u32> = table.iter().filter(|p| same_path(&p.exe, app)).map(|p| p.pid).collect();
+        let roots: Vec<u32> = table
+            .iter()
+            .filter(|p| same_path(&p.exe, app))
+            .map(|p| p.pid)
+            .collect();
         snapshot::with_descendants(&roots, &proc::list())
     }
 
@@ -449,12 +537,20 @@ impl Ctx {
         // A remembered running-app choice answers "ask".
         let mut policy = str_arg(args, "running_policy").to_string();
         if (policy.is_empty() || policy == "ask")
-            && let Some(choice) = saved.as_ref().map(|r| r.running_choice.clone()).filter(|c| c != "ask")
+            && let Some(choice) = saved
+                .as_ref()
+                .map(|r| r.running_choice.clone())
+                .filter(|c| c != "ask")
         {
             policy = choice;
         }
-        let restore = args["restore"].as_bool().or(saved.as_ref().map(|r| r.restore)).unwrap_or(true);
-        let network = self.ssid_of(iface).or_else(|| saved.as_ref().and_then(|r| r.network.clone()));
+        let restore = args["restore"]
+            .as_bool()
+            .or(saved.as_ref().map(|r| r.restore))
+            .unwrap_or(true);
+        let network = self
+            .ssid_of(iface)
+            .or_else(|| saved.as_ref().and_then(|r| r.network.clone()));
         let running = self.app_processes(app);
         let mut separate = false;
         if !running.is_empty() {
@@ -463,7 +559,10 @@ impl Ctx {
                     if !self.close_all(&running).is_empty() {
                         return Err(BridgeError::new(
                             "app_running",
-                            format!("{} is still running. Close it, then try again.", file_name(app)),
+                            format!(
+                                "{} is still running. Close it, then try again.",
+                                file_name(app)
+                            ),
                         ));
                     }
                 }
@@ -482,14 +581,24 @@ impl Ctx {
                 }
             }
         }
-        self.starting.lock().unwrap_or_else(|e| e.into_inner()).push((iface.to_string(), app.to_string()));
-        let _starting = Starting { list: &self.starting, key: (iface.to_string(), app.to_string()) };
+        self.starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((iface.to_string(), app.to_string()));
+        let _starting = Starting {
+            list: &self.starting,
+            key: (iface.to_string(), app.to_string()),
+        };
         let shortcut = apps::shortcut_for(app);
         let mut extra = Vec::new();
         if separate {
             extra = profile_args(&paths::local_app_data().to_string_lossy(), app, iface);
         }
-        let line = command_line(app, shortcut.as_ref().map_or("", |s| s.arguments.as_str()), &extra);
+        let line = command_line(
+            app,
+            shortcut.as_ref().map_or("", |s| s.arguments.as_str()),
+            &extra,
+        );
         let cwd = shortcut
             .as_ref()
             .and_then(|s| s.working_dir.clone())
@@ -513,17 +622,30 @@ impl Ctx {
             Ok(data) => {
                 started.resume();
                 let dns = match &args["dns"] {
-                    Value::Array(servers) => servers.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+                    Value::Array(servers) => servers
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     Value::String(text) if text != "keep" => text.clone(),
                     _ => String::new(),
                 };
-                self.remember(Item { app: app.into(), name: self.display_name(app), iface: iface.into(), dns });
+                self.remember(Item {
+                    app: app.into(),
+                    name: self.display_name(app),
+                    iface: iface.into(),
+                    dns,
+                });
                 self.save_route(iface, app, restore, network, &args["dns"], &args["limit"]);
                 Ok(json!({"id": data["binding"]["id"], "pid": pid, "warnings": []}))
             }
             Err(error) => {
                 started.abandon();
-                let error = if is_network_error(&error) { network_missing(iface) } else { error };
+                let error = if is_network_error(&error) {
+                    network_missing(iface)
+                } else {
+                    error
+                };
                 self.set_route_error(iface, app, &error.message);
                 Err(error)
             }
@@ -540,11 +662,19 @@ impl Ctx {
         let app = str_arg(args, "app");
         let pids = self.app_processes(app);
         if pids.is_empty() {
-            return Err(BridgeError::new("not_running", format!("{} is not running.", file_name(app))));
+            return Err(BridgeError::new(
+                "not_running",
+                format!("{} is not running.", file_name(app)),
+            ));
         }
         let saved = self.store().find(iface, app).cloned();
-        let restore = args["restore"].as_bool().or(saved.as_ref().map(|r| r.restore)).unwrap_or(true);
-        let network = self.ssid_of(iface).or_else(|| saved.as_ref().and_then(|r| r.network.clone()));
+        let restore = args["restore"]
+            .as_bool()
+            .or(saved.as_ref().map(|r| r.restore))
+            .unwrap_or(true);
+        let network = self
+            .ssid_of(iface)
+            .or_else(|| saved.as_ref().and_then(|r| r.network.clone()));
         let (engine_restore, engine_network) = self.flags_for(restore, network.as_deref());
         let params = with_route_flags(
             json!({"iface": iface, "app": app, "pids": pids}),
@@ -554,7 +684,11 @@ impl Ctx {
         let data = match self.engine("adopt_pids", params) {
             Ok(data) => data,
             Err(error) => {
-                let error = if is_network_error(&error) { network_missing(iface) } else { error };
+                let error = if is_network_error(&error) {
+                    network_missing(iface)
+                } else {
+                    error
+                };
                 self.set_route_error(iface, app, &error.message);
                 return Err(error);
             }
@@ -563,12 +697,17 @@ impl Ctx {
         if let Some(dns) = args.get("dns").filter(|d| !d.is_null() && *d != "keep")
             && let Err(error) = self.engine("set_dns", json!({"iface": iface, "dns": dns}))
         {
-            self.log.line(&format!("set_dns after adopt failed: {}", error.message));
+            self.log
+                .line(&format!("set_dns after adopt failed: {}", error.message));
         }
         if let Some(limit) = args.get("limit").and_then(Value::as_object)
-            && let Err(error) = self.engine("set_limit", json!({"iface": iface, "down": limit.get("down"), "up": limit.get("up")}))
+            && let Err(error) = self.engine(
+                "set_limit",
+                json!({"iface": iface, "down": limit.get("down"), "up": limit.get("up")}),
+            )
         {
-            self.log.line(&format!("set_limit after adopt failed: {}", error.message));
+            self.log
+                .line(&format!("set_limit after adopt failed: {}", error.message));
         }
         self.remember(Item {
             app: app.into(),
@@ -576,7 +715,14 @@ impl Ctx {
             iface: iface.into(),
             dns: String::new(),
         });
-        self.save_route(iface, app, restore, network, args.get("dns").unwrap_or(&Value::Null), args.get("limit").unwrap_or(&Value::Null));
+        self.save_route(
+            iface,
+            app,
+            restore,
+            network,
+            args.get("dns").unwrap_or(&Value::Null),
+            args.get("limit").unwrap_or(&Value::Null),
+        );
         Ok(json!({"id": data["adoption"]["id"], "pids": pids, "warnings": []}))
     }
 
@@ -600,7 +746,12 @@ impl Ctx {
     }
 
     /// The user's own binding of `app` on `iface` (or on any adapter when `iface` is `None`).
-    fn bindings_of(&self, status: &EngineStatus, app: &str, iface: Option<&str>) -> Vec<EngineBinding> {
+    fn bindings_of(
+        &self,
+        status: &EngineStatus,
+        app: &str,
+        iface: Option<&str>,
+    ) -> Vec<EngineBinding> {
         self.mine(status)
             .into_iter()
             .filter(|b| same_path(&b.app, app) && iface.is_none_or(|i| b.iface == i))
@@ -611,7 +762,10 @@ impl Ctx {
     /// Takes one engine record away without ending its processes.
     fn unregister(&self, binding: &EngineBinding) {
         if let Err(error) = self.engine("remove_route", json!({"id": binding.id})) {
-            self.log.line(&format!("could not unregister {}: {}", binding.id, error.message));
+            self.log.line(&format!(
+                "could not unregister {}: {}",
+                binding.id, error.message
+            ));
         }
     }
 
@@ -622,12 +776,22 @@ impl Ctx {
         let found = self.bindings_of(&status, app, Some(iface));
         let saved = self.store().find(iface, app).is_some();
         if found.is_empty() && !saved {
-            return Err(BridgeError::new("not_found", "No routed app matches this request."));
+            return Err(BridgeError::new(
+                "not_found",
+                "No routed app matches this request.",
+            ));
         }
         if !found.is_empty() && !saved {
             // A route made before routes were saved: keep it now, as the user expects.
             let record = &found[0];
-            self.save_route(iface, app, record.restore.unwrap_or(true), record.network.clone(), &Value::Null, &Value::Null);
+            self.save_route(
+                iface,
+                app,
+                record.restore.unwrap_or(true),
+                record.network.clone(),
+                &Value::Null,
+                &Value::Null,
+            );
         }
         let mut pids: Vec<u32> = found.iter().flat_map(|b| b.all_pids()).collect();
         if pids.is_empty() {
@@ -664,7 +828,10 @@ impl Ctx {
         let status = self.status()?;
         let found = self.bindings_of(&status, app, Some(from));
         if found.is_empty() {
-            return Err(BridgeError::new("not_found", "No routed app matches this request."));
+            return Err(BridgeError::new(
+                "not_found",
+                "No routed app matches this request.",
+            ));
         }
         let mut pids: Vec<u32> = found.iter().flat_map(|b| b.all_pids()).collect();
         pids = snapshot::with_descendants(&pids, &proc::list());
@@ -699,12 +866,19 @@ impl Ctx {
     /// `move_app`: `close` ends the app and starts it on the new lane; `adopt` moves it without
     /// restarting (in one engine step when a live route exists, so Wintun stays up).
     fn move_app(&self, args: &Value) -> Reply {
-        let (iface, app, to) = (str_arg(args, "iface"), str_arg(args, "app"), str_arg(args, "to"));
+        let (iface, app, to) = (
+            str_arg(args, "iface"),
+            str_arg(args, "app"),
+            str_arg(args, "to"),
+        );
         let network = self.ssid_of(to);
         if str_arg(args, "running_policy") == "adopt" {
             let pids = self.app_processes(app);
             if pids.is_empty() {
-                return Err(BridgeError::new("not_running", format!("{} is not running.", file_name(app))));
+                return Err(BridgeError::new(
+                    "not_running",
+                    format!("{} is not running.", file_name(app)),
+                ));
             }
             let status = self.status()?;
             let restore = self.store().find(iface, app).map_or(true, |r| r.restore);
@@ -716,11 +890,21 @@ impl Ctx {
                 .collect();
             if let Some(primary) = live.first() {
                 let (engine_restore, engine_network) = self.flags_for(restore, network.as_deref());
-                let params = engine_api::move_route_params(&primary.id, to, &pids, engine_restore, engine_network.as_deref());
+                let params = engine_api::move_route_params(
+                    &primary.id,
+                    to,
+                    &pids,
+                    engine_restore,
+                    engine_network.as_deref(),
+                );
                 let data = match self.engine("move_route", params) {
                     Ok(data) => data,
                     Err(error) => {
-                        let error = if is_network_error(&error) { network_missing(to) } else { error };
+                        let error = if is_network_error(&error) {
+                            network_missing(to)
+                        } else {
+                            error
+                        };
                         self.set_route_error(iface, app, &error.message);
                         return Err(error);
                     }
@@ -854,7 +1038,10 @@ impl Ctx {
                 route.running_choice = choice.to_string();
             }
             if args.get("network").is_some() {
-                route.network = args["network"].as_str().filter(|n| !n.is_empty()).map(str::to_string);
+                route.network = args["network"]
+                    .as_str()
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string);
             }
             true
         });
@@ -879,7 +1066,11 @@ impl Ctx {
         let names = self.app_names(&after);
         let restored: Vec<String> = waiting
             .iter()
-            .filter(|old| routes::records_of(&after, &self.sid).iter().any(|b| b.id == old.id && !b.waiting))
+            .filter(|old| {
+                routes::records_of(&after, &self.sid)
+                    .iter()
+                    .any(|b| b.id == old.id && !b.waiting)
+            })
             .map(|b| {
                 self.store()
                     .find(&b.iface, &b.app)
@@ -898,7 +1089,13 @@ impl Ctx {
     fn remove_namespace(&self, args: &Value) -> Reply {
         let iface = str_arg(args, "iface");
         let status = self.status()?;
-        let mut apps: Vec<String> = self.store().routes.iter().filter(|r| r.iface == iface).map(|r| r.app.clone()).collect();
+        let mut apps: Vec<String> = self
+            .store()
+            .routes
+            .iter()
+            .filter(|r| r.iface == iface)
+            .map(|r| r.app.clone())
+            .collect();
         for record in self.mine(&status).into_iter().filter(|b| b.iface == iface) {
             if !apps.iter().any(|a| same_path(a, &record.app)) {
                 apps.push(record.app.clone());
@@ -914,7 +1111,11 @@ impl Ctx {
         let mut left = Vec::new();
         if args["kill_apps"].as_bool() == Some(true) {
             let status = self.status()?;
-            let pids: Vec<u32> = self.mine(&status).iter().flat_map(|b| b.all_pids()).collect();
+            let pids: Vec<u32> = self
+                .mine(&status)
+                .iter()
+                .flat_map(|b| b.all_pids())
+                .collect();
             left = proc::terminate_tree(&snapshot::with_descendants(&pids, &proc::list()));
         }
         let mut data = self.engine("reset", json!({"kill_apps": false}))?;
@@ -947,7 +1148,11 @@ impl Ctx {
         }
         for (name, action, params) in [
             ("engine-status.json", "status", json!({})),
-            ("engine-interfaces.json", "interfaces", json!({"include_all": true})),
+            (
+                "engine-interfaces.json",
+                "interfaces",
+                json!({"include_all": true}),
+            ),
         ] {
             let text = match pipe::call(action, params) {
                 Ok(data) => serde_json::to_string_pretty(&data).unwrap_or_default(),
@@ -968,14 +1173,23 @@ impl Ctx {
         );
         entries.push(("system.txt".into(), system.into_bytes()));
         let when = civil_from_unix(now_secs());
-        let zip = write_zip(&entries, when).map_err(|_| BridgeError::new("report_failed", "The report is too large."))?;
+        let zip = write_zip(&entries, when)
+            .map_err(|_| BridgeError::new("report_failed", "The report is too large."))?;
         let dir = paths::reports_dir();
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| BridgeError::new("report_failed", format!("Could not create the reports folder: {e}")))?;
+        std::fs::create_dir_all(&dir).map_err(|e| {
+            BridgeError::new(
+                "report_failed",
+                format!("Could not create the reports folder: {e}"),
+            )
+        })?;
         let path = dir.join(report_file_name(when));
-        std::fs::write(&path, zip)
-            .map_err(|e| BridgeError::new("report_failed", format!("Could not save the report: {e}")))?;
-        self.reports.lock().unwrap_or_else(|e| e.into_inner()).push(path.clone());
+        std::fs::write(&path, zip).map_err(|e| {
+            BridgeError::new("report_failed", format!("Could not save the report: {e}"))
+        })?;
+        self.reports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(path.clone());
         Ok(json!({"path": path.to_string_lossy()}))
     }
 
@@ -987,10 +1201,19 @@ impl Ctx {
     fn open_report_folder(&self, args: &Value) -> Reply {
         let wanted = str_arg(args, "path");
         let known = self.reports.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(report) = known.iter().find(|path| same_path(&path.to_string_lossy(), wanted)) else {
-            return Err(BridgeError::new("not_found", "No report saved by this session matches that path."));
+        let Some(report) = known
+            .iter()
+            .find(|path| same_path(&path.to_string_lossy(), wanted))
+        else {
+            return Err(BridgeError::new(
+                "not_found",
+                "No report saved by this session matches that path.",
+            ));
         };
-        let folder = report.parent().map(Path::to_path_buf).unwrap_or_else(paths::reports_dir);
+        let folder = report
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(paths::reports_dir);
         drop(known);
         self.open(&folder)
     }
@@ -999,21 +1222,36 @@ impl Ctx {
         let status = self.status()?;
         let (iface, app) = (str_arg(args, "iface"), str_arg(args, "app"));
         if self.bindings_of(&status, app, Some(iface)).is_empty() {
-            return Err(BridgeError::new("not_found", "No routed app matches this request."));
+            return Err(BridgeError::new(
+                "not_found",
+                "No routed app matches this request.",
+            ));
         }
         let log = paths::bridge_log();
         if !log.is_file() {
-            return Err(BridgeError::new("not_found", "No log file has been written yet."));
+            return Err(BridgeError::new(
+                "not_found",
+                "No log file has been written yet.",
+            ));
         }
         self.open(&log)
     }
 
     /// The one-time setup, through the administrator prompt.
     fn setup_engine(&self) -> Reply {
-        let exe = std::env::current_exe()
-            .map_err(|e| BridgeError::new("setup_failed", format!("Could not find InterMux.exe: {e}")))?;
-        match shell::run_elevated(&exe, "--setup") {
-            Err(shell::Elevated::Cancelled) => Err(BridgeError::new("cancelled", "Setup was cancelled.")),
+        let exe = std::env::current_exe().map_err(|e| {
+            BridgeError::new("setup_failed", format!("Could not find InterMux.exe: {e}"))
+        })?;
+        // Setup closes a running tray to replace its file.
+        let had_tray = tray::is_running();
+        let outcome = shell::run_elevated(&exe, "--setup");
+        if had_tray {
+            tray::start();
+        }
+        match outcome {
+            Err(shell::Elevated::Cancelled) => {
+                Err(BridgeError::new("cancelled", "Setup was cancelled."))
+            }
             Err(shell::Elevated::Failed(message)) => Err(BridgeError::new("setup_failed", message)),
             Ok(0) => {
                 // The service is up; let the pipe answer before the window asks for adapters.
@@ -1023,10 +1261,17 @@ impl Ctx {
             Ok(code) => {
                 let log = std::fs::read_to_string(paths::setup_log()).unwrap_or_default();
                 let detail = tail_lines(&log, 4);
-                let detail = if detail.is_empty() { String::new() } else { format!(" {detail}") };
+                let detail = if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {detail}")
+                };
                 Err(BridgeError::new(
                     "setup_failed",
-                    format!("Setup stopped with {} (code {code}).{detail}", setup::describe_exit(code)),
+                    format!(
+                        "Setup stopped with {} (code {code}).{detail}",
+                        setup::describe_exit(code)
+                    ),
                 ))
             }
         }
@@ -1044,7 +1289,11 @@ impl Ctx {
             "batch" => self.batch(args),
             "stop_app" => self.stop_app(args),
             "kill_app" => self.kill_app(args),
-            "restart_app" => self.relaunch(str_arg(args, "app"), str_arg(args, "iface"), str_arg(args, "iface")),
+            "restart_app" => self.relaunch(
+                str_arg(args, "app"),
+                str_arg(args, "iface"),
+                str_arg(args, "iface"),
+            ),
             "move_app" => self.move_app(args),
             "remove_route" => self.remove_route(args),
             "restore_route" => self.restore_route(args),
@@ -1055,10 +1304,14 @@ impl Ctx {
             "restore_now" => self.restore_now(args),
             "release_adoption" => self.engine("release_adoption", json!({"id": args["id"]})),
             "verify" => self.engine("verify", json!({"iface": args["iface"]})),
-            "set_dns" => self.engine("set_dns", json!({"iface": args["iface"], "dns": args["dns"]})),
-            "set_limit" => {
-                self.engine("set_limit", json!({"iface": args["iface"], "down": args["down"], "up": args["up"]}))
-            }
+            "set_dns" => self.engine(
+                "set_dns",
+                json!({"iface": args["iface"], "dns": args["dns"]}),
+            ),
+            "set_limit" => self.engine(
+                "set_limit",
+                json!({"iface": args["iface"], "down": args["down"], "up": args["up"]}),
+            ),
             "remove_namespace" => self.remove_namespace(args),
             "reconnect" => self.engine("reconnect", json!({})),
             "teardown_idle" => self.engine("teardown_idle", json!({})),
@@ -1069,7 +1322,14 @@ impl Ctx {
             "save_report" => self.save_report(),
             "open_report" => {
                 let dir = paths::reports_dir();
-                if dir.is_dir() { self.open(&dir) } else { Err(BridgeError::new("not_found", "No report has been saved yet.")) }
+                if dir.is_dir() {
+                    self.open(&dir)
+                } else {
+                    Err(BridgeError::new(
+                        "not_found",
+                        "No report has been saved yet.",
+                    ))
+                }
             }
             "open_report_folder" => self.open_report_folder(args),
             "open_log" => self.open_log(args),
@@ -1117,7 +1377,11 @@ fn worker(ctx: Arc<Ctx>, tasks: Receiver<Request>, drop_when_closed: bool) {
 /// comes back truncated so the parser reports the size error. `None` at the end of the input.
 fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> Option<()> {
     line.clear();
-    match input.by_ref().take(MAX_LINE as u64 + 1).read_until(b'\n', line) {
+    match input
+        .by_ref()
+        .take(MAX_LINE as u64 + 1)
+        .read_until(b'\n', line)
+    {
         Ok(0) | Err(_) => return None,
         Ok(_) => {}
     }
@@ -1125,7 +1389,11 @@ fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> Option<()> {
         let mut sink = Vec::new();
         loop {
             sink.clear();
-            match input.by_ref().take(MAX_LINE as u64 + 1).read_until(b'\n', &mut sink) {
+            match input
+                .by_ref()
+                .take(MAX_LINE as u64 + 1)
+                .read_until(b'\n', &mut sink)
+            {
                 Ok(0) | Err(_) => break,
                 Ok(_) if sink.ends_with(b"\n") => break,
                 Ok(_) => {}
@@ -1136,6 +1404,7 @@ fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> Option<()> {
 }
 
 pub fn run() -> u8 {
+    super::keep_std_handles();
     let log = Log::new(paths::bridge_log());
     let Some(sid) = token::current_user_sid() else {
         log.line("cannot read the user's SID");
@@ -1145,9 +1414,11 @@ pub fn run() -> u8 {
     if token::is_elevated() {
         log.line("running elevated; bound apps will inherit administrator rights");
     }
-    let (store, loaded) = routes::load(&paths::routes_file());
+    let (store, loaded) = StoreFile::open(&paths::routes_file());
     match loaded {
-        Loaded::Corrupt => log.line("routes.json was unreadable; kept it as routes.json.bad and started empty"),
+        Loaded::Corrupt => {
+            log.line("routes.json was unreadable; kept it as routes.json.bad and started empty")
+        }
         Loaded::Fresh | Loaded::Read => {}
     }
     let ctx = Arc::new(Ctx {
@@ -1165,11 +1436,18 @@ pub fn run() -> u8 {
     let _ = ctx.started_at();
     let mut senders: HashMap<&str, SyncSender<Request>> = HashMap::new();
     let mut threads = Vec::new();
-    for (name, capacity, drop_when_closed) in [("snapshot", 4, true), ("read", 32, true), ("action", 32, false)] {
+    for (name, capacity, drop_when_closed) in [
+        ("snapshot", 4, true),
+        ("read", 32, true),
+        ("action", 32, false),
+    ] {
         let (sender, receiver) = mpsc::sync_channel(capacity);
         senders.insert(name, sender);
         let ctx = Arc::clone(&ctx);
-        threads.push((name, thread::spawn(move || worker(ctx, receiver, drop_when_closed))));
+        threads.push((
+            name,
+            thread::spawn(move || worker(ctx, receiver, drop_when_closed)),
+        ));
     }
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
@@ -1189,7 +1467,9 @@ pub fn run() -> u8 {
             Queue::Action => "action",
         };
         let id = request.id;
-        if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = senders[name].try_send(request) {
+        if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) =
+            senders[name].try_send(request)
+        {
             ctx.emit(&error_message(Some(id), &BridgeError::busy()));
         }
     }
@@ -1199,6 +1479,10 @@ pub fn run() -> u8 {
     for (_, handle) in threads {
         let _ = handle.join();
     }
-    let _ = (protocol::VERSION, engine_api::PIPE_NAME, launch::is_absolute as fn(&str) -> bool);
+    let _ = (
+        protocol::VERSION,
+        engine_api::PIPE_NAME,
+        launch::is_absolute as fn(&str) -> bool,
+    );
     0
 }

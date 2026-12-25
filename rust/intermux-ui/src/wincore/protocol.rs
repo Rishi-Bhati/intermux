@@ -129,14 +129,25 @@ pub fn event_message(name: &str, data: Value) -> Value {
 /// error reply can carry it.
 pub fn parse_line(line: &[u8]) -> (Option<i64>, Check<Request>) {
     if line.len() > MAX_LINE {
-        return (None, Err(BridgeError::invalid("request exceeds the size limit")));
+        return (
+            None,
+            Err(BridgeError::invalid("request exceeds the size limit")),
+        );
     }
     let Ok(text) = std::str::from_utf8(line) else {
-        return (None, Err(BridgeError::invalid("request must be valid UTF-8 JSON")));
+        return (
+            None,
+            Err(BridgeError::invalid("request must be valid UTF-8 JSON")),
+        );
     };
     let object: Value = match serde_json::from_str(text) {
         Ok(value) => value,
-        Err(_) => return (None, Err(BridgeError::invalid("request must be valid UTF-8 JSON"))),
+        Err(_) => {
+            return (
+                None,
+                Err(BridgeError::invalid("request must be valid UTF-8 JSON")),
+            );
+        }
     };
     let id = object.get("id").and_then(strict_int);
     (id, parse_request(&object))
@@ -176,10 +187,18 @@ pub fn parse_request(object: &Value) -> Check<Request> {
 }
 
 fn fields(args: &Map<String, Value>, required: &[&str]) -> Check<()> {
-    if let Some(missing) = required.iter().filter(|name| !args.contains_key(**name)).min() {
+    if let Some(missing) = required
+        .iter()
+        .filter(|name| !args.contains_key(**name))
+        .min()
+    {
         return Err(BridgeError::invalid(format!("missing argument: {missing}")));
     }
-    if let Some(extra) = args.keys().filter(|key| !required.contains(&key.as_str())).min() {
+    if let Some(extra) = args
+        .keys()
+        .filter(|key| !required.contains(&key.as_str()))
+        .min()
+    {
         return Err(BridgeError::invalid(format!("unknown argument: {extra}")));
     }
     Ok(())
@@ -208,7 +227,9 @@ fn validate_args(op: &str, args: &Map<String, Value>) -> Check<Value> {
     }
     match op {
         "snapshot" => {
-            if !args.is_empty() && !(args.len() == 1 && args.get("force").is_some_and(Value::is_boolean)) {
+            if !args.is_empty()
+                && !(args.len() == 1 && args.get("force").is_some_and(Value::is_boolean))
+            {
                 return Err(BridgeError::invalid(
                     "snapshot accepts only a boolean force argument",
                 ));
@@ -227,12 +248,20 @@ fn validate_args(op: &str, args: &Map<String, Value>) -> Check<Value> {
             };
             let mut clean = Vec::new();
             for item in ops {
-                let kind = item.get("op").and_then(Value::as_str).filter(|k| matches!(*k, "bind" | "adopt"));
+                let kind = item
+                    .get("op")
+                    .and_then(Value::as_str)
+                    .filter(|k| matches!(*k, "bind" | "adopt"));
                 let (Some(kind), Some(item)) = (kind, item.as_object()) else {
-                    return Err(BridgeError::invalid("each batch operation must be bind or adopt"));
+                    return Err(BridgeError::invalid(
+                        "each batch operation must be bind or adopt",
+                    ));
                 };
-                let fields: Map<String, Value> =
-                    item.iter().filter(|(key, _)| key.as_str() != "op").map(|(k, v)| (k.clone(), v.clone())).collect();
+                let fields: Map<String, Value> = item
+                    .iter()
+                    .filter(|(key, _)| key.as_str() != "op")
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
                 let mut checked = helper_args(kind, &fields)?;
                 checked["op"] = json!(kind);
                 clean.push(checked);
@@ -310,7 +339,9 @@ enum Param {
     Iface,
     App,
     Policy,
-    Dns { keep: bool },
+    Dns {
+        keep: bool,
+    },
     Limit,
     Mbit,
     Bool,
@@ -342,9 +373,10 @@ fn spec(op: &str) -> &'static [(&'static str, Param, bool)] {
             ("app", Param::App, REQUIRED),
             ("restore", Param::OptBool, false),
         ],
-        "stop_app" | "remove_route" | "restore_route" | "forget_route" | "start_app" => {
-            &[("iface", Param::Iface, REQUIRED), ("app", Param::App, REQUIRED)]
-        }
+        "stop_app" | "remove_route" | "restore_route" | "forget_route" | "start_app" => &[
+            ("iface", Param::Iface, REQUIRED),
+            ("app", Param::App, REQUIRED),
+        ],
         "set_settings" => &[
             ("auto_restore", Param::OptBool, false),
             ("route_on_start", Param::OptBool, false),
@@ -358,13 +390,19 @@ fn spec(op: &str) -> &'static [(&'static str, Param, bool)] {
             ("network", Param::Network, false),
         ],
         "restore_now" => &[("iface", Param::Iface, REQUIRED)],
-        "restart_app" => &[("iface", Param::Iface, REQUIRED), ("app", Param::App, REQUIRED)],
+        "restart_app" => &[
+            ("iface", Param::Iface, REQUIRED),
+            ("app", Param::App, REQUIRED),
+        ],
         "kill_app" => &[("app", Param::App, REQUIRED), ("force", Param::Bool, false)],
         "teardown_idle" | "reconnect" => &[],
         "reset" => &[("kill_apps", Param::Bool, false)],
         "verify" | "remove_namespace" => &[("iface", Param::Iface, REQUIRED)],
         "release_adoption" => &[("id", Param::AdoptId, REQUIRED)],
-        "set_dns" => &[("iface", Param::Iface, REQUIRED), ("dns", Param::Dns { keep: false }, REQUIRED)],
+        "set_dns" => &[
+            ("iface", Param::Iface, REQUIRED),
+            ("dns", Param::Dns { keep: false }, REQUIRED),
+        ],
         "set_limit" => &[
             ("iface", Param::Iface, REQUIRED),
             ("down", Param::Mbit, false),
@@ -382,7 +420,9 @@ fn spec(op: &str) -> &'static [(&'static str, Param, bool)] {
 
 fn helper_args(op: &str, args: &Map<String, Value>) -> Check<Value> {
     if args.contains_key("env") {
-        return Err(BridgeError::invalid("the bridge supplies the desktop environment"));
+        return Err(BridgeError::invalid(
+            "the bridge supplies the desktop environment",
+        ));
     }
     let mut args = args.clone();
     if matches!(op, "bind" | "set_dns")
@@ -395,7 +435,9 @@ fn helper_args(op: &str, args: &Map<String, Value>) -> Check<Value> {
     let specs = spec(op);
     for key in args.keys() {
         if !specs.iter().any(|(name, _, _)| name == key) {
-            return Err(BridgeError::invalid(format!("unknown parameter for {op}: {key}")));
+            return Err(BridgeError::invalid(format!(
+                "unknown parameter for {op}: {key}"
+            )));
         }
     }
     let mut clean = Map::new();
@@ -405,7 +447,9 @@ fn helper_args(op: &str, args: &Map<String, Value>) -> Check<Value> {
                 clean.insert((*name).into(), check_param(name, *kind, value)?);
             }
             None if *required => {
-                return Err(BridgeError::invalid(format!("missing parameter for {op}: {name}")));
+                return Err(BridgeError::invalid(format!(
+                    "missing parameter for {op}: {name}"
+                )));
             }
             None => {
                 if let Some(default) = default_param(*kind) {
@@ -434,20 +478,28 @@ fn check_param(name: &str, kind: Param, value: &Value) -> Check<Value> {
         Param::App => Ok(json!(check_app(name, value)?)),
         Param::Policy => match value.as_str() {
             Some(policy @ ("ask" | "close" | "separate" | "adopt")) => Ok(json!(policy)),
-            _ => Err(BridgeError::invalid(format!("{name} must be one of ask, close, separate, adopt"))),
+            _ => Err(BridgeError::invalid(format!(
+                "{name} must be one of ask, close, separate, adopt"
+            ))),
         },
         Param::MovePolicy => match value.as_str() {
             Some(policy @ ("close" | "adopt")) => Ok(json!(policy)),
-            _ => Err(BridgeError::invalid(format!("{name} must be close or adopt"))),
+            _ => Err(BridgeError::invalid(format!(
+                "{name} must be close or adopt"
+            ))),
         },
         Param::Choice => match value.as_str() {
             Some(choice @ ("ask" | "close" | "adopt" | "separate")) => Ok(json!(choice)),
-            _ => Err(BridgeError::invalid(format!("{name} must be one of ask, close, adopt, separate"))),
+            _ => Err(BridgeError::invalid(format!(
+                "{name} must be one of ask, close, adopt, separate"
+            ))),
         },
         Param::Network => match value {
             Value::Null => Ok(Value::Null),
             Value::String(text) if text.is_empty() => Ok(Value::Null),
-            Value::String(text) if text.len() <= MAX_NETWORK_BYTES && !text.chars().any(char::is_control) => {
+            Value::String(text)
+                if text.len() <= MAX_NETWORK_BYTES && !text.chars().any(char::is_control) =>
+            {
                 Ok(value.clone())
             }
             _ => Err(BridgeError::invalid(format!(
@@ -459,7 +511,10 @@ fn check_param(name: &str, kind: Param, value: &Value) -> Check<Value> {
             _ => Err(BridgeError::invalid(format!("{name} must be a boolean"))),
         },
         Param::AdoptId => match value.as_str() {
-            Some(id) if (8..=32).contains(&id.len()) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) => {
+            Some(id)
+                if (8..=32).contains(&id.len())
+                    && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+            {
                 Ok(json!(id))
             }
             _ => Err(BridgeError::invalid(format!(
@@ -469,8 +524,14 @@ fn check_param(name: &str, kind: Param, value: &Value) -> Check<Value> {
         Param::Dns { keep } => match value {
             Value::String(text) if text == "auto" || (keep && text == "keep") => Ok(value.clone()),
             Value::String(_) => {
-                let choices = if keep { "\"auto\", \"keep\"" } else { "\"auto\"" };
-                Err(BridgeError::invalid(format!("{name} must be {choices} or a list of servers")))
+                let choices = if keep {
+                    "\"auto\", \"keep\""
+                } else {
+                    "\"auto\""
+                };
+                Err(BridgeError::invalid(format!(
+                    "{name} must be {choices} or a list of servers"
+                )))
             }
             other => check_servers(other)
                 .map(|servers| json!(servers))
@@ -481,15 +542,21 @@ fn check_param(name: &str, kind: Param, value: &Value) -> Check<Value> {
             if value.is_null() {
                 return Ok(Value::Null);
             }
-            let Some(limit) = value.as_object().filter(|m| m.keys().all(|k| k == "down" || k == "up")) else {
-                return Err(BridgeError::invalid(format!("{name} must be an object with down and up")));
+            let Some(limit) = value
+                .as_object()
+                .filter(|m| m.keys().all(|k| k == "down" || k == "up"))
+            else {
+                return Err(BridgeError::invalid(format!(
+                    "{name} must be an object with down and up"
+                )));
             };
             let mut clean = Map::new();
             for key in ["down", "up"] {
                 let item = limit.get(key).unwrap_or(&Value::Null);
                 clean.insert(
                     key.into(),
-                    check_mbit(item).map_err(|e| BridgeError::invalid(format!("{name}.{key}: {e}")))?,
+                    check_mbit(item)
+                        .map_err(|e| BridgeError::invalid(format!("{name}.{key}: {e}")))?,
                 );
             }
             Ok(Value::Object(clean))
@@ -517,10 +584,14 @@ pub fn check_iface(name: &str, value: &Value) -> Check<String> {
 
 pub fn check_app(name: &str, value: &Value) -> Check<String> {
     let Value::String(path) = value else {
-        return Err(BridgeError::invalid(format!("{name} must be an absolute path to a file")));
+        return Err(BridgeError::invalid(format!(
+            "{name} must be an absolute path to a file"
+        )));
     };
     if !is_absolute(path) || path.ends_with(['\\', '/']) {
-        return Err(BridgeError::invalid(format!("{name} must be an absolute path to a file")));
+        return Err(BridgeError::invalid(format!(
+            "{name} must be an absolute path to a file"
+        )));
     }
     if path.chars().any(|c| matches!(c, '\0' | '\r' | '\n')) || path.len() > MAX_TEXT_BYTES {
         return Err(BridgeError::invalid(format!(
@@ -551,7 +622,11 @@ pub fn valid_server(text: &str) -> bool {
         return false;
     };
     // Python's `is_reserved` is 240.0.0.0/4, which includes the broadcast address.
-    !(addr.is_loopback() || addr.is_link_local() || addr.is_multicast() || addr.is_unspecified() || addr.octets()[0] >= 240)
+    !(addr.is_loopback()
+        || addr.is_link_local()
+        || addr.is_multicast()
+        || addr.is_unspecified()
+        || addr.octets()[0] >= 240)
 }
 
 pub fn check_servers(value: &Value) -> Result<Vec<String>, String> {
@@ -657,12 +732,18 @@ mod tests {
         for (op, args) in [
             ("command", json!({"argv": ["anything"]})),
             ("snapshot", json!({"force": "yes"})),
-            ("stop_app", json!({"iface": "Wi-Fi", "app": r"C:\a.exe", "unexpected": true})),
+            (
+                "stop_app",
+                json!({"iface": "Wi-Fi", "app": r"C:\a.exe", "unexpected": true}),
+            ),
         ] {
             assert!(request(op, args.clone()).is_err(), "{op} {args}");
         }
         let parsed = request("snapshot", json!({"force": true})).unwrap();
-        assert_eq!((parsed.id, parsed.op, parsed.args), (7, "snapshot".into(), json!({"force": true})));
+        assert_eq!(
+            (parsed.id, parsed.op, parsed.args),
+            (7, "snapshot".into(), json!({"force": true}))
+        );
         assert!(request("snapshot", json!({})).is_ok());
     }
 
@@ -670,15 +751,42 @@ mod tests {
     fn envelope_errors_match_the_python_bridge() {
         let cases = [
             (json!([1]), "request must be an object"),
-            (json!({"v": 1, "id": 1, "op": "snapshot"}), "missing argument: args"),
-            (json!({"v": 1, "id": 1, "op": "snapshot", "args": {}, "x": 1}), "unknown argument: x"),
-            (json!({"v": 2, "id": 1, "op": "snapshot", "args": {}}), "unsupported protocol version; expected 1"),
-            (json!({"v": 1.0, "id": 1, "op": "snapshot", "args": {}}), "unsupported protocol version; expected 1"),
-            (json!({"v": true, "id": 1, "op": "snapshot", "args": {}}), "unsupported protocol version; expected 1"),
-            (json!({"v": 1, "id": "1", "op": "snapshot", "args": {}}), "id must be an integer"),
-            (json!({"v": 1, "id": 1, "op": 5, "args": {}}), "op must be a string and args must be an object"),
-            (json!({"v": 1, "id": 1, "op": "snapshot", "args": []}), "op must be a string and args must be an object"),
-            (json!({"v": 1, "id": 1, "op": "nope", "args": {}}), "unknown operation"),
+            (
+                json!({"v": 1, "id": 1, "op": "snapshot"}),
+                "missing argument: args",
+            ),
+            (
+                json!({"v": 1, "id": 1, "op": "snapshot", "args": {}, "x": 1}),
+                "unknown argument: x",
+            ),
+            (
+                json!({"v": 2, "id": 1, "op": "snapshot", "args": {}}),
+                "unsupported protocol version; expected 1",
+            ),
+            (
+                json!({"v": 1.0, "id": 1, "op": "snapshot", "args": {}}),
+                "unsupported protocol version; expected 1",
+            ),
+            (
+                json!({"v": true, "id": 1, "op": "snapshot", "args": {}}),
+                "unsupported protocol version; expected 1",
+            ),
+            (
+                json!({"v": 1, "id": "1", "op": "snapshot", "args": {}}),
+                "id must be an integer",
+            ),
+            (
+                json!({"v": 1, "id": 1, "op": 5, "args": {}}),
+                "op must be a string and args must be an object",
+            ),
+            (
+                json!({"v": 1, "id": 1, "op": "snapshot", "args": []}),
+                "op must be a string and args must be an object",
+            ),
+            (
+                json!({"v": 1, "id": 1, "op": "nope", "args": {}}),
+                "unknown operation",
+            ),
         ];
         for (body, expected) in cases {
             assert_eq!(message(parse_request(&body)), expected, "{body}");
@@ -692,13 +800,22 @@ mod tests {
         assert_eq!(result.unwrap_err().code, "invalid_request");
         let (id, result) = parse_line(b"{not json");
         assert_eq!(id, None);
-        assert_eq!(result.unwrap_err().message, "request must be valid UTF-8 JSON");
+        assert_eq!(
+            result.unwrap_err().message,
+            "request must be valid UTF-8 JSON"
+        );
         let (_, result) = parse_line(b"\xff\xfe");
-        assert_eq!(result.unwrap_err().message, "request must be valid UTF-8 JSON");
+        assert_eq!(
+            result.unwrap_err().message,
+            "request must be valid UTF-8 JSON"
+        );
         let (_, result) = parse_line(br#"{"v":1,"id":NaN,"op":"snapshot","args":{}}"#);
         assert!(result.is_err());
         let big = vec![b' '; MAX_LINE + 1];
-        assert_eq!(parse_line(&big).1.unwrap_err().message, "request exceeds the size limit");
+        assert_eq!(
+            parse_line(&big).1.unwrap_err().message,
+            "request exceeds the size limit"
+        );
     }
 
     #[test]
@@ -713,7 +830,14 @@ mod tests {
         for op in ["apps", "resolve_app", "running_apps", "vpn_list"] {
             assert_eq!(queue_for(op), Queue::Read, "{op}");
         }
-        for op in ["batch", "stop_app", "set_dns", "save_report", "setup_engine", "passwordless"] {
+        for op in [
+            "batch",
+            "stop_app",
+            "set_dns",
+            "save_report",
+            "setup_engine",
+            "passwordless",
+        ] {
             assert_eq!(queue_for(op), Queue::Action, "{op}");
         }
     }
@@ -721,7 +845,10 @@ mod tests {
     #[test]
     fn empty_ops_take_no_arguments() {
         assert!(request("apps", json!({})).is_ok());
-        assert_eq!(message(request("apps", json!({"x": 1}))), "unknown argument: x");
+        assert_eq!(
+            message(request("apps", json!({"x": 1}))),
+            "unknown argument: x"
+        );
         assert!(request("save_report", json!({})).is_ok());
         assert!(request("setup_engine", json!({})).is_ok());
         assert!(request("setup_engine", json!({"x": 1})).is_err());
@@ -737,7 +864,13 @@ mod tests {
         assert!(ok("/usr/bin/firefox").is_err());
         assert!(ok(r"C:\Windows\").is_err());
         assert!(ok("C:\\a\n.exe").is_err());
-        assert!(request("running_apps", json!({"paths": [r"C:\a.exe", "relative.exe"]})).is_err());
+        assert!(
+            request(
+                "running_apps",
+                json!({"paths": [r"C:\a.exe", "relative.exe"]})
+            )
+            .is_err()
+        );
         assert!(request("running_apps", json!({"paths": [r"C:\a.exe"]})).is_ok());
         assert!(request("running_apps", json!({"paths": vec![r"C:\a.exe"; 51]})).is_err());
     }
@@ -759,21 +892,43 @@ mod tests {
     #[test]
     fn dns_accepts_presets_lists_and_text() {
         let bind = |dns: Value| {
-            request("batch", json!({"ops": [{"op": "bind", "iface": "Wi-Fi", "app": r"C:\a.exe", "dns": dns}]}))
-                .map(|r| r.args["ops"][0]["dns"].clone())
+            request(
+                "batch",
+                json!({"ops": [{"op": "bind", "iface": "Wi-Fi", "app": r"C:\a.exe", "dns": dns}]}),
+            )
+            .map(|r| r.args["ops"][0]["dns"].clone())
         };
         assert_eq!(bind(json!("auto")).unwrap(), json!("auto"));
         assert_eq!(bind(json!("keep")).unwrap(), json!("keep"));
-        assert_eq!(bind(json!("cloudflare")).unwrap(), json!(["1.1.1.1", "1.0.0.1"]));
+        assert_eq!(
+            bind(json!("cloudflare")).unwrap(),
+            json!(["1.1.1.1", "1.0.0.1"])
+        );
         assert_eq!(bind(json!("Google: 8.8.8.8")).unwrap(), json!(["8.8.8.8"]));
-        assert_eq!(bind(json!("9.9.9.9, 1.1.1.1")).unwrap(), json!(["9.9.9.9", "1.1.1.1"]));
-        assert_eq!(bind(json!(["1.1.1.1", "1.1.1.1"])).unwrap(), json!(["1.1.1.1"]));
-        for bad in [json!("127.0.0.53"), json!("0.0.0.0"), json!("169.254.1.1"), json!("255.255.255.255"),
-            json!("1.1.1.1 2.2.2.2 3.3.3.3 4.4.4.4 5.5.5.5"), json!([]), json!([1]), json!("")] {
+        assert_eq!(
+            bind(json!("9.9.9.9, 1.1.1.1")).unwrap(),
+            json!(["9.9.9.9", "1.1.1.1"])
+        );
+        assert_eq!(
+            bind(json!(["1.1.1.1", "1.1.1.1"])).unwrap(),
+            json!(["1.1.1.1"])
+        );
+        for bad in [
+            json!("127.0.0.53"),
+            json!("0.0.0.0"),
+            json!("169.254.1.1"),
+            json!("255.255.255.255"),
+            json!("1.1.1.1 2.2.2.2 3.3.3.3 4.4.4.4 5.5.5.5"),
+            json!([]),
+            json!([1]),
+            json!(""),
+        ] {
             assert!(bind(bad.clone()).is_err(), "{bad}");
         }
-        assert_eq!(message(request("set_dns", json!({"iface": "Wi-Fi", "dns": "keep"}))),
-            "dns must be \"auto\" or a list of servers");
+        assert_eq!(
+            message(request("set_dns", json!({"iface": "Wi-Fi", "dns": "keep"}))),
+            "dns must be \"auto\" or a list of servers"
+        );
         assert!(request("set_dns", json!({"iface": "Wi-Fi", "dns": "quad9"})).is_ok());
     }
 
@@ -782,13 +937,25 @@ mod tests {
         let limit = |value: Value| request("set_limit", json!({"iface": "Wi-Fi", "down": value}));
         assert_eq!(limit(json!(5)).unwrap().args["down"], json!(5.0));
         assert_eq!(limit(Value::Null).unwrap().args["down"], Value::Null);
-        for bad in [json!(0), json!(0.01), json!(100_001), json!("5"), json!(true)] {
+        for bad in [
+            json!(0),
+            json!(0.01),
+            json!(100_001),
+            json!("5"),
+            json!(true),
+        ] {
             assert!(limit(bad.clone()).is_err(), "{bad}");
         }
         let bind = |limit: Value| {
-            request("batch", json!({"ops": [{"op": "bind", "iface": "Wi-Fi", "app": r"C:\a.exe", "limit": limit}]}))
+            request(
+                "batch",
+                json!({"ops": [{"op": "bind", "iface": "Wi-Fi", "app": r"C:\a.exe", "limit": limit}]}),
+            )
         };
-        assert_eq!(bind(json!({"down": 10, "up": null})).unwrap().args["ops"][0]["limit"], json!({"down": 10.0, "up": null}));
+        assert_eq!(
+            bind(json!({"down": 10, "up": null})).unwrap().args["ops"][0]["limit"],
+            json!({"down": 10.0, "up": null})
+        );
         assert!(bind(json!({"down": 10, "other": 1})).is_err());
         assert!(bind(json!(5)).is_err());
     }
@@ -797,14 +964,34 @@ mod tests {
     fn batch_rules_match_the_python_bridge() {
         assert!(request("batch", json!({"ops": []})).is_err());
         assert!(request("batch", json!({"ops": vec![json!({"op": "adopt", "iface": "Wi-Fi", "app": r"C:\a.exe"}); 51]})).is_err());
-        assert_eq!(message(request("batch", json!({"ops": [{"op": "set_limit", "iface": "x"}]}))),
-            "each batch operation must be bind or adopt");
-        assert_eq!(message(request("batch", json!({"ops": [{"op": "bind", "iface": "Wi-Fi"}]}))),
-            "missing parameter for bind: app");
-        assert_eq!(message(request("batch", json!({"ops": [{"op": "bind", "iface": "Wi-Fi", "app": r"C:\a.exe", "x": 1}]}))),
-            "unknown parameter for bind: x");
-        assert_eq!(message(request("batch", json!({"ops": [{"op": "bind", "iface": "Wi-Fi", "app": r"C:\a.exe", "running_policy": "x"}]}))),
-            "running_policy must be one of ask, close, separate, adopt");
+        assert_eq!(
+            message(request(
+                "batch",
+                json!({"ops": [{"op": "set_limit", "iface": "x"}]})
+            )),
+            "each batch operation must be bind or adopt"
+        );
+        assert_eq!(
+            message(request(
+                "batch",
+                json!({"ops": [{"op": "bind", "iface": "Wi-Fi"}]})
+            )),
+            "missing parameter for bind: app"
+        );
+        assert_eq!(
+            message(request(
+                "batch",
+                json!({"ops": [{"op": "bind", "iface": "Wi-Fi", "app": r"C:\a.exe", "x": 1}]})
+            )),
+            "unknown parameter for bind: x"
+        );
+        assert_eq!(
+            message(request(
+                "batch",
+                json!({"ops": [{"op": "bind", "iface": "Wi-Fi", "app": r"C:\a.exe", "running_policy": "x"}]})
+            )),
+            "running_policy must be one of ask, close, separate, adopt"
+        );
     }
 
     #[test]
@@ -815,7 +1002,10 @@ mod tests {
         assert!(request("passwordless", json!({"on": false})).is_ok());
         assert!(request("passwordless", json!({"on": "no"})).is_err());
         assert!(request("open_report_folder", json!({"path": r"C:\Users\a\reports"})).is_ok());
-        assert_eq!(message(request("open_report_folder", json!({"path": "reports"}))), "path must be absolute");
+        assert_eq!(
+            message(request("open_report_folder", json!({"path": "reports"}))),
+            "path must be absolute"
+        );
         assert!(request("resolve_app", json!({"path": "notepad"})).is_ok());
         assert!(request("resolve_app", json!({"path": ""})).is_err());
         let uuid = "123e4567-e89b-12d3-a456-426614174000";
@@ -823,26 +1013,58 @@ mod tests {
         assert!(request("vpn_disconnect", json!({"uuid": "x"})).is_err());
         assert!(request("open_log", json!({"iface": "Wi-Fi", "app": r"C:\a.exe"})).is_ok());
         assert!(request("reset", json!({"kill_apps": true})).is_ok());
-        assert_eq!(request("kill_app", json!({"app": r"C:\a.exe"})).unwrap().args["force"], json!(false));
+        assert_eq!(
+            request("kill_app", json!({"app": r"C:\a.exe"}))
+                .unwrap()
+                .args["force"],
+            json!(false)
+        );
     }
 
     #[test]
     fn saved_route_ops_check_their_arguments() {
         let lane = json!({"iface": "Wi-Fi", "app": r"C:\a.exe"});
-        for op in ["remove_route", "restore_route", "forget_route", "start_app", "stop_app"] {
+        for op in [
+            "remove_route",
+            "restore_route",
+            "forget_route",
+            "start_app",
+            "stop_app",
+        ] {
             let parsed = request(op, lane.clone()).unwrap();
             assert_eq!(parsed.args, lane, "{op}");
             assert_eq!(queue_for(op), Queue::Action, "{op}");
-            assert!(request(op, json!({"iface": "Wi-Fi"})).is_err(), "{op} without app");
-            assert!(request(op, json!({"iface": "Wi-Fi", "app": "a.exe"})).is_err(), "{op} relative app");
-            assert!(request(op, json!({"iface": "Wi-Fi", "app": r"C:\a.exe", "x": 1})).is_err(), "{op} extra");
+            assert!(
+                request(op, json!({"iface": "Wi-Fi"})).is_err(),
+                "{op} without app"
+            );
+            assert!(
+                request(op, json!({"iface": "Wi-Fi", "app": "a.exe"})).is_err(),
+                "{op} relative app"
+            );
+            assert!(
+                request(op, json!({"iface": "Wi-Fi", "app": r"C:\a.exe", "x": 1})).is_err(),
+                "{op} extra"
+            );
         }
         // set_settings: optional booleans, nothing filled in that was not sent.
-        assert_eq!(request("set_settings", json!({"auto_restore": false})).unwrap().args, json!({"auto_restore": false}));
-        assert_eq!(request("set_settings", json!({"reconnect_on_move": false})).unwrap().args, json!({"reconnect_on_move": false}));
+        assert_eq!(
+            request("set_settings", json!({"auto_restore": false}))
+                .unwrap()
+                .args,
+            json!({"auto_restore": false})
+        );
+        assert_eq!(
+            request("set_settings", json!({"reconnect_on_move": false}))
+                .unwrap()
+                .args,
+            json!({"reconnect_on_move": false})
+        );
         assert_eq!(request("set_settings", json!({})).unwrap().args, json!({}));
         assert_eq!(
-            request("set_settings", json!({"reconnect_on_move": false})).unwrap().args,
+            request("set_settings", json!({"reconnect_on_move": false}))
+                .unwrap()
+                .args,
             json!({"reconnect_on_move": false})
         );
         assert!(request("set_settings", json!({"reconnect_on_move": 0})).is_err());
@@ -858,13 +1080,31 @@ mod tests {
             request("set_route_options", args)
         };
         assert_eq!(opts(json!({})).unwrap().args, lane);
-        let parsed = opts(json!({"restore": false, "running_choice": "adopt", "network": "mist"})).unwrap();
-        assert_eq!((parsed.args["restore"].clone(), parsed.args["running_choice"].clone(), parsed.args["network"].clone()),
-            (json!(false), json!("adopt"), json!("mist")));
-        assert_eq!(opts(json!({"network": null})).unwrap().args["network"], Value::Null);
-        assert_eq!(opts(json!({"network": ""})).unwrap().args["network"], Value::Null);
-        for bad in [json!({"running_choice": "always"}), json!({"network": 5}), json!({"network": "a\nb"}),
-            json!({"network": "x".repeat(129)}), json!({"restore": 1})] {
+        let parsed =
+            opts(json!({"restore": false, "running_choice": "adopt", "network": "mist"})).unwrap();
+        assert_eq!(
+            (
+                parsed.args["restore"].clone(),
+                parsed.args["running_choice"].clone(),
+                parsed.args["network"].clone()
+            ),
+            (json!(false), json!("adopt"), json!("mist"))
+        );
+        assert_eq!(
+            opts(json!({"network": null})).unwrap().args["network"],
+            Value::Null
+        );
+        assert_eq!(
+            opts(json!({"network": ""})).unwrap().args["network"],
+            Value::Null
+        );
+        for bad in [
+            json!({"running_choice": "always"}),
+            json!({"network": 5}),
+            json!({"network": "a\nb"}),
+            json!({"network": "x".repeat(129)}),
+            json!({"restore": 1}),
+        ] {
             assert!(opts(bad.clone()).is_err(), "{bad}");
         }
         // restore_now
@@ -882,7 +1122,10 @@ mod tests {
             request("batch", json!({"ops": [op]})).map(|r| r.args["ops"][0].clone())
         };
         let parsed = bind(json!({"running_policy": "adopt", "restore": false})).unwrap();
-        assert_eq!((parsed["running_policy"].clone(), parsed["restore"].clone()), (json!("adopt"), json!(false)));
+        assert_eq!(
+            (parsed["running_policy"].clone(), parsed["restore"].clone()),
+            (json!("adopt"), json!(false))
+        );
         assert!(bind(json!({})).unwrap().get("restore").is_none());
         assert!(bind(json!({"restore": "yes"})).is_err());
         let adopt = request("batch", json!({"ops": [{"op": "adopt", "iface": "Wi-Fi", "app": r"C:\a.exe", "restore": true}]})).unwrap();
@@ -896,7 +1139,10 @@ mod tests {
             request("move_app", args)
         };
         assert_eq!(mv(json!({})).unwrap().args["running_policy"], "close");
-        assert_eq!(mv(json!({"running_policy": "adopt"})).unwrap().args["running_policy"], "adopt");
+        assert_eq!(
+            mv(json!({"running_policy": "adopt"})).unwrap().args["running_policy"],
+            "adopt"
+        );
         assert!(mv(json!({"running_policy": "separate"})).is_err());
         // Old windows still send remove_namespace.
         assert!(request("remove_namespace", json!({"iface": "Wi-Fi"})).is_ok());
@@ -904,14 +1150,23 @@ mod tests {
 
     #[test]
     fn replies_have_the_shape_the_window_reads() {
-        assert_eq!(result_message(3, json!({"a": 1})), json!({"v": 1, "id": 3, "result": {"a": 1}}));
+        assert_eq!(
+            result_message(3, json!({"a": 1})),
+            json!({"v": 1, "id": 3, "result": {"a": 1}})
+        );
         let error = BridgeError::new("cancelled", "Setup was cancelled");
         assert_eq!(
             error_message(None, &error),
             json!({"v": 1, "id": null, "error": {"code": "cancelled", "message": "Setup was cancelled"}})
         );
         let with_data = BridgeError::busy().with_data(json!({"n": 1}));
-        assert_eq!(error_message(Some(2), &with_data)["error"]["data"], json!({"n": 1}));
-        assert_eq!(event_message("refresh", json!({})), json!({"v": 1, "event": "refresh", "data": {}}));
+        assert_eq!(
+            error_message(Some(2), &with_data)["error"]["data"],
+            json!({"n": 1})
+        );
+        assert_eq!(
+            event_message("refresh", json!({})),
+            json!({"v": 1, "event": "refresh", "data": {}})
+        );
     }
 }

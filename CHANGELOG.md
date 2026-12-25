@@ -9,6 +9,8 @@ Earlier releases are described in [release_notes.md](release_notes.md).
 
 ### Added
 
+- **Tray icon on Windows.** The same icon and menu as on Linux: your networks and routed apps, with Stop, Restart, Release and speed limits, and a notice when a network goes away, comes back or a routed app closes. It is part of `InterMux.exe`: open "InterMux tray" from the Start menu. "Start at sign-in" in its menu is off until you turn it on. Uninstalling InterMux removes the icon and that entry.
+- **"Move to" in the tray (Linux and Windows).** Every routed app lists the available networks and "Default network", with the current one marked. A move follows the app's "When already running" choice. If that choice is to ask, InterMux opens on the "Application running" question for that app, and nothing changes until you answer. "Default network" takes the app off its route without closing it.
 - **Reconnect open connections when moving an app (Linux).** A new Settings switch, on by default. When an app moves (Move without restarting, a route taken off an app, the watcher following a network, or routing an app that already runs), its open connections end and it reconnects on the new network: TCP is reset (`ss -K`), and UDP/QUIC gets an ICMP port unreachable for the flows that were open, for two minutes. Turn it off to keep downloads and SSH sessions on the old network until they close.
 - **Reconnect open connections when moving an app (Android).** The same Settings switch, on by default, in both looks. The Move application dialog and the App switch widget's sheets say what happens to open connections, following the switch.
 - **Pings from routed apps (Android).** IPv4 and IPv6 pings now get replies through the app's network. Android does not tell InterMux which app sent a ping, so a ping gets no reply while routed apps use different networks, or while one of them waits for its network. It never leaves through another network.
@@ -17,6 +19,10 @@ Earlier releases are described in [release_notes.md](release_notes.md).
 ### Changed
 
 - `nft` (nftables) is now a required tool, also for apps that InterMux starts in their own network. `conntrack` is optional.
+
+### Fixed
+
+- **The Linux tray shows a moved app on its new network.** After a move without restarting, the tray still listed the app on the old network. It also kept listing apps whose route was removed while they ran.
 
 ## [3.0.0-beta.2.1] — 2026-12-06
 

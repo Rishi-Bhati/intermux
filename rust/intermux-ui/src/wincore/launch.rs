@@ -4,7 +4,11 @@
 /// Drive-absolute (`C:\x`, `C:/x`) or UNC (`\\server\share`).
 pub fn is_absolute(path: &str) -> bool {
     let bytes = path.as_bytes();
-    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/') {
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
         return true;
     }
     if path.starts_with(r"\\?\") {
@@ -93,7 +97,10 @@ pub fn is_inside(dir: &str, path: &str) -> bool {
         return false;
     }
     let dir = dir.trim_end_matches('\\');
-    path == dir || path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('\\'))
+    path == dir
+        || path
+            .strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('\\'))
 }
 
 /// Expands `%NAME%` references with `lookup`; unknown names stay as written, like the shell does.
@@ -155,7 +162,11 @@ pub fn browser_kind(exe: &str) -> Option<Browser> {
 pub fn sanitize_iface(iface: &str) -> String {
     let mut out = String::new();
     for c in iface.chars() {
-        let c = if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' };
+        let c = if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+            c
+        } else {
+            '_'
+        };
         if c == '_' && out.ends_with('_') {
             continue;
         }
@@ -163,7 +174,11 @@ pub fn sanitize_iface(iface: &str) -> String {
     }
     let trimmed = out.trim_matches(|c| c == '_' || c == '.');
     let cut: String = trimmed.chars().take(48).collect();
-    if cut.is_empty() { "adapter".into() } else { cut }
+    if cut.is_empty() {
+        "adapter".into()
+    } else {
+        cut
+    }
 }
 
 /// The separate profile folder of a browser on one adapter, so two adapters never share a session.
@@ -278,7 +293,10 @@ mod tests {
     fn is_inside_ignores_case_and_dot_dot() {
         let reports = r"C:\Users\Me\AppData\Local\InterMux\reports";
         assert!(is_inside(reports, &format!(r"{reports}\r.zip")));
-        assert!(is_inside(reports, r"c:\users\me\appdata\local\intermux\REPORTS"));
+        assert!(is_inside(
+            reports,
+            r"c:\users\me\appdata\local\intermux\REPORTS"
+        ));
         assert!(!is_inside(reports, &format!(r"{reports}\..\history.json")));
         assert!(!is_inside(reports, &format!(r"{reports}2\r.zip")));
         assert!(!is_inside("", r"C:\x"));
@@ -286,8 +304,12 @@ mod tests {
 
     #[test]
     fn env_references_expand_and_unknown_ones_stay() {
-        let lookup = |name: &str| (name.eq_ignore_ascii_case("windir")).then(|| r"C:\Windows".to_string());
-        assert_eq!(expand_env(r"%windir%\system32\x.exe", lookup), r"C:\Windows\system32\x.exe");
+        let lookup =
+            |name: &str| (name.eq_ignore_ascii_case("windir")).then(|| r"C:\Windows".to_string());
+        assert_eq!(
+            expand_env(r"%windir%\system32\x.exe", lookup),
+            r"C:\Windows\system32\x.exe"
+        );
         assert_eq!(expand_env(r"%nothing%\x", lookup), r"%nothing%\x");
         assert_eq!(expand_env("100%", lookup), "100%");
         assert_eq!(expand_env("%%a%windir%", lookup), r"%%aC:\Windows");
@@ -297,14 +319,32 @@ mod tests {
     fn browsers_get_a_profile_per_adapter() {
         let local = r"C:\Users\Me\AppData\Local";
         assert_eq!(
-            profile_args(local, r"C:\Program Files\Google\Chrome\Application\chrome.exe", "Wi-Fi"),
+            profile_args(
+                local,
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                "Wi-Fi"
+            ),
             vec![r"--user-data-dir=C:\Users\Me\AppData\Local\InterMux\profiles\chrome-Wi-Fi"]
         );
         assert_eq!(
-            profile_args(local, r"C:\Program Files\Mozilla Firefox\Firefox.exe", "Ethernet 2"),
-            vec!["-no-remote", "-profile", r"C:\Users\Me\AppData\Local\InterMux\profiles\firefox-Ethernet_2"]
+            profile_args(
+                local,
+                r"C:\Program Files\Mozilla Firefox\Firefox.exe",
+                "Ethernet 2"
+            ),
+            vec![
+                "-no-remote",
+                "-profile",
+                r"C:\Users\Me\AppData\Local\InterMux\profiles\firefox-Ethernet_2"
+            ]
         );
-        for exe in ["msedge.exe", "brave.exe", "vivaldi.exe", "opera.exe", "chromium.exe"] {
+        for exe in [
+            "msedge.exe",
+            "brave.exe",
+            "vivaldi.exe",
+            "opera.exe",
+            "chromium.exe",
+        ] {
             assert_eq!(browser_kind(exe), Some(Browser::Chromium), "{exe}");
         }
         assert!(profile_args(local, r"C:\Windows\notepad.exe", "Wi-Fi").is_empty());

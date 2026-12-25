@@ -1,5 +1,6 @@
 use crate::bridge::Input;
 use crate::ui::memory::{self, UiMemory};
+use intermux_common::tray::request::MoveRequest;
 use rune::{Image, ImageCache, TextEdit, Waker};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -15,6 +16,8 @@ pub const BATCH_WINDOW: Duration = Duration::from_secs(1);
 pub const UNDO_TIME: Duration = Duration::from_secs(8);
 /// How long UI memory waits for more changes before it writes `ui.json`.
 pub const MEMORY_DELAY: Duration = Duration::from_millis(600);
+/// How long a move from the tray waits for its route to be listed and for an open dialog to close.
+const ASK_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub struct Request {
@@ -343,8 +346,19 @@ impl App {
 pub fn is_browser(path: &str, name: &str) -> bool {
     let text = format!("{path} {name}").to_ascii_lowercase();
     [
-        "firefox", "chrome", "chromium", "brave", "msedge", "microsoft edge", "vivaldi", "opera",
-        "librewolf", "waterfox", "floorp", "zen-browser", "thorium",
+        "firefox",
+        "chrome",
+        "chromium",
+        "brave",
+        "msedge",
+        "microsoft edge",
+        "vivaldi",
+        "opera",
+        "librewolf",
+        "waterfox",
+        "floorp",
+        "zen-browser",
+        "thorium",
     ]
     .iter()
     .any(|name| text.contains(name))
@@ -567,7 +581,10 @@ impl RowError {
     /// The row's first button: (label, help).
     pub fn retry_button(&self) -> (&'static str, &'static str) {
         if self.needs_restart() {
-            ("Close and reopen", "Close the app and open it again through the new network")
+            (
+                "Close and reopen",
+                "Close the app and open it again through the new network",
+            )
         } else {
             ("Retry", "Try this again")
         }
@@ -660,6 +677,8 @@ pub struct State {
     pub details_open: bool,
     pub composer: Composer,
     pub dialog: Option<Dialog>,
+    /// A move the tray left for this window to ask about, and when it stops waiting.
+    asked: Option<(MoveRequest, Instant)>,
     pub remember: bool,
     pub field: TextEdit,
     pub field2: TextEdit,
@@ -800,7 +819,13 @@ impl State {
     }
 
     /// Sends `op`, marking `row` busy until it answers and sending `then` after it succeeds.
-    pub fn request_row(&mut self, op: &str, args: Value, row: String, then: Vec<Op>) -> Option<u64> {
+    pub fn request_row(
+        &mut self,
+        op: &str,
+        args: Value,
+        row: String,
+        then: Vec<Op>,
+    ) -> Option<u64> {
         self.send(op, args, Some(row), then, None)
     }
 
@@ -909,14 +934,14 @@ impl State {
             .iter()
             .find(|b| b.app == path)
             .map(|b| b.name.clone())
-            .or_else(|| self.apps.iter().find(|a| a.path == path).map(|a| a.name.clone()))
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| {
-                path.rsplit(['/', '\\'])
-                    .next()
-                    .unwrap_or(path)
-                    .to_string()
+            .or_else(|| {
+                self.apps
+                    .iter()
+                    .find(|a| a.path == path)
+                    .map(|a| a.name.clone())
             })
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| path.rsplit(['/', '\\']).next().unwrap_or(path).to_string())
     }
 
     /// What the status bar says while `op` runs.
@@ -939,7 +964,9 @@ impl State {
             "running_apps" => "Checking for running copies…".into(),
             "resolve_app" => "Checking the application…".into(),
             "save_report" => "Collecting diagnostics…".into(),
-            "setup_engine" => "Setting up InterMux. Approve the Windows administrator prompt.".into(),
+            "setup_engine" => {
+                "Setting up InterMux. Approve the Windows administrator prompt.".into()
+            }
             "vpn_connect" => "Connecting the VPN…".into(),
             "vpn_disconnect" => "Disconnecting the VPN…".into(),
             "remove_route" => format!("Removing the route for {app}…"),
@@ -984,7 +1011,9 @@ impl State {
     pub fn busy(&self) -> Option<&str> {
         self.pending
             .values()
-            .find(|p| !is_refresh(&p.op) && !matches!(p.op.as_str(), "set_route_options" | "set_settings"))
+            .find(|p| {
+                !is_refresh(&p.op) && !matches!(p.op.as_str(), "set_route_options" | "set_settings")
+            })
             .map(|p| p.label.as_str())
     }
 
@@ -1135,7 +1164,13 @@ impl State {
         }
         self.jobs
             .retain(|j| !(j.iface == iface && j.app.path == app.path));
-        if self.jobs.iter().filter(|j| j.phase != JobPhase::Done).count() >= 50 {
+        if self
+            .jobs
+            .iter()
+            .filter(|j| j.phase != JobPhase::Done)
+            .count()
+            >= 50
+        {
             return Err("Start or remove queued apps before adding more. A batch can contain up to 50 apps.".into());
         }
         let policy = policy
@@ -1152,7 +1187,11 @@ impl State {
             dns: options.dns,
             limit: options.limit,
             remember: false,
-            phase: if held { JobPhase::Held } else { JobPhase::Queued },
+            phase: if held {
+                JobPhase::Held
+            } else {
+                JobPhase::Queued
+            },
             error: None,
             code: String::new(),
             queued: held,
@@ -1348,11 +1387,44 @@ impl State {
         }
     }
 
+    /// Takes over a move from the tray whose app is running with no remembered choice.
+    pub fn ask_move(&mut self, request: MoveRequest, now: Instant) {
+        self.asked = Some((request, now + ASK_WAIT));
+    }
+
+    /// Shows the tray's move as the usual "Application running" question, once the app's route is
+    /// known and no other dialog is open. True when it was shown.
+    pub fn show_asked_move(&mut self, now: Instant) -> bool {
+        let Some((request, until)) = &self.asked else {
+            return false;
+        };
+        if now >= *until {
+            self.asked = None;
+            return false;
+        }
+        let (key, to) = (route_key(&request.iface, &request.app), request.to.clone());
+        if self.dialog.is_some() || self.binding(&key).is_none() || self.interface(&to).is_none() {
+            return false;
+        }
+        self.asked = None;
+        if self.page != Page::Routes {
+            self.change_page(Page::Routes);
+        }
+        self.select(Selection::App(key.clone()));
+        self.remember = true;
+        self.dialog = Some(Dialog::MoveChoice { key, to });
+        true
+    }
+
     pub fn move_route(&mut self, key: &str, to: &str, policy: &str, remember: bool) {
         let Some(binding) = self.binding(key).cloned() else {
             return;
         };
-        let policy = if binding.offers(policy) { policy } else { "close" };
+        let policy = if binding.offers(policy) {
+            policy
+        } else {
+            "close"
+        };
         let mut args = json!({"iface": binding.iface, "app": binding.app, "to": to});
         let mut then = Vec::new();
         if self.saved_routes() {
@@ -1517,7 +1589,9 @@ impl State {
     pub fn drop_outcome(&self, source: &DragSource, target: &DropTarget) -> DropOutcome {
         match (source, target) {
             (DragSource::Route(key), DropTarget::Default) => match self.binding(key) {
-                Some(binding) if self.can_remove(binding) => DropOutcome::Remove { key: key.clone() },
+                Some(binding) if self.can_remove(binding) => {
+                    DropOutcome::Remove { key: key.clone() }
+                }
                 Some(_) => DropOutcome::Reject("Update InterMux to remove routes".into()),
                 None => DropOutcome::Nothing,
             },
@@ -1767,7 +1841,9 @@ impl State {
     }
 
     fn row_exists(&self, key: &str) -> bool {
-        self.bindings().iter().any(|b| b.key() == key || route_key(&b.iface, &b.app) == key)
+        self.bindings()
+            .iter()
+            .any(|b| b.key() == key || route_key(&b.iface, &b.app) == key)
     }
 
     fn apply_batch(&mut self, result: &Value) {
@@ -1900,9 +1976,14 @@ impl State {
                     vec![("move_app".into(), back)]
                 });
                 if let Some(Selection::App(key)) = &self.selection
-                    && args["app"].as_str().is_some_and(|path| *key == route_key(args["iface"].as_str().unwrap_or_default(), path))
+                    && args["app"].as_str().is_some_and(|path| {
+                        *key == route_key(args["iface"].as_str().unwrap_or_default(), path)
+                    })
                 {
-                    self.selection = Some(Selection::App(route_key(to, args["app"].as_str().unwrap_or_default())));
+                    self.selection = Some(Selection::App(route_key(
+                        to,
+                        args["app"].as_str().unwrap_or_default(),
+                    )));
                 }
                 self.offer(format!("{app} moved to {}.", self.lane_title(to)), undo);
                 self.request("snapshot", json!({}));
@@ -2052,8 +2133,9 @@ impl State {
         if order_changed {
             self.remember_later();
         }
-        self.lane_rects
-            .retain(|name, _| name.is_empty() || snapshot.interfaces.iter().any(|i| &i.name == name));
+        self.lane_rects.retain(|name, _| {
+            name.is_empty() || snapshot.interfaces.iter().any(|i| &i.name == name)
+        });
         self.show_notices(&snapshot.notices);
         // Row errors for routes that are gone mean nothing any more.
         self.row_errors.retain(|key, _| {
@@ -2298,7 +2380,10 @@ impl State {
                 if !app.bindable {
                     let reason = app.reason.clone().filter(|r| !r.is_empty());
                     self.status = Some((
-                        format!("{name}: {}.", reason.unwrap_or_else(|| "Not an application".into())),
+                        format!(
+                            "{name}: {}.",
+                            reason.unwrap_or_else(|| "Not an application".into())
+                        ),
                         true,
                     ));
                 } else {
@@ -2338,7 +2423,13 @@ impl State {
             self.route_resolved(demo_app(path), to);
             return;
         }
-        self.send("resolve_app", json!({"path": path}), None, Vec::new(), Some(to));
+        self.send(
+            "resolve_app",
+            json!({"path": path}),
+            None,
+            Vec::new(),
+            Some(to),
+        );
     }
 }
 
@@ -2513,7 +2604,11 @@ mod tests {
         let (send, requests) = mpsc::channel();
         state.attach(send);
         state.snapshot = Some(Snapshot {
-            interfaces: vec![lane("wlan0", "up"), lane("eth0", "up"), lane("usb0", "down")],
+            interfaces: vec![
+                lane("wlan0", "up"),
+                lane("eth0", "up"),
+                lane("usb0", "down"),
+            ],
             bindings: vec![route("wlan0", "/usr/bin/firefox", "routed")],
             platform: platform.into(),
             settings: saved.then(Settings::default),
@@ -2573,13 +2668,23 @@ mod tests {
             "recently_removed": [{"app": "a", "name": "A", "iface": "x", "removed_at": 1765000000}],
         });
         let snapshot: Snapshot = serde_json::from_value(new).unwrap();
-        assert_eq!(snapshot.settings, Some(Settings { auto_restore: false, route_on_start: false, reconnect_on_move: true }));
+        assert_eq!(
+            snapshot.settings,
+            Some(Settings {
+                auto_restore: false,
+                route_on_start: false,
+                reconnect_on_move: true
+            })
+        );
         assert_eq!(snapshot.interfaces[0].title(), "mist");
         assert!(snapshot.interfaces[0].dns_editable());
         assert!(!snapshot.interfaces[0].limit_editable());
         assert!(!snapshot.bindings[0].restore);
         assert_eq!(snapshot.bindings[0].choice(), "adopt");
-        assert_eq!(snapshot.notices[0].undo.as_ref().unwrap().op, "restore_route");
+        assert_eq!(
+            snapshot.notices[0].undo.as_ref().unwrap().op,
+            "restore_route"
+        );
         assert_eq!(snapshot.recently_removed[0].removed_at, 1_765_000_000.0);
     }
 
@@ -2611,7 +2716,10 @@ mod tests {
         b.error = Some("adapter has no gateway".into());
         assert_eq!(status_word(&b, "mist"), "Failed: adapter has no gateway");
         b.error = None;
-        assert_eq!(status_word(&b, "mist"), "Failed: the route could not be applied");
+        assert_eq!(
+            status_word(&b, "mist"),
+            "Failed: the route could not be applied"
+        );
         // Old peers say nothing: running decides.
         b.status = String::new();
         b.running = true;
@@ -2670,7 +2778,9 @@ mod tests {
         state.apply_snapshot(json!({"notices": [{"id": 5, "text": "old news"}]}));
         assert!(state.offer.is_none());
         assert_eq!(state.memory.last_notice, Some(5));
-        state.apply_snapshot(json!({"notices": [{"id": 5, "text": "old news"}, {"id": 6, "text": "new"}]}));
+        state.apply_snapshot(
+            json!({"notices": [{"id": 5, "text": "old news"}, {"id": 6, "text": "new"}]}),
+        );
         assert_eq!(state.offer.as_ref().map(|o| o.text.as_str()), Some("new"));
     }
 
@@ -2681,13 +2791,25 @@ mod tests {
         rects.insert("wlan0".into(), [0.0, 40.0, 800.0, 120.0]);
         rects.insert("eth0".into(), [0.0, 160.0, 800.0, 80.0]);
         assert_eq!(hit_target(&rects, [10.0, 10.0]), Some(DropTarget::Default));
-        assert_eq!(hit_target(&rects, [10.0, 40.0]), Some(DropTarget::Lane("wlan0".into())));
-        assert_eq!(hit_target(&rects, [799.0, 159.9]), Some(DropTarget::Lane("wlan0".into())));
-        assert_eq!(hit_target(&rects, [10.0, 160.0]), Some(DropTarget::Lane("eth0".into())));
+        assert_eq!(
+            hit_target(&rects, [10.0, 40.0]),
+            Some(DropTarget::Lane("wlan0".into()))
+        );
+        assert_eq!(
+            hit_target(&rects, [799.0, 159.9]),
+            Some(DropTarget::Lane("wlan0".into()))
+        );
+        assert_eq!(
+            hit_target(&rects, [10.0, 160.0]),
+            Some(DropTarget::Lane("eth0".into()))
+        );
         assert_eq!(hit_target(&rects, [10.0, 240.0]), None);
         assert_eq!(hit_target(&rects, [-1.0, 50.0]), None);
         rects.insert("inner".into(), [100.0, 50.0, 50.0, 20.0]);
-        assert_eq!(hit_target(&rects, [120.0, 60.0]), Some(DropTarget::Lane("inner".into())));
+        assert_eq!(
+            hit_target(&rects, [120.0, 60.0]),
+            Some(DropTarget::Lane("inner".into()))
+        );
     }
 
     #[test]
@@ -2697,13 +2819,19 @@ mod tests {
         let row = DragSource::Route(key.clone());
         assert_eq!(
             state.drop_outcome(&row, &DropTarget::Lane("eth0".into())),
-            DropOutcome::Move { key: key.clone(), to: "eth0".into() }
+            DropOutcome::Move {
+                key: key.clone(),
+                to: "eth0".into()
+            }
         );
         assert_eq!(
             state.drop_outcome(&row, &DropTarget::Default),
             DropOutcome::Remove { key: key.clone() }
         );
-        assert_eq!(state.drop_outcome(&row, &DropTarget::Lane("wlan0".into())), DropOutcome::Nothing);
+        assert_eq!(
+            state.drop_outcome(&row, &DropTarget::Lane("wlan0".into())),
+            DropOutcome::Nothing
+        );
         assert_eq!(
             state.drop_outcome(&row, &DropTarget::Lane("usb0".into())),
             DropOutcome::Reject("Not connected".into())
@@ -2717,12 +2845,20 @@ mod tests {
             Err("Not an application".into())
         );
         assert_eq!(
-            state.route_app(app("/usr/bin/vlc"), "usb0", RouteOptions::default(), Instant::now()),
+            state.route_app(
+                app("/usr/bin/vlc"),
+                "usb0",
+                RouteOptions::default(),
+                Instant::now()
+            ),
             Err("Not connected".into())
         );
         // An old peer can't remove a bound route.
         let (old, _requests) = state_with("", false);
-        assert!(matches!(old.drop_outcome(&row, &DropTarget::Default), DropOutcome::Reject(_)));
+        assert!(matches!(
+            old.drop_outcome(&row, &DropTarget::Default),
+            DropOutcome::Reject(_)
+        ));
     }
 
     #[test]
@@ -2751,10 +2887,17 @@ mod tests {
     fn linux_adds_within_one_second_go_out_as_one_batch() {
         let (mut state, requests) = state_with("", true);
         let t0 = Instant::now();
-        let wait = state.route_app(app("/usr/bin/vlc"), "eth0", RouteOptions::default(), t0).unwrap();
+        let wait = state
+            .route_app(app("/usr/bin/vlc"), "eth0", RouteOptions::default(), t0)
+            .unwrap();
         assert_eq!(wait, BATCH_WINDOW);
         let wait = state
-            .route_app(app("/usr/bin/zoom"), "wlan0", RouteOptions::default(), t0 + Duration::from_millis(600))
+            .route_app(
+                app("/usr/bin/zoom"),
+                "wlan0",
+                RouteOptions::default(),
+                t0 + Duration::from_millis(600),
+            )
             .unwrap();
         assert_eq!(wait, Duration::from_millis(400));
         assert!(!state.flush_routes(t0 + Duration::from_millis(900)));
@@ -2769,12 +2912,21 @@ mod tests {
         assert_eq!(batch.args["ops"].as_array().unwrap().len(), 2);
         // An add while the batch runs waits for it, then goes out on its own.
         state
-            .route_app(app("/usr/bin/steam"), "eth0", RouteOptions::default(), t0 + Duration::from_millis(1100))
+            .route_app(
+                app("/usr/bin/steam"),
+                "eth0",
+                RouteOptions::default(),
+                t0 + Duration::from_millis(1100),
+            )
             .unwrap();
         assert!(!state.flush_routes(t0 + Duration::from_secs(3)));
         state.receive(batch, Ok(json!([{"ok": true, "data": {}}, {"ok": false, "error": {"code": "failed", "message": "No gateway"}}])));
         assert!(state.jobs.iter().all(|j| j.app.path != "/usr/bin/vlc"));
-        let zoom = state.jobs.iter().find(|j| j.app.path == "/usr/bin/zoom").unwrap();
+        let zoom = state
+            .jobs
+            .iter()
+            .find(|j| j.app.path == "/usr/bin/zoom")
+            .unwrap();
         assert_eq!(zoom.phase, JobPhase::Failed);
         assert_eq!(zoom.error.as_deref(), Some("No gateway"));
         assert_eq!(state.offer.as_ref().unwrap().undo[0].0, "remove_route");
@@ -2786,7 +2938,9 @@ mod tests {
     fn windows_adds_go_out_at_once() {
         let (mut state, requests) = state_with("windows", true);
         let now = Instant::now();
-        let wait = state.route_app(app("C:/vlc.exe"), "eth0", RouteOptions::default(), now).unwrap();
+        let wait = state
+            .route_app(app("C:/vlc.exe"), "eth0", RouteOptions::default(), now)
+            .unwrap();
         assert_eq!(wait, Duration::ZERO);
         assert!(state.flush_routes(now));
         assert_eq!(next(&requests).op, "running_apps");
@@ -2814,7 +2968,14 @@ mod tests {
         let (mut state, requests) = state_with("", true);
         state.snapshot.as_mut().unwrap().bindings[0].running_choice = "adopt".into();
         let now = Instant::now();
-        state.route_app(app("/usr/bin/firefox"), "eth0", RouteOptions::default(), now).unwrap();
+        state
+            .route_app(
+                app("/usr/bin/firefox"),
+                "eth0",
+                RouteOptions::default(),
+                now,
+            )
+            .unwrap();
         assert!(state.flush_routes(now + BATCH_WINDOW));
         let batch = next(&requests);
         assert_eq!(batch.op, "batch");
@@ -2823,7 +2984,9 @@ mod tests {
 
         // No remembered choice: ask, and save the answer when Remember stays checked.
         let (mut state, requests) = state_with("", true);
-        state.route_app(app("/usr/bin/vlc"), "eth0", RouteOptions::default(), now).unwrap();
+        state
+            .route_app(app("/usr/bin/vlc"), "eth0", RouteOptions::default(), now)
+            .unwrap();
         state.flush_routes(now + BATCH_WINDOW);
         let check = next(&requests);
         state.receive(check, Ok(json!({"/usr/bin/vlc": 2})));
@@ -2841,14 +3004,19 @@ mod tests {
                 _ => None,
             })
             .expect("choice saved");
-        assert_eq!(save.args, json!({"iface": "eth0", "app": "/usr/bin/vlc", "running_choice": "close"}));
+        assert_eq!(
+            save.args,
+            json!({"iface": "eth0", "app": "/usr/bin/vlc", "running_choice": "close"})
+        );
     }
 
     #[test]
     fn old_peers_get_an_adopt_op_and_no_new_arguments() {
         let (mut state, requests) = state_with("", false);
         let now = Instant::now();
-        state.route_app(app("/usr/bin/vlc"), "eth0", RouteOptions::default(), now).unwrap();
+        state
+            .route_app(app("/usr/bin/vlc"), "eth0", RouteOptions::default(), now)
+            .unwrap();
         state.flush_routes(now + BATCH_WINDOW);
         let check = next(&requests);
         state.receive(check, Ok(json!({"/usr/bin/vlc": 1})));
@@ -2857,10 +3025,21 @@ mod tests {
         };
         state.running_choice(id, Some("adopt"));
         let batch = next(&requests);
-        assert_eq!(batch.args["ops"][0], json!({"op": "adopt", "iface": "eth0", "app": "/usr/bin/vlc"}));
-        state.move_route(&route_key("wlan0", "/usr/bin/firefox"), "eth0", "close", true);
+        assert_eq!(
+            batch.args["ops"][0],
+            json!({"op": "adopt", "iface": "eth0", "app": "/usr/bin/vlc"})
+        );
+        state.move_route(
+            &route_key("wlan0", "/usr/bin/firefox"),
+            "eth0",
+            "close",
+            true,
+        );
         let mv = next(&requests);
-        assert_eq!(mv.args, json!({"iface": "wlan0", "app": "/usr/bin/firefox", "to": "eth0"}));
+        assert_eq!(
+            mv.args,
+            json!({"iface": "wlan0", "app": "/usr/bin/firefox", "to": "eth0"})
+        );
     }
 
     #[test]
@@ -2868,7 +3047,10 @@ mod tests {
         let (mut state, requests) = state_with("", true);
         let key = route_key("wlan0", "/usr/bin/firefox");
         state.remove_route(&key);
-        assert_eq!(state.row_work.get(&key).map(String::as_str), Some("Removing…"));
+        assert_eq!(
+            state.row_work.get(&key).map(String::as_str),
+            Some("Removing…")
+        );
         let remove = next(&requests);
         assert_eq!(remove.op, "remove_route");
         state.receive(
@@ -2896,7 +3078,10 @@ mod tests {
         let mv = next(&requests);
         assert_eq!(mv.args["running_policy"], "adopt");
         state.receive(mv, Ok(json!({})));
-        assert_eq!(state.offer.as_ref().unwrap().undo[0].1, json!({"iface": "eth0", "app": "/usr/bin/firefox", "to": "wlan0", "running_policy": "adopt"}));
+        assert_eq!(
+            state.offer.as_ref().unwrap().undo[0].1,
+            json!({"iface": "eth0", "app": "/usr/bin/firefox", "to": "wlan0", "running_policy": "adopt"})
+        );
     }
 
     #[test]
@@ -2918,7 +3103,12 @@ mod tests {
     fn row_errors_keep_the_bridge_code_and_the_old_message() {
         let (mut state, requests) = state_with("", true);
         let key = route_key("wlan0", "/usr/bin/firefox");
-        state.request_row("stop_app", json!({"iface": "wlan0", "app": "/usr/bin/firefox"}), key.clone(), Vec::new());
+        state.request_row(
+            "stop_app",
+            json!({"iface": "wlan0", "app": "/usr/bin/firefox"}),
+            key.clone(),
+            Vec::new(),
+        );
         let stop = next(&requests);
         let failure: Failure = serde_json::from_value(
             json!({"code": "denied", "message": "Not allowed", "data": {"pids": [4]}}),
@@ -2927,11 +3117,43 @@ mod tests {
         assert_eq!(failure.data["pids"][0], 4);
         state.receive(stop, Err(failure));
         let error = &state.row_errors[&key];
-        assert_eq!((error.code.as_str(), error.message.as_str()), ("denied", "Not allowed"));
+        assert_eq!(
+            (error.code.as_str(), error.message.as_str()),
+            ("denied", "Not allowed")
+        );
         assert_eq!(error.text(), "Failed: Not allowed");
         assert_eq!(error.retry_button().0, "Retry");
         // Errors the window makes itself carry no code.
         assert_eq!(Failure::from("Disconnected").code, "");
+    }
+
+    #[test]
+    fn a_move_from_the_tray_asks_once_its_route_is_known_and_no_dialog_is_open() {
+        let (mut state, requests) = state_with("ask", true);
+        let snapshot = state.snapshot.take();
+        let now = Instant::now();
+        state.page = Page::Settings;
+        state.ask_move(MoveRequest::new("wlan0", "/usr/bin/firefox", "eth0"), now);
+        assert!(!state.show_asked_move(now));
+        state.snapshot = snapshot;
+        state.dialog = Some(Dialog::Import);
+        assert!(!state.show_asked_move(now));
+        state.dialog = None;
+        assert!(state.show_asked_move(now));
+        let key = route_key("wlan0", "/usr/bin/firefox");
+        assert!(
+            matches!(&state.dialog, Some(Dialog::MoveChoice { key: k, to }) if *k == key && to == "eth0")
+        );
+        assert!(state.page == Page::Routes && state.remember);
+        assert_eq!(state.selection, Some(Selection::App(key)));
+        // Nothing was sent, and the question is not asked again.
+        assert!(requests.try_recv().is_err());
+        state.dialog = None;
+        assert!(!state.show_asked_move(now));
+        // One that waited too long is dropped.
+        state.ask_move(MoveRequest::new("wlan0", "/usr/bin/firefox", "eth0"), now);
+        assert!(!state.show_asked_move(now + ASK_WAIT));
+        assert!(!state.show_asked_move(now));
     }
 
     #[test]
@@ -2945,7 +3167,8 @@ mod tests {
             mv,
             Err(Failure {
                 code: NEEDS_RESTART.into(),
-                message: "firefox was started inside InterMux and cannot move without restarting".into(),
+                message: "firefox was started inside InterMux and cannot move without restarting"
+                    .into(),
                 data: json!({"pids": [12]}),
             }),
         );
@@ -2960,10 +3183,16 @@ mod tests {
         state.retry_row(&key);
         let again = next(&requests);
         assert_eq!(again.op, "move_app");
-        assert_eq!(again.args, json!({"iface": "wlan0", "app": "/usr/bin/firefox", "to": "eth0", "running_policy": "close"}));
+        assert_eq!(
+            again.args,
+            json!({"iface": "wlan0", "app": "/usr/bin/firefox", "to": "eth0", "running_policy": "close"})
+        );
         state.receive(again, Ok(json!({})));
         assert!(state.row_errors.is_empty());
-        assert_eq!(state.offer.as_ref().unwrap().undo[0].1["running_policy"], "close");
+        assert_eq!(
+            state.offer.as_ref().unwrap().undo[0].1["running_policy"],
+            "close"
+        );
         while let Ok(Input::Request(request)) = requests.try_recv() {
             assert_ne!(request.op, "set_route_options");
         }
@@ -2973,7 +3202,9 @@ mod tests {
     fn an_add_that_needs_a_restart_retries_by_closing_and_forgets_adopt() {
         let (mut state, requests) = state_with("", true);
         let now = Instant::now();
-        state.route_app(app("/usr/bin/vlc"), "eth0", RouteOptions::default(), now).unwrap();
+        state
+            .route_app(app("/usr/bin/vlc"), "eth0", RouteOptions::default(), now)
+            .unwrap();
         state.flush_routes(now + BATCH_WINDOW);
         let check = next(&requests);
         state.receive(check, Ok(json!({"/usr/bin/vlc": 1})));
@@ -2985,7 +3216,15 @@ mod tests {
         let batch = next(&requests);
         state.receive(batch, Ok(json!([{"ok": false, "error": {"code": "needs_restart", "message": "close and reopen it"}}])));
         let job = state.jobs[0].clone();
-        assert_eq!((job.phase, job.code.as_str(), job.policy.as_str(), job.remember), (JobPhase::Failed, NEEDS_RESTART, "close", false));
+        assert_eq!(
+            (
+                job.phase,
+                job.code.as_str(),
+                job.policy.as_str(),
+                job.remember
+            ),
+            (JobPhase::Failed, NEEDS_RESTART, "close", false)
+        );
         assert_eq!(job.error.as_deref(), Some("vlc must restart to be routed"));
         let _ = next(&requests); // snapshot
         let _ = next(&requests); // apps
@@ -2998,7 +3237,8 @@ mod tests {
 
     #[test]
     fn live_move_false_hides_adopt_and_turns_a_remembered_adopt_into_close() {
-        let missing: Binding = serde_json::from_value(json!({"iface": "wlan0", "app": "/usr/bin/vlc"})).unwrap();
+        let missing: Binding =
+            serde_json::from_value(json!({"iface": "wlan0", "app": "/usr/bin/vlc"})).unwrap();
         assert!(missing.live_move, "a missing live_move means true");
         let (mut state, requests) = state_with("", true);
         let key = route_key("wlan0", "/usr/bin/firefox");
@@ -3023,7 +3263,10 @@ mod tests {
         assert_eq!(follow.args["running_choice"], "close");
         state.snapshot.as_mut().unwrap().bindings[0].live_move = true;
         state.snapshot.as_mut().unwrap().bindings[0].running_choice = "adopt".into();
-        assert_eq!(state.move_policy(&state.bindings()[0].clone()), Some("adopt"));
+        assert_eq!(
+            state.move_policy(&state.bindings()[0].clone()),
+            Some("adopt")
+        );
     }
 
     #[test]

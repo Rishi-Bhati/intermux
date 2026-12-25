@@ -26,24 +26,44 @@ fn or_env(folder: Option<PathBuf>, variable: &str, fallback: &str) -> PathBuf {
 }
 
 pub fn program_files() -> PathBuf {
-    or_env(known_folder(&FOLDERID_ProgramFiles), "ProgramFiles", r"C:\Program Files")
+    or_env(
+        known_folder(&FOLDERID_ProgramFiles),
+        "ProgramFiles",
+        r"C:\Program Files",
+    )
 }
 
 pub fn program_data() -> PathBuf {
-    or_env(known_folder(&FOLDERID_ProgramData), "ProgramData", r"C:\ProgramData")
+    or_env(
+        known_folder(&FOLDERID_ProgramData),
+        "ProgramData",
+        r"C:\ProgramData",
+    )
 }
 
 pub fn local_app_data() -> PathBuf {
-    or_env(known_folder(&FOLDERID_LocalAppData), "LOCALAPPDATA", r"C:\Users\Default\AppData\Local")
+    or_env(
+        known_folder(&FOLDERID_LocalAppData),
+        "LOCALAPPDATA",
+        r"C:\Users\Default\AppData\Local",
+    )
 }
 
 pub fn roaming_app_data() -> PathBuf {
-    or_env(known_folder(&FOLDERID_RoamingAppData), "APPDATA", r"C:\Users\Default\AppData\Roaming")
+    or_env(
+        known_folder(&FOLDERID_RoamingAppData),
+        "APPDATA",
+        r"C:\Users\Default\AppData\Roaming",
+    )
 }
 
 /// `%ProgramFiles%\InterMux`
 pub fn install_dir() -> PathBuf {
     program_files().join("InterMux")
+}
+
+pub fn installed_app() -> PathBuf {
+    install_dir().join("InterMux.exe")
 }
 
 pub fn installed_engine() -> PathBuf {
@@ -90,18 +110,31 @@ pub fn reports_dir() -> PathBuf {
     user_dir().join("reports")
 }
 
-pub fn start_menu_shortcut() -> PathBuf {
+fn start_menu_link(name: &str) -> PathBuf {
     program_data()
         .join("Microsoft")
         .join("Windows")
         .join("Start Menu")
         .join("Programs")
-        .join("InterMux.lnk")
+        .join(name)
+}
+
+pub fn start_menu_shortcut() -> PathBuf {
+    start_menu_link("InterMux.lnk")
+}
+
+/// The same name as the Linux edition's menu entry.
+pub fn tray_shortcut() -> PathBuf {
+    start_menu_link("InterMux tray.lnk")
 }
 
 /// The folders searched for Start menu shortcuts.
 pub fn start_menu_dirs() -> Vec<PathBuf> {
-    let programs = |base: PathBuf| base.join("Microsoft").join("Windows").join("Start Menu").join("Programs");
+    let programs = |base: PathBuf| {
+        base.join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs")
+    };
     vec![programs(program_data()), programs(roaming_app_data())]
 }
-

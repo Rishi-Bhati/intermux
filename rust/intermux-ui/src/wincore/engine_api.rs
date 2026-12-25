@@ -14,7 +14,9 @@ pub const MAX_REPLY: usize = 8 * 1024 * 1024;
 
 /// One request line: `{"v":1,"action":...,"params":...}` and a newline.
 pub fn request_line(action: &str, params: Value) -> Vec<u8> {
-    let mut line = json!({"v": 1, "action": action, "params": params}).to_string().into_bytes();
+    let mut line = json!({"v": 1, "action": action, "params": params})
+        .to_string()
+        .into_bytes();
     line.push(b'\n');
     line
 }
@@ -44,14 +46,18 @@ pub fn parse_response(line: &[u8]) -> Result<Value, EngineError> {
         message: message.into(),
         data: Value::Null,
     };
-    let value: Value = serde_json::from_slice(line).map_err(|_| bad("The InterMux engine sent an unreadable reply."))?;
+    let value: Value = serde_json::from_slice(line)
+        .map_err(|_| bad("The InterMux engine sent an unreadable reply."))?;
     match value.get("ok").and_then(Value::as_bool) {
         Some(true) => Ok(value.get("data").cloned().unwrap_or(Value::Null)),
         Some(false) => {
             let error = value.get("error").cloned().unwrap_or(Value::Null);
             Err(EngineError {
                 code: error["code"].as_str().unwrap_or("internal").to_string(),
-                message: error["message"].as_str().unwrap_or("The InterMux engine reported an error.").to_string(),
+                message: error["message"]
+                    .as_str()
+                    .unwrap_or("The InterMux engine reported an error.")
+                    .to_string(),
                 data: error["data"].clone(),
             })
         }
@@ -234,8 +240,18 @@ pub fn with_route_flags(mut params: Value, restore: bool, network: Option<&str>)
 }
 
 /// The `move_route` params for moving a live route to `iface` in one step.
-pub fn move_route_params(id: &str, iface: &str, pids: &[u32], restore: bool, network: Option<&str>) -> Value {
-    with_route_flags(json!({"id": id, "iface": iface, "pids": pids}), restore, network)
+pub fn move_route_params(
+    id: &str,
+    iface: &str,
+    pids: &[u32],
+    restore: bool,
+    network: Option<&str>,
+) -> Value {
+    with_route_flags(
+        json!({"id": id, "iface": iface, "pids": pids}),
+        restore,
+        network,
+    )
 }
 
 #[cfg(test)]
@@ -253,10 +269,17 @@ mod tests {
 
     #[test]
     fn replies_split_into_data_and_error() {
-        let ok = parse_response(br#"{"ok":true,"data":{"pong":true,"version":"3.0.0-beta.1"}}"#).unwrap();
+        let ok = parse_response(br#"{"ok":true,"data":{"pong":true,"version":"3.0.0-beta.1"}}"#)
+            .unwrap();
         assert_eq!(ping_version(&ok).as_deref(), Some("3.0.0-beta.1"));
-        let error = parse_response(br#"{"ok":false,"error":{"code":"not_found","message":"no such adapter","data":null}}"#).unwrap_err();
-        assert_eq!((error.code.as_str(), error.message.as_str()), ("not_found", "no such adapter"));
+        let error = parse_response(
+            br#"{"ok":false,"error":{"code":"not_found","message":"no such adapter","data":null}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(
+            (error.code.as_str(), error.message.as_str()),
+            ("not_found", "no such adapter")
+        );
         let bridged: BridgeError = error.into();
         assert_eq!(bridged.code, "not_found");
         assert!(bridged.data.is_none());
@@ -294,8 +317,16 @@ mod tests {
         assert_eq!(status.bindings[0].pids, [4, 8]);
         assert!(status.adoptions.is_empty());
         assert_eq!(status.dns["Wi-Fi"], ["1.1.1.1"]);
-        assert_eq!(status.limits["Wi-Fi"], EngineLimit { down: Some(5.0), up: None });
-        let counters = parse_counters(&json!({"t_ms": 1, "interfaces": {"Wi-Fi": {"rx_bytes": 5, "tx_bytes": 6, "rx_bps": 1.5, "tx_bps": 2.5, "active_flows": 3}}, "bindings": {}, "pids": {}}));
+        assert_eq!(
+            status.limits["Wi-Fi"],
+            EngineLimit {
+                down: Some(5.0),
+                up: None
+            }
+        );
+        let counters = parse_counters(
+            &json!({"t_ms": 1, "interfaces": {"Wi-Fi": {"rx_bytes": 5, "tx_bytes": 6, "rx_bps": 1.5, "tx_bps": 2.5, "active_flows": 3}}, "bindings": {}, "pids": {}}),
+        );
         assert_eq!(counters.interfaces["Wi-Fi"].rx_bytes, 5);
         assert_eq!(counters.interfaces["Wi-Fi"].active_flows, 3);
     }
@@ -305,13 +336,21 @@ mod tests {
         let params = bind_register_params("Wi-Fi", r"C:\a.exe", 42, &json!("auto"), &Value::Null);
         assert_eq!(params["pids"], json!([42]));
         assert!(params.get("limit").is_none());
-        let params = bind_register_params("Wi-Fi", r"C:\a.exe", 42, &json!(["1.1.1.1"]), &json!({"down": 5.0, "up": null}));
+        let params = bind_register_params(
+            "Wi-Fi",
+            r"C:\a.exe",
+            42,
+            &json!(["1.1.1.1"]),
+            &json!({"down": 5.0, "up": null}),
+        );
         assert_eq!(params["limit"], json!({"down": 5.0, "up": null}));
     }
 
     #[test]
     fn flags_pins_ssid_and_events_are_read() {
-        let nics = parse_interfaces(&json!({"interfaces": [{"name": "Wi-Fi", "ssid": "mist"}, {"name": "Ethernet", "ssid": null}]}));
+        let nics = parse_interfaces(
+            &json!({"interfaces": [{"name": "Wi-Fi", "ssid": "mist"}, {"name": "Ethernet", "ssid": null}]}),
+        );
         assert_eq!(nics[0].ssid.as_deref(), Some("mist"));
         assert_eq!(nics[1].ssid, None);
         let status = parse_status(&json!({
@@ -319,10 +358,16 @@ mod tests {
             "pins": [{"id": "pin-1", "iface": "Wi-Fi", "app": "C:\\a.exe", "live_pids": [7], "restore": true, "network": null}],
         }));
         let b = &status.bindings[0];
-        assert_eq!((b.restore, b.network.as_deref(), b.waiting), (Some(false), Some("mist"), true));
+        assert_eq!(
+            (b.restore, b.network.as_deref(), b.waiting),
+            (Some(false), Some("mist"), true)
+        );
         assert_eq!(status.pins[0].live_pids, [7]);
         // an old engine sends no flags
-        assert_eq!(parse_status(&json!({"bindings": [{"id": "b"}]})).bindings[0].restore, None);
+        assert_eq!(
+            parse_status(&json!({"bindings": [{"id": "b"}]})).bindings[0].restore,
+            None
+        );
         let status = parse_status(&json!({"events_boot": "ab", "events_last": 4}));
         assert_eq!((status.events_boot.as_str(), status.events_last), ("ab", 4));
         let (boot, events) = parse_events(&json!({"boot": "ab", "last_id": 2, "events": [
@@ -331,14 +376,22 @@ mod tests {
         assert_eq!((events[0].id, events[0].from_iface.as_str()), (2, "Wi-Fi"));
         assert!(parse_events(&Value::Null).1.is_empty());
         let params = with_route_flags(json!({"iface": "Wi-Fi"}), true, Some("mist"));
-        assert_eq!((params["restore"].clone(), params["network"].clone()), (json!(true), json!("mist")));
+        assert_eq!(
+            (params["restore"].clone(), params["network"].clone()),
+            (json!(true), json!("mist"))
+        );
         let move_params = move_route_params("b1", "Cellular", &[10, 20], false, None);
         assert_eq!(
             move_params,
             json!({"id": "b1", "iface": "Cellular", "pids": [10, 20], "restore": false, "network": null})
         );
         let with_settings = parse_status(&json!({"settings": {"reconnect_on_move": false}}));
-        assert_eq!(with_settings.settings, Some(EngineSettings { reconnect_on_move: false }));
+        assert_eq!(
+            with_settings.settings,
+            Some(EngineSettings {
+                reconnect_on_move: false
+            })
+        );
     }
 
     #[test]

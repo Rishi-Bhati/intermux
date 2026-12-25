@@ -104,6 +104,7 @@ pub fn build(state: &State, links: &[Link], config: &Config, netns: &Path, cgrou
     let bindings: Vec<_> = state
         .bindings
         .iter()
+        .filter(|b| !b.released)
         .map(|b| {
             let pids = namespaces
                 .entry(b.namespace.clone())
@@ -127,7 +128,8 @@ pub fn build(state: &State, links: &[Link], config: &Config, netns: &Path, cgrou
                 })
             });
             BindingView {
-                iface: b.iface.clone(),
+                // An app moved without a restart is on the interface it was moved to.
+                iface: b.lane().to_owned(),
                 app: b.app.clone(),
                 app_name: b.app_name.clone(),
                 namespace: b.namespace.clone(),
