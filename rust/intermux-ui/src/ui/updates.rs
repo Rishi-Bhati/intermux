@@ -330,10 +330,24 @@ mod tests {
         runtime
     }
 
+    /// Clicks an element as a user would: after scrolling it into the window with the wheel.
     fn click(runtime: &mut Runtime<State>, key: &str) {
-        let (x, y) = runtime
-            .find(key)
-            .unwrap_or_else(|| panic!("no element {key}"));
+        let place = |runtime: &Runtime<State>| {
+            runtime
+                .find(key)
+                .unwrap_or_else(|| panic!("no element {key}"))
+        };
+        for _ in 0..40 {
+            if place(runtime).1 < 880.0 {
+                break;
+            }
+            runtime.wheel(800.0, 500.0, -120.0);
+            for _ in 0..30 {
+                runtime.frame(1.0 / 60.0);
+            }
+        }
+        let (x, y) = place(runtime);
+        assert!(y < 880.0, "{key} cannot be scrolled into the window: {y}");
         runtime.pointer_move(x, y);
         runtime.pointer_down(x, y);
         runtime.frame(1.0 / 60.0);
@@ -370,8 +384,7 @@ mod tests {
         let mut runtime = runtime(scene_notice, 1240.0);
         click(&mut runtime, "update-skip");
         assert!(runtime.find("update-notice").is_none());
-        runtime.state.page = Page::Settings;
-        runtime.frame(2.0 / 60.0);
+        click(&mut runtime, "nav-settings");
         assert!(shows(&runtime, "InterMux 3.0.0-beta.3 is available"));
         assert!(shows(&runtime, "You skipped this version."));
     }
