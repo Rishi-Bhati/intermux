@@ -67,7 +67,7 @@ object Overlays {
     /** Before the last route goes while Always-on VPN blocks connections without a VPN. */
     fun lockdownWarning(a: MainActivity, action: () -> Unit) {
         confirm(a, "Remove the last route?",
-            "InterMux is your Always-on VPN with \"Block connections without VPN\" on. Without routes the VPN stops, and Android then blocks the internet for every app until a route is added again.",
+            "InterMux is your Always-on VPN with \"Block connections without VPN\" on. Android already blocks every app without a route. Without the last route the VPN stops, and no app has internet until a route is added again.",
             "Remove route", danger = true, action = action)
     }
 

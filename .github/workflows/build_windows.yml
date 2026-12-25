@@ -63,9 +63,12 @@ jobs:
   build-windows:
     name: Build and smoke-test InterMux.exe
     runs-on: windows-latest   # a real Windows VM; the runner account is an administrator
+    timeout-minutes: 90
     permissions:
       contents: write         # attach the exe to a release
 
+    # A failure must not hide the next one: every step after the build runs when what it needs is
+    # there, and the job is red at its end when any of them failed. Only the release needs them all.
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -87,10 +90,48 @@ jobs:
           workspaces: rust/intermux-ui
 
       - name: Build InterMux.exe
+        id: exe
         shell: pwsh
-        run: ./scripts/build-windows.ps1
+        run: ./scripts/build-windows.ps1 -SkipTests
+
+      # Without administrator rights the tests of folders and pipes would skip themselves.
+      - name: The runner is an administrator
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+          if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw "it is not" }
+
+      # The parts that only Windows has: the engine's folder, its pipe, their access lists.
+      - name: Engine tests, the folder and the files in it
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        shell: pwsh
+        run: ./scripts/test-engine-windows.ps1 ./internal/safedir/... ./internal/journal
+
+      - name: Engine tests, the pipe and its requests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        shell: pwsh
+        run: ./scripts/test-engine-windows.ps1 ./internal/ipc
+
+      - name: Engine tests, everything else
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        shell: pwsh
+        run: ./scripts/test-engine-windows.ps1 -Except safedir,journal,ipc
+
+      - name: App tests, the Windows parts
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        shell: pwsh
+        run: |
+          cargo test --locked --manifest-path rust/intermux-ui/Cargo.toml -- win:: wincore::trust
+          if ($LASTEXITCODE -ne 0) { throw "the tests failed" }
 
       - name: Smoke test, version
+        if: ${{ !cancelled() && steps.exe.outcome == 'success' }}
+        timeout-minutes: 10
         shell: pwsh
         run: |
           # InterMux.exe is a GUI-subsystem program, so wait for it explicitly and read its redirected output.
@@ -100,16 +141,22 @@ jobs:
           Write-Host $out
           if ($p.ExitCode -ne 0 -or $out -notmatch 'InterMux \d') { throw "unexpected --version result" }
 
+      # Leaves nothing installed.
+      - name: An update keeps the routes, and setup checks its folder
+        if: ${{ !cancelled() && steps.exe.outcome == 'success' }}
+        timeout-minutes: 10
+        shell: pwsh
+        run: ./scripts/test-update-windows.ps1
+
       - name: Smoke test, setup installs and starts the service
+        id: install
+        if: ${{ !cancelled() && steps.exe.outcome == 'success' }}
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $exe = (Resolve-Path ./dist/InterMux.exe).Path
           $p = Start-Process -FilePath $exe -ArgumentList "--setup" -Wait -PassThru
-          if ($p.ExitCode -ne 0) {
-            if (Test-Path "$env:ProgramData\InterMux\setup.log") { Get-Content "$env:ProgramData\InterMux\setup.log" -Tail 40 }
-            if (Test-Path "$env:ProgramData\InterMux\logs\engine.log") { Get-Content "$env:ProgramData\InterMux\logs\engine.log" -Tail 40 }
-            throw "setup exited with $($p.ExitCode)"
-          }
+          if ($p.ExitCode -ne 0) { throw "setup exited with $($p.ExitCode)" }
           $state = sc.exe query InterMuxEngine | Out-String
           Write-Host $state
           if ($state -notmatch 'RUNNING') { throw "InterMuxEngine is not running" }
@@ -117,10 +164,30 @@ jobs:
           if (-not (Test-Path "$env:ProgramFiles\InterMux\InterMux.exe")) { throw "InterMux.exe was not installed" }
 
       - name: Smoke test, engine pipe answers
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 10
         shell: pwsh
         run: ./scripts/pipe-ping.ps1
 
+      # A runner may not let a new user start a program, so this alone does not stop anything. The
+      # step after it makes the job red unless the checks passed or the script says that they could
+      # not be tried. A script that ends without a result has failed.
+      - name: What a normal user can do with the engine
+        id: normal
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 10
+        continue-on-error: true
+        shell: powershell
+        run: ./scripts/test-normal-user.ps1
+
+      - name: The checks as a normal user passed
+        if: ${{ !cancelled() && steps.normal.outcome != 'skipped' && steps.normal.outputs.result != 'ok' && steps.normal.outputs.result != 'could not be tried' }}
+        shell: pwsh
+        run: throw "the checks as a normal user failed or did not come to an end, see the step before"
+
       - name: Smoke test, the tray
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $exe = "$env:ProgramFiles\InterMux\InterMux.exe"
@@ -166,9 +233,15 @@ jobs:
       # The window waits for its bridge's output to end. A tray that the bridge started again after
       # setup must not hold that pipe open.
       - name: Smoke test, the bridge closes while the tray it started runs on
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 10
         shell: pwsh
         run: |
           function Get-Tray { Get-CimInstance Win32_Process -Filter "Name='InterMux.exe'" | Where-Object CommandLine -Match '--tray' }
+          if (-not (Get-Tray)) {   # when the step before stopped early
+            $null = Start-Process -FilePath "$env:ProgramFiles\InterMux\InterMux.exe" -ArgumentList "--tray" -PassThru
+            Start-Sleep -Seconds 5
+          }
           $before = @(Get-Tray)
           if ($before.Count -ne 1) { throw "expected one running tray, found $($before.Count)" }
           $info = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path ./dist/InterMux.exe).Path, "--bridge")
@@ -192,7 +265,15 @@ jobs:
           if (-not $bridge.WaitForExit(15000)) { throw "the bridge did not exit" }
           if (-not $bridge.StandardOutput.ReadToEndAsync().Wait(5000)) { throw "the tray holds the bridge's output open" }
 
+      # Before the uninstall, which takes the logs with it.
+      - name: Logs of the engine and of setup, after a failure
+        if: ${{ failure() }}
+        shell: pwsh
+        run: ./scripts/show-engine-logs.ps1
+
       - name: Smoke test, uninstall removes the service and the tray
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $exe = "$env:ProgramFiles\InterMux\InterMux.exe"
@@ -208,13 +289,21 @@ jobs:
           exit 0
 
       - name: The install script installs, and its uninstaller removes the service
+        if: ${{ !cancelled() && steps.exe.outcome == 'success' }}
+        timeout-minutes: 10
         shell: powershell   # Windows PowerShell 5.1, as on users' machines
         run: |
           $p = Start-Process -FilePath (Resolve-Path ./dist/InterMux.exe).Path -ArgumentList "--setup" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "setup exited with $($p.ExitCode)" }
           ./scripts/test-install-windows.ps1
 
+      - name: What is left of the engine and of setup, after a failure
+        if: ${{ failure() }}
+        shell: pwsh
+        run: ./scripts/show-engine-logs.ps1
+
       - name: Upload InterMux.exe
+        if: ${{ !cancelled() && steps.exe.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: InterMux-Windows

@@ -16,7 +16,6 @@ import android.widget.LinearLayout
 import io.github.rishibhati.intermux.Core
 import io.github.rishibhati.intermux.ui.ButtonKind
 import io.github.rishibhati.intermux.ui.Glyph
-import io.github.rishibhati.intermux.ui.MainActivity
 import io.github.rishibhati.intermux.ui.Palette
 import io.github.rishibhati.intermux.ui.Tone
 import io.github.rishibhati.intermux.ui.Ui
@@ -48,7 +47,7 @@ class MovePickerActivity : Activity() {
         to = if (intent.hasExtra(Links.EXTRA_TO)) intent.getStringExtra(Links.EXTRA_TO).orEmpty() else null
         if (VpnConsent.missing(this)) {
             // The consent dialog belongs to the app's own flow (one line, then Android's dialog).
-            startActivity(Intent(this, MainActivity::class.java).putExtra(Links.EXTRA_ACTION, Links.DO_CONSENT)
+            startActivity(Links.main(this).putExtra(Links.EXTRA_ACTION, Links.DO_CONSENT)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             return finish()
         }

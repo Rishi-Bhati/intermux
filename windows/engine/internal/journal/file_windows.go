@@ -7,64 +7,16 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/Rishi-Bhati/intermux/windows/engine/internal/safedir"
 )
-
-// Protected DACLs granting Full Access only to SYSTEM (SY) and Builtin Administrators (BA). The
-// folder's must be inheritable: without that the files below it (engine.log) end up with an empty
-// DACL, which nobody can open.
-const (
-	journalSDDL    = "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
-	journalDirSDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
-)
-
-func journalSecurityDescriptor(sddl string) (*windows.SECURITY_DESCRIPTOR, error) {
-	sd, err := windows.SecurityDescriptorFromString(sddl)
-	if err != nil {
-		return nil, fmt.Errorf("journal SDDL invalid: %w", err)
-	}
-	return sd, nil
-}
-
-func ensureSecureDirPlatform(dir string) error {
-	if dir == "" || dir == "." {
-		return nil
-	}
-	sd, err := journalSecurityDescriptor(journalDirSDDL)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	dacl, _, err := sd.DACL()
-	if err != nil || dacl == nil {
-		return fmt.Errorf("journal directory DACL missing: %w", err)
-	}
-	if err := windows.SetNamedSecurityInfo(
-		dir,
-		windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		nil,
-		nil,
-		dacl,
-		nil,
-	); err != nil {
-		return fmt.Errorf("SetNamedSecurityInfo(%s): %w", dir, err)
-	}
-	return nil
-}
 
 func writeAtomicPlatform(path string, data []byte) error {
-	sd, err := journalSecurityDescriptor(journalSDDL)
+	sa, err := safedir.SecurityAttributes(safedir.FileSDDL)
 	if err != nil {
 		return err
-	}
-	sa := &windows.SecurityAttributes{
-		Length:             uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
-		SecurityDescriptor: sd,
 	}
 
 	dir := filepath.Dir(path)
@@ -96,10 +48,10 @@ func writeAtomicPlatform(path string, data []byte) error {
 		}
 	}
 	if h == 0 || h == windows.InvalidHandle {
-		runtime.KeepAlive(sd)
+		runtime.KeepAlive(sa)
 		return fmt.Errorf("failed to allocate temp journal file in %s", dir)
 	}
-	runtime.KeepAlive(sd)
+	runtime.KeepAlive(sa)
 
 	cleanupTmp := true
 	defer func() {

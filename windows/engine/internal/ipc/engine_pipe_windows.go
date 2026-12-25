@@ -4,93 +4,69 @@ package ipc
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-func createEnginePipeInstance(sa *windows.SecurityAttributes, first bool) (windows.Handle, error) {
-	p16, err := windows.UTF16PtrFromString(EnginePipeName)
-	if err != nil {
-		return windows.InvalidHandle, err
-	}
-	openMode := uint32(windows.PIPE_ACCESS_DUPLEX)
-	if first {
-		// Fail if anyone else already owns the name (pipe squatting).
-		openMode |= windows.FILE_FLAG_FIRST_PIPE_INSTANCE
-	}
-	h, err := windows.CreateNamedPipe(p16, openMode, PipeModeFlags,
-		windows.PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, sa)
-	if err != nil {
-		return windows.InvalidHandle, fmt.Errorf("CreateNamedPipe(%s): %w", EnginePipeName, err)
-	}
-	return h, nil
+// pipeModeFlags: other computers cannot connect.
+const pipeModeFlags uint32 = windows.PIPE_TYPE_BYTE | windows.PIPE_READMODE_BYTE | windows.PIPE_WAIT | windows.PIPE_REJECT_REMOTE_CLIENTS
+
+// pipeName makes instances of one named pipe.
+type pipeName struct {
+	name string
+	sa   *windows.SecurityAttributes
 }
 
-// ServeEnginePipe serves the engine pipe for all signed-in users until ctx
-// ends. Each connection is handled on its own goroutine, up to
-// MaxEnginePipeClients at once; the caller SID comes from the client's token.
-func ServeEnginePipe(ctx context.Context, handler *Handler) error {
-	sd, err := windows.SecurityDescriptorFromString(EnginePipeSDDL)
+func newPipeName(name, sddl string) (*pipeName, error) {
+	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
-		return fmt.Errorf("engine pipe SDDL: %w", err)
+		return nil, fmt.Errorf("pipe SDDL: %w", err)
 	}
-	sa := &windows.SecurityAttributes{
+	return &pipeName{name: name, sa: &windows.SecurityAttributes{
 		Length:             uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
 		SecurityDescriptor: sd,
-	}
+	}}, nil
+}
 
-	cur, err := createEnginePipeInstance(sa, true)
+// create makes the first instance of the pipe or a further one. The first fails when anyone else
+// already has the name.
+func (p *pipeName) create(first bool) (pipeInstance, error) {
+	name, err := windows.UTF16PtrFromString(p.name)
+	if err != nil {
+		return nil, err
+	}
+	// Overlapped, so that a client which does nothing never blocks a call for good.
+	mode := uint32(windows.PIPE_ACCESS_DUPLEX | windows.FILE_FLAG_OVERLAPPED)
+	if first {
+		mode |= windows.FILE_FLAG_FIRST_PIPE_INSTANCE
+	}
+	h, err := windows.CreateNamedPipe(name, mode, pipeModeFlags, windows.PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, p.sa)
+	if err != nil {
+		return nil, fmt.Errorf("CreateNamedPipe(%s): %w", p.name, err)
+	}
+	inst, err := newOverlappedPipe(h)
+	if err != nil {
+		_ = windows.CloseHandle(h)
+		return nil, err
+	}
+	return inst, nil
+}
+
+// ServeEnginePipe serves the engine pipe for all signed-in users until ctx ends.
+func ServeEnginePipe(ctx context.Context, handler *Handler) error {
+	return servePipe(ctx, EnginePipeName, EnginePipeSDDL, handler)
+}
+
+func servePipe(ctx context.Context, name, sddl string, handler *Handler) error {
+	pipe, err := newPipeName(name, sddl)
 	if err != nil {
 		return err
 	}
-	go func() {
-		<-ctx.Done()
-		// Wake the blocked ConnectNamedPipe by connecting once ourselves.
-		if p16, perr := windows.UTF16PtrFromString(EnginePipeName); perr == nil {
-			if wh, werr := windows.CreateFile(p16, EnginePipeClientAccess, 0, nil,
-				windows.OPEN_EXISTING, 0, 0); werr == nil {
-				_ = windows.CloseHandle(wh)
-			}
-		}
-	}()
-
-	slots := make(chan struct{}, MaxEnginePipeClients)
-	for {
-		err := windows.ConnectNamedPipe(cur, nil)
-		if ctx.Err() != nil {
-			_ = windows.DisconnectNamedPipe(cur)
-			_ = windows.CloseHandle(cur)
-			return nil
-		}
-		if err != nil && !errors.Is(err, windows.ERROR_PIPE_CONNECTED) {
-			_ = windows.CloseHandle(cur)
-			return fmt.Errorf("ConnectNamedPipe: %w", err)
-		}
-
-		// Open the next listening instance before serving this client, so
-		// the name is never free for someone else to take.
-		next, nerr := createEnginePipeInstance(sa, false)
-		slots <- struct{}{}
-		go func(conn windows.Handle) {
-			defer func() { <-slots }()
-			defer windows.CloseHandle(conn)
-			defer windows.DisconnectNamedPipe(conn)
-			sid, sidErr := pipeClientSID(conn)
-			if sidErr != nil {
-				return
-			}
-			if _, verr := ValidateSID(sid); verr != nil {
-				return
-			}
-			servePipeFile(&pipeReadWriter{h: conn}, sid, handler)
-			_ = windows.FlushFileBuffers(conn)
-		}(cur)
-		if nerr != nil {
-			return nerr
-		}
-		cur = next
+	server := newPipeServer(func() (pipeInstance, error) { return pipe.create(false) }, handler)
+	if first := server.first(ctx, func() (pipeInstance, error) { return pipe.create(true) }); first != nil {
+		server.serve(ctx, first)
 	}
+	return nil
 }

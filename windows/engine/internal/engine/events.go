@@ -8,11 +8,16 @@ import (
 // EventRingSize is how many route events the engine keeps.
 const EventRingSize = 256
 
-// Event records something the engine did to a route on its own (network lost, back, moved).
+// folderReplaced is the kind of the event that says that the engine's folder was moved aside. It is
+// about no route, and for every user.
+const folderReplaced = "folder_replaced"
+
+// Event records something the engine did to a route on its own (network lost, back, moved), or that
+// its folder was replaced.
 type Event struct {
 	ID        uint64  `json:"id"`
 	Time      int64   `json:"time"` // Unix seconds
-	Kind      string  `json:"kind"` // waiting, restored, moved, removed
+	Kind      string  `json:"kind"` // waiting, restored, moved, removed, folder_replaced
 	RouteID   string  `json:"route_id"`
 	RouteKind string  `json:"route_kind"` // binding, adoption, pin
 	App       string  `json:"app"`
@@ -21,6 +26,7 @@ type Event struct {
 	FromIface string  `json:"from_iface,omitempty"`
 	Network   *string `json:"network"`
 	OwnerSID  string  `json:"owner_sid,omitempty"`
+	Folder    string  `json:"folder,omitempty"` // where the replaced folder is now
 }
 
 // EventRing is a fixed-size ring of events with increasing IDs.
@@ -60,7 +66,7 @@ func (r *EventRing) LastID() uint64 {
 }
 
 // Since returns events newer than since, oldest first. When ownerSID is not empty only that
-// user's events are returned.
+// user's events are returned, and those for everyone.
 func (r *EventRing) Since(since uint64, ownerSID string) []Event {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -69,7 +75,7 @@ func (r *EventRing) Since(since uint64, ownerSID string) []Event {
 		if ev.ID <= since {
 			continue
 		}
-		if ownerSID != "" && !strings.EqualFold(ev.OwnerSID, ownerSID) {
+		if ownerSID != "" && ev.Kind != folderReplaced && !strings.EqualFold(ev.OwnerSID, ownerSID) {
 			continue
 		}
 		out = append(out, ev)

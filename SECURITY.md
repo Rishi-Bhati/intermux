@@ -8,7 +8,9 @@
 | 2.1.x (Linux) | No. Upgrade to 2.2.x |
 | 2.0.x (Linux) | No. Upgrade to 2.2.x |
 | 1.x (Linux) | No. Upgrade to 2.2.x |
-| Windows edition (`windows/`) | See [windows/README.md](windows/README.md) |
+| 3.0 beta (Linux and Windows) | Newest beta only. For testing |
+| Android | No public release yet |
+| Earlier Windows edition (2.x, SOCKS5 proxy) | No. Replaced by 3.0 |
 
 ## Reporting a Vulnerability
 
@@ -18,15 +20,21 @@ Please send every bug report and security concern through the InterMux reporting
 
 How to report:
 
-1. Create a bug report zip. In the GUI, click **Report issue**, then **Save bug report**. From the command line, run `intermux report`. The zip is saved to `~/intermux-reports` by default; use `--out DIR` to choose another folder.
+1. Create a bug report zip. In the 3.0 window, use **Settings → Diagnostics → Save report** (**Share report** on Android). In the Tk window, click **Report issue**, then **Save bug report**. From the Linux command line, run `intermux report`. On Linux the zip is saved to `~/intermux-reports` by default; use `--out DIR` to choose another folder.
 2. Open the portal and upload the zip. In the GUI, **Open reporting portal** opens the page. From the command line, `intermux report --web` opens it.
 3. Describe what you did, what you expected, what happened, your distribution, and the InterMux version.
 
-Before you upload, look through the zip. It holds logs and system details. InterMux removes your home path, user name, IP and MAC addresses, URL queries and tokens, but check it for anything private.
+Before you upload, look through the zip. It holds logs and system details. InterMux takes out what it recognises as personal and puts a placeholder there, such as `IPv4-1` or `NETWORK-2`: your home folder and user name, the computer's or phone's name, IP and MAC addresses, Wi-Fi and carrier names, e-mail addresses, Windows account identifiers (SIDs), logins and queries in URLs, tokens and passwords. The same value has the same placeholder in the whole zip. What stays in are the apps you route, the names of network adapters, the websites and other text in log lines, so check it for anything private.
+
+This cleaning is the same on Linux, Windows and Android.
+
+The cleaning knows the usual ways to write these details, not every one. It can miss, for example, a password in the middle of a sentence, or an address that is part of a server's name. So look through every report before you share it.
 
 This is a small project maintained on a best-effort basis.
 
 ## Security Model
+
+This part is about Linux. See [Windows](#windows-30-beta) and [Android](#android) below for the other two.
 
 InterMux is split into two parts:
 
@@ -70,11 +78,33 @@ By default, every network change asks for your password. Passwordless mode is of
 - **Network namespaces isolate routing, not the application.** A bound app runs as you and can read your files, just like any other program you start. Do not bind software you do not trust.
 - **Anyone authorized by polkit can change bindings.** Changes to network setup are allowed for users that polkit authorizes. This is normally administrators, and members of the `intermux` group when passwordless mode is on.
 - **DNS and speed limits are shared.** Apps bound to the same interface share one namespace, so its DNS servers and speed limit apply to all of them. A user cannot change them while another user has apps on that interface. Removing the namespace stops only the requesting user's processes and is refused while another user still has processes in it.
-- **A shifted app is not fully contained.** "Shift current session" routes the connections an app opens after the move through the chosen interface. Connections it already had open keep their old route until they reconnect. Its name lookups (port 53) deliberately keep the system's normal route, so the DNS servers see those queries. Other IPv6 is rejected so that it cannot leave by another route.
+- **A shifted app is not fully contained.** "Shift current session" routes the connections an app opens after the move through the chosen interface. Connections it already had open are ended. When **Reconnect open connections when moving an app** is off, they keep their old route until they reconnect. Its name lookups (port 53) deliberately keep the system's normal route, so the DNS servers see those queries. Other IPv6 is rejected so that it cannot leave by another route.
 - **VPN files are trusted.** Importing a WireGuard or OpenVPN file hands it to NetworkManager. A VPN configuration can contain routes and scripts, so import only files you trust.
 - **The application binary is trusted.** The helper checks that the path is absolute and well formed (no trailing slash, no `=`, no control characters, valid UTF-8, at most 4096 bytes). Whether the file exists and is executable is checked before a request is sent, by the unprivileged CLI and GUI (`resolve_app_path`). The helper does not check the file's existence itself, and the launch fails if the file is missing. InterMux does not verify the program's contents.
 
+### Windows (3.0 beta)
+
+- **Two parts.** The window and the tray run as you, without administrator rights. The InterMux Engine service runs as SYSTEM. Setup asks for administrator rights once, to install the files in `C:\Program Files\InterMux` and to create the service.
+- **The engine pipe.** The window and the tray talk to the service over `\\.\pipe\ProtectedPrefix\Administrators\InterMux\engine`. Windows lets only administrators and the system create a pipe with a name of this kind. The window also checks that the pipe belongs to them before it sends anything, and does not talk to it otherwise. Every signed-in user of the computer can connect to the engine, without a password prompt. Other computers cannot. Windows tells the engine which user is calling; the engine does not trust the request for that. Requests are JSON of at most 256 KiB, with known actions only. The [table in windows/README.md](windows/README.md#several-users-on-one-computer) lists each action, what it touches and who may use it.
+- **Whose apps are touched.** A user can only route, move or remove the route of their own apps, and the engine stops only processes that belong to the caller.
+- **What users share.** Only the "Reconnect open connections" setting, which holds for the whole computer. A user can change it only while no other user has a route; otherwise it takes an administrator. Routes, DNS servers and speed limits belong to the user who set them and apply to that user's routes only, also when two users route apps to the same network adapter. **Reset everything** removes the user's own, and those of everyone when InterMux runs with administrator rights. A user sees only their own routed apps.
+- **Limits of this.** The engine works on at most 16 requests of one user at a time and holds at most 64 connections; one that sends nothing makes room for a new one. A user can have up to 256 apps opened on a network, 20 running apps moved to one, 64 saved routes, and speed limits for up to 64 networks that are not connected. All users still share the engine and the network adapters, so one user's heavy traffic can slow down the others.
+- **Files.** The engine refuses to start when a normal user could change its program or its folder. `C:\ProgramData\InterMux`, with the engine's state and logs, belongs to the administrators, and only they and the system can open it. Setup and the engine check that each time. A folder of that name is not used when it belongs to somebody else, when anyone but administrators and the system may change it or a file in it, or when it is a link to another place. It is moved aside as `InterMux.replaced-` and a number, and a new one is made. The window then says where the old folder is. The same happens after someone clicks "Continue" in Explorer to open `C:\ProgramData\InterMux`: Windows gives that account full control of the folder. To read a log, use a report, or an editor started as administrator. The engine does not follow links inside the folder either. For a report, the engine sends the window the end of `engine.log` and `setup.log` after it has taken out the SIDs, names, folders and apps of other users; it never reads another file for a request. When setup fails, it leaves the error in `setup-result.txt` there, which only administrators and the user who started that setup can read.
+- **Service rights.** Every signed-in user can start the service. Only administrators can stop it or change it, and no request over the pipe ends it.
+- **Any program running as you** can send the engine the same requests as the window, as with passwordless mode on Linux.
+
+### Android
+
+- **No root and no server.** The app is a VPN on the phone itself. Only the routed apps enter it. It does not decrypt their traffic.
+- **What other apps can reach.** Another app can open the InterMux window, as the home screen does, open the setup screen of an App switch widget, which changes nothing without your tap, and read the widget icons. The shortcuts, the screen that moves an app, the widgets and the start at boot are closed to other apps, and the VPN service and the Quick Settings tile are open to Android only. Turning the VPN off and moving an app to another network are up to you. When another app opens InterMux, saved routes may come back, as when you open it yourself. Screens of InterMux never share a task with another app.
+- **Screens on top.** On Android 10 and 11, an app that you allowed to display over other apps can cover InterMux's window.
+- **Widget icons.** They are read-only and have random file names, so other apps cannot use them to find out which apps you route.
+- **Reports and logs** stay in the app's private storage until you share them, and **Share report** and **Share log** clean them first (see [above](#reporting-a-vulnerability)). The app's data is excluded from Android's backup.
+- **Debug builds** have an extra screen and a test receiver that release builds do not have. Only `adb` can use the receiver.
+
 ### Known limitations
+
+These are about Linux.
 
 - **Reset removes some rules it did not create.** Reset removes NAT and firewall rules in InterMux's `10.200.x.x` range even when another program made them.
 - **IPv4 forwarding is turned on for the whole system.** While InterMux routes apps, it turns on IPv4 forwarding for the whole system.
@@ -83,9 +113,9 @@ By default, every network change asks for your password. Passwordless mode is of
 
 ### Network Requests
 
-- **Check public IP contacts a public IP service.** The **Check public IP** button (`intermux verify`) sends a request to `https://api.ipify.org` from inside the selected interface's network namespace, so that service sees the public IP address of that connection. Nothing else in InterMux contacts this address.
+- **Check public IP contacts a public IP service.** The **Check public IP** button (`intermux verify`) sends a request to `https://api.ipify.org` from inside the selected interface's network namespace, so that service sees the public IP address of that connection. The Windows and Android apps do the same. Nothing else in InterMux contacts this address.
 - **The update check reads one file.** When InterMux opens, at most once a day, it reads `https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/update.json` over the default network. The request has no version, system name or identifier: its `User-Agent` is `InterMux` for everyone. As with any request, GitHub sees your IP address. The check runs as your user, never as root or in the Windows service. InterMux treats the answer as untrusted: it limits size and time, follows no redirects, rejects a file that breaks any rule, and opens links only to this project's releases or intermux.me. It only shows a notice and never downloads or installs anything. Turn the check off in Settings → Updates.
-- **DNS servers are probed.** When InterMux sets up or changes the DNS of an interface, it sends one test query for the root name servers to each configured server from inside the namespace, to put the servers that answer first.
-- **The report button does not upload anything.** "Save bug report" only writes a zip to your own disk (default `~/intermux-reports`), and "Open reporting portal" only opens the portal page in your browser, where you upload the zip yourself. No credentials are bundled with InterMux.
+- **DNS servers are probed.** When InterMux sets up or changes the DNS of an interface, it sends one test query for the root name servers to each configured server from inside the namespace, to put the servers that answer first. The Windows and Android apps do this when you set the servers. If a network's own servers do not answer, they try `1.1.1.1` and `9.9.9.9` through the same network.
+- **The report button does not upload anything.** "Save bug report" only writes a zip to your own disk (default `~/intermux-reports` on Linux), and "Open reporting portal" only opens the portal page in your browser, where you upload the zip yourself. No credentials are bundled with InterMux.
 
 If you find a case where any of these protections can be bypassed, please report it as described above.

@@ -7,13 +7,6 @@ import (
 	"path/filepath"
 )
 
-func ensureSecureDirPlatform(dir string) error {
-	if dir == "" || dir == "." {
-		return nil
-	}
-	return os.MkdirAll(dir, 0o700)
-}
-
 func writeAtomicPlatform(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".journal-*.tmp")

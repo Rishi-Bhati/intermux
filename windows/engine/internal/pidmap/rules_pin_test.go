@@ -1,6 +1,9 @@
 package pidmap
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 func TestExeRulesArePerUserAndPinsRankLast(t *testing.T) {
 	rt := NewRuleTable()
@@ -57,5 +60,22 @@ func TestRetargetBindingMovesEveryRule(t *testing.T) {
 	}
 	if r, ok := rt.ResolvePID(200, `C:\a.exe`, "S-1", nil); !ok || r.Iface != "Wi-Fi 2" {
 		t.Fatalf("exe rule: %+v ok=%v", r, ok)
+	}
+}
+
+// A route that is registered again for another program has a rule for the new one only.
+func TestARouteHasOneExecutable(t *testing.T) {
+	rt := NewRuleTable()
+	rt.RegisterExe(`C:\Apps\a.exe`, RouteRule{BindingID: "other", Iface: "Wi-Fi", OwnerSID: "S-A"})
+	for i := 0; i < 1000; i++ {
+		rt.RegisterExe(fmt.Sprintf(`C:\Apps\%d.exe`, i), RouteRule{BindingID: "b1", Iface: "Wi-Fi", OwnerSID: "S-A"})
+	}
+	if n := len(rt.exeRules); n != 2 {
+		t.Fatalf("%d executables", n)
+	}
+	for exe, want := range map[string]string{`C:\Apps\a.exe`: "other", `C:\Apps\999.exe`: "b1", `C:\Apps\998.exe`: ""} {
+		if r, _ := rt.ResolvePID(10, exe, "S-A", nil); r.BindingID != want {
+			t.Errorf("%s: %q, want %q", exe, r.BindingID, want)
+		}
 	}
 }

@@ -2,7 +2,8 @@
 
 The unprivileged, per-user InterMux 3.0 beta daemon. It reads kernel counters,
 process membership and the helper's state file, and serves protocol v1 over a
-Unix stream socket. The contract is [daemon-protocol.md](../docs/daemon-protocol.md).
+Unix stream socket. The messages are defined in
+[`intermux-common/src/protocol.rs`](intermux-common/src/protocol.rs).
 
 Build and test on Linux with stable Rust (edition 2021):
 

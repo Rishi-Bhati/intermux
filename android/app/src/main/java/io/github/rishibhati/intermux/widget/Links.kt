@@ -2,12 +2,12 @@ package io.github.rishibhati.intermux.widget
 
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import io.github.rishibhati.intermux.ui.MainActivity
 import io.github.rishibhati.intermux.vpn.IntermuxVpnService
 
 /**
@@ -23,6 +23,19 @@ object Links {
     const val EXTRA_ACTION = "io.github.rishibhati.intermux.extra.ACTION"
     const val EXTRA_LANE_ID = "io.github.rishibhati.intermux.extra.LANE_ID"
     const val EXTRA_OP = "io.github.rishibhati.intermux.extra.OP"
+
+    /**
+     * MainActivity's name for InterMux's own widgets and shortcuts, a manifest alias that is not
+     * exported. MainActivity itself has to be open to every app (the launcher starts it), so it
+     * follows a link only when it was started under this name.
+     */
+    const val LINK_ACTIVITY = "io.github.rishibhati.intermux.ui.LinkActivity"
+
+    /** Whether an activity started as [component] may follow the link in its intent. */
+    fun trusted(component: String?): Boolean = component == LINK_ACTIVITY
+
+    /** An intent for MainActivity that may carry a link. */
+    fun main(context: Context): Intent = Intent().setComponent(ComponentName(context, LINK_ACTIVITY))
 
     /** `EXTRA_ACTION` values MainActivity handles. */
     const val DO_CONSENT = "consent"
@@ -45,7 +58,7 @@ object Links {
 
     /** InterMux, optionally at a lane's card, an app's Details, or running an action. */
     fun open(context: Context, key: String, lane: String? = null, app: String? = null, action: String? = null): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java)
+        val intent = main(context)
         lane?.let { intent.putExtra(EXTRA_LANE, it) }
         app?.let { intent.putExtra(EXTRA_APP, it) }
         action?.let { intent.putExtra(EXTRA_ACTION, it) }
@@ -57,7 +70,7 @@ object Links {
         val flags = (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0) or PendingIntent.FLAG_UPDATE_CURRENT
         return PendingIntent.getActivity(
             context, 0,
-            key(Intent(context, MainActivity::class.java), key).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            key(main(context), key).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             flags,
         )
     }
@@ -80,6 +93,15 @@ object Links {
             .putExtra(EXTRA_APP, app).putExtra(EXTRA_NAME, name)
         to?.let { intent.putExtra(EXTRA_TO, it) }
         return activity(context, key, intent)
+    }
+
+    /**
+     * The widget an intent is about, or no widget when its extras cannot be read.
+     */
+    fun widgetId(intent: Intent): Int = try {
+        intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+    } catch (e: RuntimeException) {
+        AppWidgetManager.INVALID_APPWIDGET_ID
     }
 
     fun setup(context: Context, widgetId: Int): PendingIntent = activity(

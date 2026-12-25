@@ -159,7 +159,7 @@ object SettingsView {
         return section(a, "Networks", null, rows(a, all))
     }
 
-    /** Android's Always-on VPN with "Block connections without VPN" turns the last Remove route into a cut-off. */
+    /** Android's Always-on VPN with "Block connections without VPN" cuts off every app without a route. */
     private fun alwaysOn(a: MainActivity): View {
         val ui = a.ui
         val (word, tone) = when {
@@ -174,9 +174,9 @@ object SettingsView {
             }, ui.fill())
             addView(ui.copy(
                 if (a.lockdown()) {
-                    "Android blocks every app's internet while InterMux has no routes, because \"Block connections without VPN\" is on. Removing the last route cuts the whole phone off."
+                    "\"Block connections without VPN\" is on, so Android gives a connection to the apps you route and to no other app. Without any routes the whole phone is cut off. Turn it off in the VPN settings if your other apps need the internet."
                 } else {
-                    "If you make InterMux the Always-on VPN, leave \"Block connections without VPN\" off. With it on, removing the last route cuts the whole phone off."
+                    "If you make InterMux the Always-on VPN, leave \"Block connections without VPN\" off. With it on, every app that you have not routed has no connection at all, and without any routes the whole phone is cut off."
                 },
                 12.5f, 450, Tone.MUTED,
             ))

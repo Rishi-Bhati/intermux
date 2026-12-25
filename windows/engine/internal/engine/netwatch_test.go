@@ -93,4 +93,11 @@ func TestEventRing(t *testing.T) {
 	if r.LastID() != 5 {
 		t.Fatalf("LastID %d", r.LastID())
 	}
+	// That the engine's folder was replaced is for everyone.
+	r.Add(Event{Kind: folderReplaced, Folder: "old"})
+	for _, sid := range []string{"s-a", "s-b", "s-c"} {
+		if got := r.Since(5, sid); len(got) != 1 || got[0].Folder != "old" {
+			t.Fatalf("%s: %+v", sid, got)
+		}
+	}
 }

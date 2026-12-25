@@ -109,6 +109,26 @@ android {
     }
 }
 
+// CleanerTest runs the cleaning cases that the Python and Rust tests run too.
+tasks.withType<Test>().configureEach {
+    val cases = rootDir.resolve("../tests/data/report_cleaning.json")
+    inputs.file(cases).withPropertyName("reportCases").withPathSensitivity(PathSensitivity.NONE)
+    systemProperty("intermux.reportCases", cases.absolutePath)
+}
+
+// ExportedComponentsTest reads the finished manifests of both build types, libraries' entries included.
+androidComponents {
+    onVariants { variant ->
+        val merged = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.MERGED_MANIFEST)
+        tasks.withType<Test>().configureEach {
+            inputs.file(merged).withPropertyName("mergedManifest-${variant.name}").withPathSensitivity(PathSensitivity.NONE)
+            jvmArgumentProviders.add(CommandLineArgumentProvider {
+                listOf("-Dintermux.manifest.${variant.name}=${merged.get().asFile.absolutePath}")
+            })
+        }
+    }
+}
+
 dependencies {
     if (useRealEngine) {
         implementation(files(engineAar))

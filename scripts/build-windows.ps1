@@ -4,7 +4,8 @@ Builds dist\InterMux.exe: the Go engine and wintun.dll go inside the Rust execut
 #>
 [CmdletBinding()]
 param(
-    [string]$OutDir = ""
+    [string]$OutDir = "",
+    [switch]$SkipTests   # CI runs the engine's tests in steps of their own
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,7 +34,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $work "wintun.dll"))) { throw "wintu
 $engine = Join-Path $work "intermux-net.exe"
 Push-Location (Join-Path $root "windows\engine")
 try {
-    Invoke-Native "go test" { go test ./... }
+    if (-not $SkipTests) { Invoke-Native "go test" { go test -count=1 ./... } }
     $env:CGO_ENABLED = "0"
     $env:GOOS = "windows"
     $env:GOARCH = "amd64"

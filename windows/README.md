@@ -1,250 +1,91 @@
-<div align="center">
+# InterMux for Windows
 
-# 🌐 InterMux for Windows
+This folder holds the InterMux engine for Windows, written in Go. The Android app uses the same engine. This file is about the source. To install and use InterMux on Windows, see [Trying the 3.0 beta](../README.md#trying-the-30-beta) in the main README.
 
-### Advanced Network Interface Management for Windows
+The earlier Windows edition, a Python app with one SOCKS5 proxy per network, was removed from this folder. Its source is still in the [2.2.1 tag](https://github.com/Rishi-Bhati/intermux/tree/linux-v2.2.1/windows).
 
-[![Python Version](https://img.shields.io/badge/python-3.8%2B-blue.svg)](https://www.python.org/downloads/)
-[![License](https://img.shields.io/badge/license-MIT-green.svg)](../license)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue.svg)](https://www.microsoft.com/windows)
-[![Phase](https://img.shields.io/badge/phase-1%20(TCP%20proxy)-orange.svg)](#how-it-works)
+## Parts
 
-<p align="center">
-  <strong>Bind applications to specific network interfaces with ease — on Windows</strong>
-</p>
+`InterMux.exe` is one file. It contains the window, the tray, the setup, the engine and `wintun.dll`.
 
-</div>
+| Part | Source | Runs as |
+|------|--------|---------|
+| Window and tray (`InterMux.exe --tray`) | `rust/intermux-ui` | You, without administrator rights |
+| Setup and uninstall (`--setup`, `--uninstall`) | `rust/intermux-ui/src/win/setup.rs` | Administrator, after the Windows prompt |
+| Engine (`intermux-net.exe`), the InterMux Engine service | `windows/engine` | SYSTEM |
 
----
+While at least one app is routed, the engine captures traffic with a Wintun adapter. It looks up which program opened each connection and opens it again on the network that program is routed to. Apps without a route use the default network. When the last route is gone, the adapter goes away too.
 
-## 📋 Overview
+The window and the tray talk to the engine over a named pipe. [SECURITY.md](../SECURITY.md#windows-30-beta) says who can use it.
 
-**InterMux for Windows** lets you assign specific applications to specific network adapters — so Firefox can use your Wi-Fi while your download client uses Ethernet, for example.
+### Several users on one computer
 
-> **How it works on Windows:** Unlike Linux (which uses kernel network namespaces), Windows requires a different approach. InterMux starts a **local SOCKS5 proxy** bound to your chosen adapter's IP address, then launches the app with proxy environment variables set. Traffic flows through the proxy and exits via the correct adapter.
+One engine serves everyone who is signed in. For every request it asks Windows who the client of the pipe is; nothing in the request can say so. A route belongs to the user who made it. So do DNS servers and speed limits: what a user sets for a network adapter holds for that user's routes on it. Only "Reconnect open connections" is one setting for the whole engine.
 
-> **Transparency note:** The proxy adds roughly **1–2 ms** of latency per TCP connection. This is imperceptible for browsing, streaming, and file downloads. The DLL-based approach (zero latency) is planned for Phase 2.
+"Administrator" below means a program that runs with administrator rights. The normal windows of an administrator's account do not have them.
 
----
+| Action | What it touches | Who may use it |
+|--------|-----------------|----------------|
+| `ping` | Nothing. Answers with the engine's version | Every signed-in user |
+| `interfaces`, `verify` | Nothing. Adapter list; public address of an adapter | Every signed-in user |
+| `status`, `counters` | Nothing. Routes, and traffic of routes and programs | Every user sees their own, an administrator sees all. DNS servers and limits are always one's own. Adapter totals are the same for everyone |
+| `events` | Nothing. What happened to routes, and where the engine's folder is now if it was moved aside | Every user sees their own, and that about the folder |
+| `log_tail` | Nothing. The last 512 KB of the engine's own log or of the setup log (`"log": "engine"` or `"setup"`, never a path) | Every signed-in user. SIDs, names, folders and apps of other users are taken out first, for an administrator too |
+| `bind_register`, `adopt_pids`, `pin_exe` | A new route | Every user, for their own programs |
+| `bind_unregister`, `release_adoption`, `unpin_exe`, `remove_route`, `move_route`, `set_route_options` | One route | Only the user it belongs to |
+| `teardown_idle` | Routes whose programs have ended | Every user for their own routes, an administrator for all |
+| `reset` | Routes, DNS servers and speed limits | Every user for their own, an administrator for all. It only ever ends the caller's own programs |
+| `set_dns`, `set_limit` | DNS servers and speed limits of an adapter, for the caller's own routes on it. A limit may also wait for an adapter that is not there, for up to 64 of them per user | Every signed-in user |
+| `set_settings` | "Reconnect open connections", for every route | Every user while no other user has a route, otherwise an administrator |
+| `reconnect` | Nothing new. Looks at the networks now instead of a little later, and brings waiting routes back | Every signed-in user |
+| `shutdown`, `passwordless_enable`, `passwordless_disable` | Nothing. The service refuses them | Nobody |
 
-## ✨ What Works in Phase 1
+```
+engine/cmd/intermux-net/   the program: service, recover, check, interfaces, version
+engine/internal/           engine, pipe, network adapters, DNS, network stack, speed limits
+engine/internal/droid/     the Android part
+engine/mobile/             the interface for the Android app
+engine/e2e/fakenet/        a simulated network for the end-to-end test
+```
 
-| Application type | Works? | Notes |
-|---|---|---|
-| **Firefox** | ✅ Full support | Proxy prefs auto-written to profile |
-| **Chrome / Edge / Brave** | ✅ | `--proxy-server` flag injected automatically |
-| **curl, wget, aria2** | ✅ | Respect `ALL_PROXY` env var |
-| **Most download managers** | ✅ | Honor HTTP_PROXY / SOCKS5 |
-| **Steam, Discord** | ✅ | Honor proxy env vars |
-| **Apps that ignore proxy settings** | ⚠️ Partial | Phase 2 will add DLL-based binding |
-| **UDP-based traffic (games, VoIP)** | 🔜 Phase 2 | SOCKS5 UDP relay planned |
+## Build
 
----
-
-## 🚀 Getting the .exe
-
-### Option A — Download from Pre-release (Easiest) ⭐
-
-The standalone `.exe` is available for download in the GitHub Releases section under the latest pre-release tag.
-
-1. Go to your repo on GitHub → **Releases**
-2. Click the latest pre-release version
-3. Scroll down to **Assets** → download **InterMux.exe**
-4. Double-click `InterMux.exe` to run (approve UAC if prompted)
-
-> **Why can't I just run `pyinstaller` on Linux?**  
-> PyInstaller cannot cross-compile. Running it on Linux produces a Linux ELF binary that Windows cannot run. The spec file now blocks this with a clear error message. The build **must happen on a Windows machine**.
-
----
-
-### Option B — Build Locally on a Windows Machine
-
-If you have access to a Windows 10/11 machine:
+On Windows (x64) you need Go (the version in `engine/go.mod` or newer) and Rust 1.100.0 with the MSVC tools. From the root of the repository:
 
 ```powershell
-# Clone the repo on Windows
-git clone https://github.com/Rishi-Bhati/intermux.git
-cd intermux
-
-# Install deps
-pip install pyinstaller psutil
-
-# Build the exe (must be run on Windows)
-pyinstaller windows\intermux_windows.spec
-
-# Output: dist\InterMux.exe
+.\scripts\build-windows.ps1
 ```
 
----
+The script downloads Wintun, checks its hash, runs the engine tests and writes `dist\InterMux.exe`.
 
-### Option C — Run as Python Project (No Build Needed)
+On Linux, with Go, Python 3, curl and Docker:
 
-**Prerequisites:**
-- Python 3.8+ ([python.org](https://www.python.org/downloads/))
-- Git
-
-```powershell
-# Clone the repo
-git clone https://github.com/Rishi-Bhati/intermux.git
-cd intermux
-
-# Create a virtual environment (recommended)
-python -m venv venv
-venv\Scripts\activate
-
-# Install Windows dependencies
-pip install -r windows\requirements.txt
+```bash
+scripts/build-windows-cross.sh
 ```
 
----
+This writes `dist-windows/InterMux.exe`.
 
-## 📖 Usage
+## Tests
 
-### 🎨 GUI Mode (Recommended)
+The engine's tests run on Linux and Windows. Some only run on Windows:
 
-```powershell
-# From the repo root (as Administrator):
-python windows\gui\app.py
+```bash
+cd windows/engine
+go test ./...
+GOOS=windows go vet ./...
 ```
 
-Or just double-click **InterMux.exe** (it requests UAC automatically).
+`scripts/e2e-windows.ps1` installs the engine as a service and routes apps through two simulated networks. Run it as administrator, and only on a machine you can throw away: it changes routes. `scripts/test-update-windows.ps1` installs 3.0.0-beta.2.1, updates it with the new `InterMux.exe`, and checks that saved routes stay and which folder setup uses. `scripts/test-normal-user.ps1` makes a user account for a moment and checks what a user without administrator rights can do with an installed engine. The same warning holds for both.
 
-**GUI Flow:**
-1. Select your target network interface from the dropdown (e.g., `Wi-Fi`, `Ethernet`)
-2. Enter the application path or name (e.g., `firefox`, `C:\Program Files\...`)
-3. Click **+ Add to Queue**
-4. Click **⚡ Assign All** → app launches bound to the chosen adapter
+CI ([`build_windows.yml`](../.github/workflows/build_windows.yml)) runs that test, builds `InterMux.exe`, and checks setup, the pipe, the tray, an update and uninstall on a real Windows machine.
 
-### 💻 CLI Mode
+## Files on the computer
 
-```powershell
-# List active interfaces
-python windows\cli.py list
+| Path | What |
+|------|------|
+| `C:\Program Files\InterMux` | `InterMux.exe`, `intermux-net.exe`, `wintun.dll` |
+| `C:\ProgramData\InterMux` | The engine's state, `setup.log` and `logs\engine.log`. Administrators only. `setup-result.txt`, the error of a failed setup, can also be read by the user who started it. A folder of this name that is not theirs, or that others may change, is moved aside as `InterMux.replaced-` and a number. Setup then leaves the new place in `replaced.txt`; the engine reads and removes it and tells the windows |
+| `%LOCALAPPDATA%\InterMux` | Your saved routes, history, reports and `logs\bridge.log` |
 
-# Assign Firefox to Wi-Fi
-python windows\cli.py assign --app firefox --iface "Wi-Fi"
-
-# Assign a full path
-python windows\cli.py assign --app "C:\Program Files\MyApp\app.exe" --iface "Ethernet"
-
-# Check dependencies
-python windows\cli.py check
-
-# Stop all proxies
-python windows\cli.py clear
-
-# Full reset
-python windows\cli.py reset
-```
-
----
-
-## 🏗️ Architecture
-
-```
-windows/
-├── cli.py                   # CLI entrypoint
-├── requirements.txt         # Python dependencies (psutil only)
-├── intermux_windows.spec    # PyInstaller build spec
-├── core/
-│   ├── interface.py         # Adapter detection (psutil + PowerShell)
-│   ├── proxy_engine.py      # Asyncio SOCKS5 proxy server
-│   ├── app_launcher.py      # Launch apps with proxy env vars
-│   └── platform_utils.py   # UAC, DNS, process detection, Firefox helpers
-└── gui/
-    └── app.py               # Tkinter dark-theme GUI
-```
-
-### 🔧 How It Works
-
-```
-Your App
-   ↓ (SOCKS5 via 127.0.0.1:<port>)
-InterMux Proxy Server
-   ↓ (TCP socket bound to chosen adapter IP)
-Network Adapter (Wi-Fi / Ethernet / USB)
-   ↓
-Internet
-```
-
-1. **Detect adapters**: Uses `psutil` (or PowerShell fallback) to enumerate physical adapters
-2. **Start proxy**: Spins up an `asyncio` SOCKS5 server on `127.0.0.1:<random_port>`
-3. **Bind outgoing**: Every connection through the proxy is opened with `local_addr=(adapter_ip, 0)` — forcing it through the right NIC
-4. **Inject env vars**: App is launched with `ALL_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY` set to the local proxy
-5. **Firefox extra**: Writes `user.js` proxy prefs directly into the Firefox profile for guaranteed enforcement
-
----
-
-## 🛠️ Administrator Privileges
-
-InterMux for Windows **does not require admin** for basic proxy-based binding (Phase 1). However, running as Administrator is recommended because:
-- Some adapters restrict socket binding to elevated processes
-- UAC elevation is auto-requested by the `.exe` via the manifest
-
-If you see binding errors, right-click and **Run as administrator**.
-
----
-
-## 🐛 Troubleshooting
-
-<details>
-<summary><strong>App doesn't seem to use the chosen interface</strong></summary>
-
-- The app may not respect proxy environment variables. Check Phase 2 (DLL binding) for broader app support.
-- For Firefox/Chrome, InterMux writes proxy settings directly into the profile — confirm the correct profile is being loaded.
-- Run `python windows\cli.py list` to verify the interface has an IP address.
-
-</details>
-
-<details>
-<summary><strong>Proxy connection refused / app can't connect</strong></summary>
-
-```powershell
-# Check that psutil is installed
-python -c "import psutil; print('OK')"
-
-# Check the interface has an IP
-python windows\cli.py list
-
-# Try the CLI directly to see debug output
-python windows\cli.py assign --app firefox --iface "Wi-Fi"
-```
-
-</details>
-
-<details>
-<summary><strong>Interface not listed</strong></summary>
-
-- Virtual adapters (Hyper-V, VPN TAP, Loopback) are hidden by design.
-- Ensure the adapter is active: `ipconfig` in Command Prompt.
-- Click **⟳ Refresh** in the GUI.
-
-</details>
-
-### 📝 Logs
-
-```
-%LOCALAPPDATA%\InterMux\intermux.log
-```
-
----
-
-## ⚠️ Known Limitations (Phase 1)
-
-- **UDP traffic**: Not supported. Phase 2 will add SOCKS5 UDP relay.
-- **Apps that ignore proxy env vars**: Some apps bypass system/env proxy settings. Phase 2 will add DLL-based socket binding.
-- **Fuzzy App Finder**: The fuzzy app opener is planned for Phase 2. For now, provide the full absolute path or an exact command available in your system `PATH`.
-- **Proxy Speed / Overhead**: The SOCKS5 proxy introduces a slight overhead, and the network speed may feel a little slow. We are actively finding out ways to improve the proxy throughput.
-
----
-
-## 📄 License
-
-MIT — see [license](../license)
-
----
-
-<div align="center">
-  <strong>Made with ❤️ for the Windows community</strong><br>
-  <em>Linux version: see the <a href="../README.md">root README</a></em>
-</div>
+Uninstalling removes the first two. Your own data in the third stays.

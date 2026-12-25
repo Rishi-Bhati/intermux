@@ -146,7 +146,8 @@ class MainActivity : Activity() {
 
     /** A home-screen widget or shortcut: a lane's card, an app's Details, or an action. */
     private fun takeLink(i: Intent?) {
-        i ?: return
+        // Extras count only under the name that InterMux's own widgets and shortcuts use.
+        if (i == null || !Links.trusted(i.component?.className)) return
         val action = i.getStringExtra(Links.EXTRA_ACTION) ?: if (i.action == Links.ACTION_ROUTE_APP) Links.DO_ROUTE else null
         val lane = i.getStringExtra(Links.EXTRA_LANE)
         val app = i.getStringExtra(Links.EXTRA_APP)

@@ -48,23 +48,7 @@ func (stubResolver) SnapshotProcs() []pidmap.ProcInfo                          {
 func (stubResolver) LivePIDs(pids []uint32) []uint32                           { return pids }
 func (stubResolver) TerminatePIDs([]uint32, string, bool) ([]uint32, []uint32) { return nil, nil }
 
-func TestSecurityPipeSDDLAndDACLSafety(t *testing.T) {
-	sid := "S-1-5-21-123456-7890-1001"
-	sddl, err := BuildPipeSDDL(sid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"D:P", "(A;;GA;;;SY)", "(A;;GA;;;BA)", "(A;;GA;;;" + sid + ")"} {
-		if !strings.Contains(sddl, want) {
-			t.Fatalf("SDDL %q missing %q", sddl, want)
-		}
-	}
-	for _, forbid := range []string{"WD", "AU", "IU", "NU"} {
-		if strings.Contains(sddl, forbid) {
-			t.Fatalf("SDDL %q must NOT contain %q", sddl, forbid)
-		}
-	}
-
+func TestDACLSafety(t *testing.T) {
 	// Non-admin writable directory must be refused.
 	badEntries := []ACLEntry{
 		{SID: SIDSystem, AccessMask: 0x10000000, IsAllow: true},
@@ -97,13 +81,13 @@ func TestHandlerValidationAndCrossSIDRefusal(t *testing.T) {
 	h := NewHandler(eng, `C:\Program Files\InterMux\intermux-net.exe`, nil)
 
 	// Unknown top-level field rejected.
-	r := h.Handle([]byte(`{"v":1,"action":"ping","params":{},"extra":1}`), "S-1-5-21-1-1001")
+	r := h.Handle([]byte(`{"v":1,"action":"ping","params":{},"extra":1}`), engine.Caller{SID: "S-1-5-21-1-1001"})
 	if r.OK || r.Error.Code != "invalid_request" {
 		t.Fatalf("expected invalid_request, got %+v", r)
 	}
 
 	// Cross-SID bind_register rejected.
-	r = h.Handle([]byte(`{"v":1,"action":"bind_register","params":{"iface":"Wi-Fi","app":"C:\\app.exe","pids":[1002]}}`), "S-1-5-21-1-1001")
+	r = h.Handle([]byte(`{"v":1,"action":"bind_register","params":{"iface":"Wi-Fi","app":"C:\\app.exe","pids":[1002]}}`), engine.Caller{SID: "S-1-5-21-1-1001"})
 	if r.OK || r.Error.Code != "permission_denied" {
 		t.Fatalf("expected permission_denied on cross-SID PID, got %+v", r)
 	}
@@ -118,7 +102,7 @@ func TestHandlerValidationAndCrossSIDRefusal(t *testing.T) {
 		`{"v":1,"action":"status","params":{}}`,
 		`{"v":1,"action":"bind_unregister","params":{"id":"b1"}}`,
 	} {
-		resp := h.Handle([]byte(payload), "S-1-5-21-1-1001")
+		resp := h.Handle([]byte(payload), engine.Caller{SID: "S-1-5-21-1-1001"})
 		if !resp.OK {
 			t.Fatalf("action %s failed: %+v", payload, resp.Error)
 		}

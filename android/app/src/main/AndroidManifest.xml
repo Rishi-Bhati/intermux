@@ -29,13 +29,15 @@
         </intent>
     </queries>
 
+    <!-- No task affinity: InterMux's screens have a task of their own. -->
     <application
         android:name=".App"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:supportsRtl="true">
+        android:supportsRtl="true"
+        android:taskAffinity="">
 
         <activity
             android:name=".ui.MainActivity"
@@ -53,10 +55,19 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
-        <!-- Home-screen widgets: providers, their sheets, shortcuts and the icon provider. -->
+        <!-- The same screen for InterMux's own widgets and shortcuts. MainActivity follows an intent's
+             extras (a lane, an app, "turn the VPN on") only when it was started under this name, which
+             is InterMux's own. -->
+        <activity-alias
+            android:name=".ui.LinkActivity"
+            android:exported="false"
+            android:targetActivity=".ui.MainActivity" />
+
+        <!-- Home-screen widgets: providers, their sheets, shortcuts and the icon provider. Only Android and
+             InterMux itself call the providers, and both reach them without "exported". -->
         <receiver
             android:name=".widget.BoardWidget"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/wg_board">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -68,7 +79,7 @@
 
         <receiver
             android:name=".widget.AppSwitchWidget"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/wg_switch">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -82,7 +93,7 @@
         <receiver
             android:name=".widget.DataSimWidget"
             android:enabled="false"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/wg_data_sim">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -92,6 +103,8 @@
                 android:resource="@xml/wg_sim_info" />
         </receiver>
 
+        <!-- Exported: some launchers start it themselves. It only stores which app one of InterMux's own
+             widgets is for, after a tap. -->
         <activity
             android:name=".widget.AppSwitchSetupActivity"
             android:exported="true"
@@ -112,9 +125,10 @@
             android:taskAffinity=""
             android:theme="@style/Theme.InterMux.Sheet" />
 
+        <!-- Runs a shortcut. Not exported: Android starts a shortcut as the app that published it. -->
         <activity
             android:name=".widget.ShortcutActivity"
-            android:exported="true"
+            android:exported="false"
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:taskAffinity=""
@@ -153,7 +167,7 @@
 
         <receiver
             android:name=".vpn.BootReceiver"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>

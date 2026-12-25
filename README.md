@@ -19,11 +19,11 @@
 
 </div>
 
-InterMux is an open-source **per-app network routing** and **split tunneling** tool for Linux (and, from 3.0, Windows). It lets you choose which network connection each application uses — so you can use **Wi-Fi and Ethernet at the same time**, keep a torrent client on Ethernet or a VPN while your browser uses Wi-Fi, or move video calls onto USB tethering.
+InterMux is an open-source **per-app network routing** and **split tunneling** tool for Linux (and, from 3.0, Windows and Android). It lets you choose which network connection each application uses — so you can use **Wi-Fi and Ethernet at the same time**, keep a torrent client on Ethernet or a VPN while your browser uses Wi-Fi, or move video calls onto USB tethering.
 
 Unlike socket-hooking tools such as ForceBindIP or `LD_PRELOAD` shims, InterMux routes applications at the kernel level: each bound app runs inside an isolated Linux network namespace (or is shifted live via cgroup v2 and `nftables` packet marks), while a small polkit-gated helper sets up the networking. Your applications always run as your own user, keeping your profiles and settings intact.
 
-InterMux includes both a desktop GUI and a full CLI. Version 2.2.1 is the stable Linux release. Version 3.0.0-beta.2.1 is a pre-release for Linux and Windows (see [Trying the 3.0 beta](#trying-the-30-beta)). See [intermux.me](https://intermux.me) for quick installation and [intermux.me/guides](https://intermux.me/guides) for common setups.
+InterMux includes both a desktop GUI and a full CLI. Version 2.2.1 is the stable Linux release. Version 3.0.0-beta.2.1 is a pre-release for Linux and Windows (see [Trying the 3.0 beta](#trying-the-30-beta)). An [Android app](#android) comes with the next 3.0 beta and has no public release yet. See [intermux.me](https://intermux.me) for quick installation and [intermux.me/guides](https://intermux.me/guides) for common setups.
 
 ## Common use cases
 
@@ -37,7 +37,8 @@ InterMux includes both a desktop GUI and a full CLI. Version 2.2.1 is the stable
 | Platform | Support | Documentation |
 |----------|---------|---------------|
 | Linux (kernel with network namespaces, systemd) | Stable release 2.2.1; pre-release 3.0.0-beta.2.1. Network namespaces, policy routing and a polkit-gated helper. | This README |
-| Windows 10 / 11 (x64) | 3.0.0-beta.2.1 pre-release: `InterMux.exe`, which installs the InterMux Engine background service with a Wintun adapter. From 3.0 on it replaces the earlier edition, which used a local SOCKS5 proxy per interface. | [Trying the 3.0 beta](#trying-the-30-beta); earlier edition: [windows/README.md](windows/README.md) |
+| Windows 10 / 11 (x64) | 3.0.0-beta.2.1 pre-release: `InterMux.exe`, which installs the InterMux Engine background service with a Wintun adapter. From 3.0 on it replaces the earlier edition, which used a local SOCKS5 proxy per interface. | [Trying the 3.0 beta](#trying-the-30-beta); building it: [windows/README.md](windows/README.md) |
+| Android 10 or newer (arm64) | No public release yet. It comes with the next 3.0 beta. No root: it uses Android's VPN feature on the phone itself. | [Android](#android); building it: [android/README.md](android/README.md) |
 
 ## What it does
 
@@ -51,12 +52,11 @@ InterMux includes both a desktop GUI and a full CLI. Version 2.2.1 is the stable
 
 ### New in 3.0
 
-3.0.0-beta.2.1 has the same features on Linux and Windows, unless noted.
+3.0.0-beta.2.1 has the same features on Linux and Windows, unless noted. What is finished but not released yet is under [Coming in the next 3.0 beta](#coming-in-the-next-30-beta).
 
 - **Saved routes** survive closing the window, restarts and reboots. A saved app that is not running shows as Not running, with a **Start** button.
 - **Auto-restore** is a Settings switch, on by default. While a route's network is away, its apps' traffic is paused (it is never sent through another network) and the network shows "Waiting for <network>". When the same network comes back, the route is re-applied within seconds. The same Wi-Fi network on a renamed or replaced adapter takes the route over. With the switch off, routes are removed when their network goes away.
 - **Optional: route outside starts.** A switch routes saved apps even when they are started outside InterMux.
-- **Reconnect open connections when moving an app** is a Settings switch, on by default. When an app moves to another network, its open connections end and the app reconnects on the new network. Turn it off to keep downloads and SSH sessions going on the old network until they close.
 - **Remove route** in one click: the app keeps running on the default network. Undo or Ctrl+Z restores the route, and Settings has a Recently removed list.
 - **Drag and drop.** Drag an app onto another network card to move it, or onto the **Default network** zone to remove its route. Drag an app icon onto InterMux to route it: from the application menu, the task manager, the desktop or the file manager on Linux, or from Explorer, the desktop or the Start menu on Windows. Drop it on a network card to route it through that network, or anywhere else in the window to choose the network. This works on Wayland too (tested on KDE Plasma), as well as X11 and Windows.
 - **Move a running app without restarting it.** On Linux this works only when the app is alone in its route; otherwise use Close and reopen.
@@ -65,19 +65,29 @@ InterMux includes both a desktop GUI and a full CLI. Version 2.2.1 is the stable
 - **Update notices.** InterMux says when a newer version is published and shows how to update it. It installs nothing by itself. Settings → Updates turns the check off.
 - The "already running" choice is remembered per app.
 - Networks are titled by their Wi-Fi name, and the window remembers its layout.
+- **VPN page** (Linux): it manages NetworkManager connections. On Windows, connect the VPN with its own app; its adapter then shows up as a network.
 - Carried over from 3.0.0-beta.1, on Linux: the background daemon `intermuxd`, which runs as your user and is started by systemd when the tray or the window needs it; the tray icon, shown as "InterMux tray" in the application menu; and the `intermux events` command.
+
+### Coming in the next 3.0 beta
+
+These are in the source code, but not in 3.0.0-beta.2.1:
+
+- **Android app.** See [Android](#android).
+- **Tray icon on Windows.** `InterMux.exe` can show an icon in the notification area, with the same menu as the Linux tray: your networks with their speed, your routed apps with Restart and Stop (Release for an app that was routed while it ran), and speed limits. It tells you when a network with your apps goes away or comes back, and when a routed app closes. Open **InterMux tray** from the Start menu. **Start at sign-in** in its menu is off until you turn it on.
+- **Move to in the tray (Linux and Windows).** Each routed app lists the available networks and **Default network**. Pick one to move the app. If InterMux has to ask how to move a running app, its window opens with that question, and nothing changes until you answer. **Default network** takes the app off its route and leaves it running.
+- **Reconnect open connections when moving an app** is a Settings switch, on by default. When an app moves to another network, its open connections end and the app reconnects on the new network. Turn it off to keep downloads and SSH sessions going on the old network until they close.
 
 ## Features
 
 - Per-application binding through one network namespace per interface (veth pair, NAT, policy routing).
-- VPN tunnels (`tun`, `tap`, `wg`, `ppp`) can be bound: one app can use the VPN while the rest of the system does not. VPN connections can be connected, disconnected and imported from the window (NetworkManager).
+- VPN tunnels (`tun`, `tap`, `wg`, `ppp`) can be bound: one app can use the VPN while the rest of the system does not. VPN connections can be connected, disconnected and imported from the window (Linux, with NetworkManager).
 - DNS inside each namespace is kept on that namespace's own resolvers, even if the host rewrites `/etc/resolv.conf`. The resolvers are picked automatically, from a preset (Cloudflare, Google, Quad9), or typed in with Custom… (up to four IPv4 servers). They can be changed while apps run.
 - Bandwidth limits per interface namespace (download and upload, Mbit/s) with `tc`.
 - Live traffic rates, read from the kernel's interface counters without root: per interface, and per namespace for the apps InterMux started on it. Shifted apps are counted in their interface's figure.
 - Routing of an already running application through a cgroup v2 group and nftables packet marks, without restarting it.
 - Desktop application list read from `.desktop` entries (system, user, Flatpak and Snap export directories), plus free-form names or paths.
 - Special handling for Firefox and for the Chromium family (Chromium, Chrome, Brave, Vivaldi, Edge, Opera) to open a separate profile or close and reopen the browser.
-- Route apps from the dashboard, launch a batch with one password prompt (the 2.2.1 Queue; 3.0 has no Launch queue), and inspect traffic, DNS, and speed limits by interface. InterMux remembers recently routed apps and their DNS settings.
+- Route apps from the dashboard, launch a batch with one password prompt (the Queue in 2.2.1, the **Launch queue** page in 3.0), and inspect traffic, DNS, and speed limits by interface. InterMux remembers recently routed apps and their DNS settings.
 - Full command line for scripting (`bind`, `status`, `stop`, `kill`, `restart`, `move`, `verify`, `dns`, `limit`, `remove`, `reconnect`, `adopt`, `release`, `teardown-idle`, `reset`, `interfaces`, `apps`, `check`, `report`).
 - Dependency check (`intermux check`) with a package-manager-specific install hint for each missing tool.
 - Bug report zip written to your own disk; nothing is uploaded automatically.
@@ -215,7 +225,30 @@ Windows 10 or 11, x64.
 - Run it, click **Set up InterMux** and accept the administrator prompt once. This installs a background service, InterMux Engine, which captures traffic with a Wintun adapter.
 - The exe is not code-signed yet, so SmartScreen warns. Choose **More info**, then **Run anyway**.
 - Uninstall from **Settings → Apps → InterMux**.
-- Logs are in `C:\ProgramData\InterMux\logs\engine.log` and `%LOCALAPPDATA%\InterMux\logs\bridge.log`. **Save report** in **Settings → Diagnostics** creates a support zip.
+- For logs and reports, see [Troubleshooting](#troubleshooting).
+
+## Android
+
+The Android app has no public release yet. It comes with the next 3.0 beta. Until then you can only build it from source; see [android/README.md](android/README.md).
+
+It needs Android 10 or newer and a 64-bit ARM phone or tablet. It does not need root. InterMux sets up a VPN on the phone itself, and only the apps you route go into it. There is no VPN server: InterMux sends each app's traffic straight out through the network you chose. All other apps keep their normal connection.
+
+What it does:
+
+- **Route apps** through Wi-Fi, mobile data, or Ethernet when an adapter is connected. Different apps can use different networks at the same time.
+- **The same routes as on the desktop.** Saved routes, auto-restore, Undo, Recently removed, moving an app without closing it, and DNS and a speed limit for each network. While an app's network is away, its traffic is paused. It is not sent through another network.
+- **SIM routing.** On a dual-SIM phone each SIM can be its own network, for example "SIM 2 · carrier". Tap **Show SIM names** and allow the phone permission to see them. Android gives apps mobile data only on the SIM that is set for mobile data. Apps routed to the other SIM wait until you switch it in Android's settings.
+- **Home-screen widgets.** The **Network board** shows which network each routed app uses. The **App switch** moves one app with a tap. On dual-SIM phones, **Data SIM** shows which SIM carries mobile data. There are also shortcuts that open an app through a chosen network, and a Quick Settings tile.
+- **Two looks.** The InterMux look of the desktop window, or Material You, which takes its colours from your wallpaper on Android 12 and newer. Choose it in **Settings → Appearance**.
+
+What Android does not allow, compared with the desktop:
+
+- **One VPN at a time.** InterMux and another VPN app cannot run together, and an app cannot be routed through another VPN. If another VPN takes over, InterMux turns off and says so.
+- **No control over other apps.** InterMux can open an app, but it cannot stop or restart it.
+- **DNS is not always per app.** Android often looks names up for an app without telling InterMux which app asked. When all routed apps use the same network, those lookups go through it. When they use different networks, the lookups go through the default network. The traffic itself still follows each app's route.
+- **Pings** get a reply only while all routed apps use the same network and none of them is waiting.
+- **Local devices.** An address in a connected network's own range, such as a printer on your Wi-Fi, is reached through that network, also when the app is routed elsewhere. Multicast and broadcast traffic from routed apps is dropped, so an app may not find devices such as a TV by itself.
+- **Block connections without VPN.** Leave this Android setting off. With it on, [Android blocks every app that is not in the VPN](https://developer.android.com/develop/connectivity/vpn), so only routed apps have a connection. Without any routes the whole phone is cut off.
 
 ## Usage
 
@@ -225,7 +258,7 @@ Start InterMux from your application menu, or run `intermux` in a terminal (no c
 
 In 3.0, the Rune window (the default UI) has the original card layout. Each network is a card with the apps routed through it, and each app shows its status on its card. Select an app to see its actions in the **Details** panel, and use **+ Route an app** to add an app to a network. The window also has **Launch queue** and **VPN** pages. **Settings** holds Saved routes, Recently removed, Passwordless (Linux), Recovery, Diagnostics, Updates and About.
 
-The Rune window opens on the network cards. Use the **VPN** page to manage VPN profiles. Tk is the fallback: builds without Rune, including the 3.0.0-beta.1 tag, open the Tk interface. If Rune exits before it shows its first frame (no display, a Vulkan or driver error, or a crash), the launcher falls back to Tk. On a laptop with an AMD or Intel GPU driving the display and an NVIDIA GPU beside it, the launcher also opens Tk when the display GPU has no Vulkan driver, because Rune would otherwise keep the NVIDIA GPU awake. Install your distribution's Mesa Vulkan driver (`mesa-vulkan-drivers`, `vulkan-radeon` or `vulkan-intel`) to use Rune there. To choose Tk explicitly, run `INTERMUX_GUI=tk intermux` after closing any existing InterMux window. Use `INTERMUX_GUI=rune intermux` to surface native startup errors.
+The Rune window opens on the network cards. Use the **VPN** page to manage VPN profiles (Linux). Tk is the fallback: builds without Rune, including the 3.0.0-beta.1 tag, open the Tk interface. If Rune exits before it shows its first frame (no display, a Vulkan or driver error, or a crash), the launcher falls back to Tk. On a laptop with an AMD or Intel GPU driving the display and an NVIDIA GPU beside it, the launcher also opens Tk when the display GPU has no Vulkan driver, because Rune would otherwise keep the NVIDIA GPU awake. Install your distribution's Mesa Vulkan driver (`mesa-vulkan-drivers`, `vulkan-radeon` or `vulkan-intel`) to use Rune there. To choose Tk explicitly, run `INTERMUX_GUI=tk intermux` after closing any existing InterMux window. Use `INTERMUX_GUI=rune intermux` to surface native startup errors.
 
 ### Tk interface in the stable release
 
@@ -346,8 +379,11 @@ Passwordless mode is off by default. When it is on, any program running as you c
 ## Troubleshooting
 
 - **Logs (Linux).** Each binding writes a log under `~/.local/state/intermux/logs`. The **Open log** button opens it.
-- **Logs (Windows, 3.0).** The engine writes `C:\ProgramData\InterMux\logs\engine.log` and the app writes `%LOCALAPPDATA%\InterMux\logs\bridge.log`. **Save report** in **Settings → Diagnostics** creates a support zip.
-- **Bug report.** Use the **Report issue** button in the GUI, or run `intermux report`. This writes a zip to `~/intermux-reports` (change with `--out DIR`). Nothing is uploaded; you attach the zip yourself. `intermux report --web` opens the reporting portal.
+- **Logs (Windows, 3.0).** The app writes `%LOCALAPPDATA%\InterMux\logs\bridge.log`. The engine writes `C:\ProgramData\InterMux\logs\engine.log`. Only administrators can read `engine.log`: open Notepad with **Run as administrator** and open the file from there. You rarely need to, because a report contains its last part. Do not click **Continue** when Explorer asks for permission to open that folder: Windows then gives your account rights to it and everything in it, and InterMux moves such a folder aside and starts with a new, empty one.
+- **Reports (Windows, 3.0).** **Save report** in **Settings → Diagnostics** writes a zip to `%LOCALAPPDATA%\InterMux\reports`. It holds the logs of the app, of the engine and of setup, and the state of your routes and networks. When a file is missing, for example because the engine does not run, `left-out.txt` in the zip says which one and why.
+- **Logs and reports (Android).** **Settings → Diagnostics** has **Share report** and **Share log**. The files stay on the phone until you share them.
+- **Bug report (Linux).** Use the **Report issue** button in the GUI, or run `intermux report`. This writes a zip to `~/intermux-reports` (change with `--out DIR`). Nothing is uploaded; you attach the zip yourself. `intermux report --web` opens the reporting portal.
+- **What a report contains.** On every system InterMux takes out names, addresses, network names, account identifiers and tokens before it writes a report or shares a log, and puts placeholders there. Apps, adapter names and log lines stay, so look through it before you share it. [SECURITY.md](SECURITY.md#reporting-a-vulnerability) has the full list.
 - **Debug output.** Run the CLI with `INTERMUX_DEBUG=1`, for example `INTERMUX_DEBUG=1 intermux status`, to send debug logging to stderr.
 - **Missing tools.** Run `intermux check`. The GUI also shows a banner when a required tool is missing.
 - **Watcher not running.** Applications still work, but idle bindings are not cleaned up automatically. Check it with:
@@ -373,16 +409,18 @@ intermux/
   system/      namespaces, firewall, routing, running-app adoption, deps, safe file operations
   dnsconf.py   DNS presets and validation
   ui/          Tk GUI (main window, dialogs, graphs, picker, history, VPN and report dialogs, theme, worker)
-rust/intermux-ui/  Rune desktop interface (the default UI)
+rust/          the Linux daemon (intermuxd), the Linux tray and code shared with the Windows tray
+rust/intermux-ui/  Rune desktop interface (the default UI), and InterMux.exe on Windows
+android/       Android app (Kotlin)
 get/           one-line installers (install.sh for Linux, install.ps1 for Windows)
 packaging/
   linux/       polkit policy, desktop entry, icon, metainfo, systemd unit and preset
   arch/ debian/ fedora/   distribution packaging starting points
 tests/         unit tests and an optional root integration test
-windows/       separate Windows edition
+windows/engine/  Go engine for Windows and Android
+scripts/       build and end-to-end test scripts for Windows and Android
 install.sh, uninstall.sh, intermux_linux.spec
 SECURITY.md, CONTRIBUTING.md, CHANGELOG.md, license
-docs/          notes, such as the feature comparison with the Exordio fork, and the demo video (docs/media)
 promo/video/   source of the demo video (an HTML animation rendered with headless Chromium)
 ```
 

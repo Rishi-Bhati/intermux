@@ -10,10 +10,12 @@ import (
 	"net/netip"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/journal"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/nics"
@@ -133,19 +135,26 @@ func (d *fakeTUNDev) Close() error {
 	return nil
 }
 
+// fakeVPNRouter keeps a route table of its own and, like the real router, adds a default route only
+// where the table has none. The engine's network watcher calls it beside the test.
 type fakeVPNRouter struct {
 	mu      sync.Mutex
+	table   map[uint64]bool // LUIDs of the adapters with an added default route
 	added   []string
 	removed []string
 }
 
 func (v *fakeVPNRouter) EnsureDefaultRoutes(ctx context.Context, nic nics.NICInfo, j *journal.Journal) ([]nics.VPNRouteHandle, error) {
-	if nic.DefaultRoute {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if nic.DefaultRoute || v.table[nic.LUID] {
 		return nil, nil
 	}
-	v.mu.Lock()
+	if v.table == nil {
+		v.table = map[uint64]bool{}
+	}
+	v.table[nic.LUID] = true
 	v.added = append(v.added, nic.Name)
-	v.mu.Unlock()
 	return []nics.VPNRouteHandle{{
 		LUID:   nic.LUID,
 		Prefix: netip.MustParsePrefix("0.0.0.0/0"),
@@ -155,11 +164,41 @@ func (v *fakeVPNRouter) EnsureDefaultRoutes(ctx context.Context, nic nics.NICInf
 
 func (v *fakeVPNRouter) RemoveDefaultRoutes(handles []nics.VPNRouteHandle, j *journal.Journal) error {
 	v.mu.Lock()
+	defer v.mu.Unlock()
 	for _, h := range handles {
+		delete(v.table, h.LUID)
 		v.removed = append(v.removed, fmt.Sprintf("%d:%s", h.LUID, h.Prefix))
 	}
-	v.mu.Unlock()
 	return nil
+}
+
+// adapterGone does what Windows does when an adapter disappears: its routes go with it.
+func (v *fakeVPNRouter) adapterGone(luid uint64) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.table, luid)
+}
+
+// calls returns copies of what was added and removed so far.
+func (v *fakeVPNRouter) calls() (added, removed []string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.added), slices.Clone(v.removed)
+}
+
+// waitRemoved waits until every added route is gone again. A pass of the watcher that began before
+// the last route left may add the default route once more and clears it at its end.
+func (v *fakeVPNRouter) waitRemoved(t *testing.T, when string, atLeast int) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		added, removed := v.calls()
+		if len(added) == len(removed) && len(removed) >= atLeast {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("%s: added=%v removed=%v, want all removed and at least %d", when, added, removed, atLeast)
+		}
+	}
 }
 
 func TestFlowRoutingKillSwitchAndCrossSID(t *testing.T) {
@@ -311,9 +350,7 @@ func TestLazyWintunLifecycleVPNRoutesAndRollback(t *testing.T) {
 	if st := eng.Status(); len(st["bindings"].([]BindingRecord)) != 0 || st["tun_error"] == "" {
 		t.Fatalf("expected rolled-back bindings and reported tun_error, got %+v", st)
 	}
-	if len(vpn.added) != len(vpn.removed) {
-		t.Fatalf("expected VPN route rolled back on failure: added=%v removed=%v", vpn.added, vpn.removed)
-	}
+	vpn.waitRemoved(t, "after the failed BindRegister", 1)
 
 	// 3. First successful BindRegister opens Wintun once + adds VPN default route.
 	shouldFail.Store(false)
@@ -332,6 +369,10 @@ func TestLazyWintunLifecycleVPNRoutesAndRollback(t *testing.T) {
 		t.Fatalf("expected idempotent Wintun open count 2, got %d", openCalls.Load())
 	}
 
+	if added, removed := vpn.calls(); len(added) != len(removed)+1 {
+		t.Fatalf("expected one VPN route in place: added=%v removed=%v", added, removed)
+	}
+
 	// 5. Removing first binding keeps Wintun up and VPN route active.
 	if _, err := eng.BindUnregister("b1", "", "", "S-1-5-21-1-1001"); err != nil {
 		t.Fatal(err)
@@ -347,9 +388,7 @@ func TestLazyWintunLifecycleVPNRoutesAndRollback(t *testing.T) {
 	if eng.TunUp() || !lastDev.closed.Load() {
 		t.Fatal("expected Wintun closed when last binding/adoption removed")
 	}
-	if len(vpn.removed) < 2 {
-		t.Fatalf("expected VPN route removed when last binding on VPN left: %v", vpn.removed)
-	}
+	vpn.waitRemoved(t, "after the last binding on the VPN left", 2)
 }
 
 func TestTeardownIdleResetAndRecreateNoDeadlock(t *testing.T) {
@@ -401,7 +440,7 @@ func TestTeardownIdleResetAndRecreateNoDeadlock(t *testing.T) {
 	liveMu.Lock()
 	live[100] = false
 	liveMu.Unlock()
-	eng.TeardownIdle()
+	eng.TeardownIdle(Caller{SID: "S-1-5-21-1-1001"})
 	if eng.TunUp() {
 		t.Fatal("expected tun_up false after TeardownIdle")
 	}
@@ -429,7 +468,7 @@ func TestTeardownIdleResetAndRecreateNoDeadlock(t *testing.T) {
 	}
 	eng.unlockTUN()
 
-	eng.Reset(false, "S-1-5-21-1-1001")
+	eng.Reset(false, Caller{SID: "S-1-5-21-1-1001"})
 	if eng.TunUp() {
 		t.Fatal("expected tun_up false after Reset")
 	}

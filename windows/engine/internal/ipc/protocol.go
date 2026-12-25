@@ -1,3 +1,10 @@
+// Package ipc serves the engine's requests (one JSON object per line) to the users of the computer.
+//
+// Who sent a request comes from the pipe client's token, never from the request. A new action needs
+// an answer to three questions before it is added to validActions: what does it touch, whose is
+// that, and what happens when another user of the computer sends it. The answers for every action
+// are in the table "Several users on one computer" in windows/README.md, which two_users_test.go
+// checks.
 package ipc
 
 import (
@@ -15,7 +22,12 @@ import (
 
 const (
 	ProtocolVersion = 1
-	MaxRequestBytes = 1024 * 1024
+	// The longest request there is names MaxPIDs processes and takes about 50 KB. An answer is held
+	// in memory until its client has read it, so its size has a bound too.
+	MaxRequestBytes = 256 * 1024
+	// No program has a path as long as this, and nobody routes this many processes at once.
+	MaxAppBytes = 4 * 1024
+	MaxPIDs     = 4096
 )
 
 var (
@@ -45,9 +57,12 @@ var (
 		"unpin_exe":            true,
 		"remove_route":         true,
 		"events":               true,
+		"log_tail":             true,
 	}
 	routeIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
+
+const tooLongMsg = "request exceeds 256 KiB limit"
 
 type Request struct {
 	V      int            `json:"v"`
@@ -65,6 +80,18 @@ type Response struct {
 	OK    bool       `json:"ok"`
 	Data  any        `json:"data,omitempty"`
 	Error *ErrorBody `json:"error,omitempty"`
+}
+
+// encode is one line for the client. Without HTML's escapes, which make some letters six times as
+// long: the answer is not a web page.
+func encode(resp any) []byte {
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(resp); err != nil { // Encode ends the line
+		return encode(ErrorResponse("internal", err.Error(), nil))
+	}
+	return out.Bytes()
 }
 
 func OkResponse(data any) Response {
@@ -98,7 +125,7 @@ func ParseRequest(raw []byte) (Request, error) {
 		return Request{}, errors.New("empty request")
 	}
 	if len(trimmed) > MaxRequestBytes {
-		return Request{}, errors.New("request exceeds 1 MiB limit")
+		return Request{}, errors.New(tooLongMsg)
 	}
 
 	var top map[string]json.RawMessage
@@ -161,6 +188,20 @@ func getOptionalFloatPtr(params map[string]any, keys ...string) (*float64, bool,
 	return nil, false, nil
 }
 
+func appParam(params map[string]any) (string, error) {
+	app, _ := params["app"].(string)
+	if app == "" {
+		return "", errors.New("app is required")
+	}
+	if len(app) > MaxAppBytes {
+		return "", errors.New("app is too long")
+	}
+	if strings.ContainsFunc(app, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return "", errors.New("app contains control characters")
+	}
+	return app, nil
+}
+
 func getUint32Slice(params map[string]any, key string) ([]uint32, error) {
 	raw, exists := params[key]
 	if !exists || raw == nil {
@@ -170,7 +211,11 @@ func getUint32Slice(params map[string]any, key string) ([]uint32, error) {
 	if !ok {
 		return nil, fmt.Errorf("%s must be an array of integers", key)
 	}
+	if len(arr) > MaxPIDs {
+		return nil, fmt.Errorf("%s has too many entries", key)
+	}
 	out := make([]uint32, 0, len(arr))
+	seen := make(map[uint32]bool, len(arr))
 	for _, item := range arr {
 		num, ok := item.(json.Number)
 		if !ok {
@@ -180,7 +225,10 @@ func getUint32Slice(params map[string]any, key string) ([]uint32, error) {
 		if err != nil || v <= 0 || v > 0xFFFFFFFF {
 			return nil, fmt.Errorf("invalid PID in %s: %v", key, item)
 		}
-		out = append(out, uint32(v))
+		if pid := uint32(v); !seen[pid] {
+			seen[pid] = true
+			out = append(out, pid)
+		}
 	}
 	return out, nil
 }

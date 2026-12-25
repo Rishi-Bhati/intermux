@@ -86,6 +86,29 @@ func TestPlatformCallbacksMayCallBackIn(t *testing.T) {
 	eqList(t, "calls", e.plat.take(), []string{"apply []", "hold wifi true", `apply ["app"]`, "apply []", "hold wifi false"})
 }
 
+func TestSetDNSPutsAnsweringServersFirst(t *testing.T) {
+	for _, c := range []struct {
+		answers, want string
+		warnings      int
+	}{
+		{"", "1.1.1.1 1.0.0.1 9.9.9.9", 1},
+		{"1.1.1.1 1.0.0.1 9.9.9.9", "1.1.1.1 1.0.0.1 9.9.9.9", 0},
+		{"9.9.9.9 1.0.0.1", "1.0.0.1 9.9.9.9 1.1.1.1", 0},
+	} {
+		e := newEnv(t)
+		e.dns.answers = strings.Fields(c.answers)
+		e.nets(wifi("wlan0", "mist", 100))
+		res := e.call("set_dns", map[string]any{"iface": "wlan0", "dns": []string{"1.1.1.1", "1.0.0.1", "9.9.9.9"}}).(map[string]any)
+		var got []string
+		for _, s := range res["servers"].([]any) {
+			got = append(got, s.(string))
+		}
+		if strings.Join(got, " ") != c.want || len(res["warnings"].([]any)) != c.warnings {
+			t.Errorf("answers %q: servers %q, warnings %v", c.answers, got, res["warnings"])
+		}
+	}
+}
+
 func TestSnapshotGolden(t *testing.T) {
 	e := newEnv(t)
 	e.nets(wifi("wlan0", "mist", 100), simCell("rmnet0", "Jio", 200, 3, 1, "SIM 1 · Jio"), simLane(4, 2, "Airtel"),

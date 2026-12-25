@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/Rishi-Bhati/intermux/windows/engine/internal/safedir"
 )
 
 // Entry kinds.
@@ -47,15 +49,8 @@ type diskJournal struct {
 	Entries []Entry `json:"entries"`
 }
 
-// DefaultPath is %ProgramData%\InterMux\journal.json (falls back to the
-// current directory when ProgramData is unset, which only happens in tests).
-func DefaultPath() string {
-	base := os.Getenv("ProgramData")
-	if base == "" {
-		base = "."
-	}
-	return filepath.Join(base, "InterMux", "journal.json")
-}
+// DefaultPath is %ProgramData%\InterMux\journal.json.
+func DefaultPath() string { return filepath.Join(safedir.MachineDir(), "journal.json") }
 
 // Journal is an append/remove log persisted to a JSON file.
 type Journal struct {
@@ -69,7 +64,7 @@ func Open(path string) (*Journal, error) {
 	if path == "" {
 		path = DefaultPath()
 	}
-	if err := ensureSecureDirPlatform(filepath.Dir(path)); err != nil {
+	if err := safedir.Ensure(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
 	entries, err := readJournalEntries(path)
@@ -238,7 +233,7 @@ func RecoverWith(path string, undo Undoer) error {
 }
 
 func readJournalEntries(path string) ([]Entry, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := safedir.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -257,7 +252,7 @@ func readJournalEntries(path string) ([]Entry, error) {
 }
 
 func writeJournalEntries(path string, entries []Entry) error {
-	if err := ensureSecureDirPlatform(filepath.Dir(path)); err != nil {
+	if err := safedir.Ensure(filepath.Dir(path)); err != nil {
 		return err
 	}
 	if entries == nil {
@@ -285,14 +280,11 @@ func copyMap(m map[string]string) map[string]string {
 	return cp
 }
 
-// SecureDir creates dir if needed and protects it like the journal's folder.
-func SecureDir(dir string) error { return ensureSecureDirPlatform(dir) }
-
 // WriteProtectedFile writes data to path atomically with the same protection as the journal:
 // the directory and file get a protected DACL (SYSTEM and Administrators only) on Windows,
 // mode 0600 elsewhere. Used for other engine state kept beside the journal.
 func WriteProtectedFile(path string, data []byte) error {
-	if err := ensureSecureDirPlatform(filepath.Dir(path)); err != nil {
+	if err := safedir.Ensure(filepath.Dir(path)); err != nil {
 		return err
 	}
 	return writeAtomicPlatform(path, data)

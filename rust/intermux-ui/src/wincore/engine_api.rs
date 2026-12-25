@@ -5,7 +5,8 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-pub const PIPE_NAME: &str = r"\\.\pipe\InterMux\engine";
+/// Windows lets only administrators and SYSTEM make a pipe under this prefix.
+pub const PIPE_NAME: &str = r"\\.\pipe\ProtectedPrefix\Administrators\InterMux\engine";
 /// FILE_GENERIC_READ | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES. `GENERIC_WRITE` is refused by the pipe's ACL.
 pub const CLIENT_ACCESS: u32 = 0x0012_018B;
 pub const SERVICE_NAME: &str = "InterMuxEngine";
@@ -194,7 +195,8 @@ pub fn parse_counters(data: &Value) -> Counters {
     serde_json::from_value(data.clone()).unwrap_or_default()
 }
 
-/// A route event from the engine's `events` reply (network lost, back, moved, removed).
+/// An event from the engine's `events` reply: what happened to a route (network lost, back, moved,
+/// removed), or that the engine began with a new folder.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct EngineEvent {
@@ -209,6 +211,8 @@ pub struct EngineEvent {
     pub from_iface: String,
     pub network: Option<String>,
     pub owner_sid: String,
+    /// Where the replaced folder is now.
+    pub folder: String,
 }
 
 /// `(boot, events)` from an `events` reply.

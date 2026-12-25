@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 # End-to-end test of a debug APK on the connected emulator:
-#   scripts/e2e-android.sh <app-debug.apk>
+#   scripts/e2e-android.sh <app-debug.apk> <testcaller-debug.apk>
 # 1. InterMux starts twice, survives dark mode and a rotation.
 # 2. It routes a real app through mobile data while Wi-Fi is the default network. Which network the
 #    app used comes from the kernel's firewall counters, not from InterMux.
+# 3. The VPN and the routes stay as they are when an ordinary app (android/testcaller) sends requests,
+#    and InterMux's shortcuts work from a launcher.
 # Needs jq and python3 here, and an emulator you can throw away with adb root (google_apis image).
 # Screenshots and the log go to ./e2e-android-out.
 set -euo pipefail   # so no "| grep -q": it would end adb early and count as a failure
 
-apk="${1:?usage: $0 <app-debug.apk>}"
+usage="usage: $0 <app-debug.apk> <testcaller-debug.apk>"
+apk="${1:?$usage}"
+caller_apk="${2:?$usage}"
 pkg=io.github.rishibhati.intermux
+caller=$pkg.testcaller
 out=e2e-android-out
 size=5000000
 port=8099
@@ -66,6 +71,7 @@ adb root > /dev/null; sleep 1; adb wait-for-device
 [ "$(adb shell id -u | tr -d '\r')" = 0 ] || { echo "this test needs an emulator image with adb root"; exit 1; }
 adb logcat -c || true
 adb install -r "$apk"
+adb install -r "$caller_apk"
 adb shell appops set "$pkg" ACTIVATE_VPN allow
 
 echo "== start"
@@ -167,6 +173,75 @@ switch data enable
 wait_for 60 routed_to "$mobile" || fail "the route does not come back with mobile data"
 wait_for 20 answers "$uid" || fail "the app has no connection after mobile data came back"
 uses "the route comes back with its network" "$uid" "$mobile" "$wifi"
+
+echo "== other apps and the launcher"
+# ask <job> [id]: the ordinary app does its job, and its results go to $said.
+said=
+asked() { said=$(adb shell cat "/data/data/$caller/files/result" 2> /dev/null | tr -d '\r'); [[ "$said" == *done ]]; }
+ask() {
+  adb shell rm -f "/data/data/$caller/files/result"
+  adb shell am start -W -f 0x10008000 -n "$caller/.CallerActivity" --es job "$1" --es id "${2:-none}" > /dev/null
+  wait_for 20 asked || fail "the test app did not finish '$1': $said"
+  echo "$said" | sed 's/^/      /'
+}
+# outcome <refused|sent> <attempts...>: how Android answered each of them.
+outcome() {
+  local want=$1 what; shift
+  for what in "$@"; do [[ $'\n'"$said"$'\n' == *$'\n'"$what $want"$'\n'* ]] || fail "'$what' should be $want"; done
+}
+vpn_on() { snap_is '.engine.vpn_active'; }
+vpn_off() { snap_is '.engine.vpn_active | not'; }
+in_front() { adb shell dumpsys activity activities | grep -E "(mResumedActivity|topResumedActivity)[:=].* $app/" > /dev/null; }
+
+before=$(running)
+ask requests "$app"
+outcome refused turn-off open-through link move-sheet service-stop service-move reports
+sleep 5
+[ "$(running)" = "$before" ] || fail "InterMux's process is not the same after the requests"
+vpn_on || fail "the VPN is off after the requests"
+routed_to "$mobile" || fail "the route is not the same after the requests"
+adb shell cat "/data/data/$pkg/shared_prefs/widgets.xml" 2> /dev/null > "$out/widgets.xml" || true
+if grep 4242 "$out/widgets.xml" > /dev/null; then fail "a widget that is not there has an app"; fi
+if adb shell dumpsys activity activities | grep "$pkg/.widget.AppSwitchSetupActivity" > /dev/null; then fail "the widget setup opened for a widget that is not there"; fi
+uses "after the requests the routed app uses mobile data" "$uid" "$mobile" "$wifi"
+
+# The same app as the launcher, the only app that may use shortcuts.
+adb shell cmd package set-home-activity --user 0 "$caller/.CallerActivity" > /dev/null
+adb shell cmd shortcut reset-all-throttling > /dev/null || true
+shortcut=
+has_shortcuts() {
+  ask shortcuts > /dev/null
+  shortcut=$(sed -n "s/^shortcut \(open:$app:.*\)/\1/p" <<< "$said" | head -n1)
+  [ -n "$shortcut" ] && [[ "$said" == *"shortcut turn_off"* ]] && [[ "$said" == *"shortcut route_app"* ]]
+}
+wait_for 40 has_shortcuts || fail "the launcher does not get InterMux's shortcuts: $said"
+ask pin "$shortcut"
+outcome sent pin
+# The app is on Wi-Fi and the VPN is off when the pinned shortcut is used.
+do_op "{\"op\":\"move_app\",\"args\":{\"app\":\"$app\",\"iface\":\"$mobile\",\"to\":\"$wifi\",\"running_policy\":\"adopt\"}}" "move to Wi-Fi again"
+wait_for 20 routed_to "$wifi" || fail "the route did not move to Wi-Fi"
+
+ask start turn_off
+outcome sent start
+wait_for 20 vpn_off || fail "the Turn off shortcut does not work"
+pass "a shortcut that turns the VPN off works from the launcher"
+
+ask turn-on
+outcome refused turn-on service-on
+outcome sent window
+wait_for 20 window_open || fail "InterMux does not open for another app"
+sleep 5
+vpn_off || fail "the VPN is on after the requests"
+pass "the VPN and the routes stay as they are when an ordinary app sends requests"
+
+ask start "$shortcut"
+outcome sent start
+wait_for 30 routed_to "$mobile" || fail "the pinned shortcut does not route its app"
+wait_for 30 vpn_on || fail "the pinned shortcut does not start the VPN"
+wait_for 30 in_front || fail "the pinned shortcut does not open its app"
+shot shortcut
+uses "a pinned shortcut routes its app and opens it" "$uid" "$mobile" "$wifi"
+adb uninstall "$caller" > /dev/null
 
 do_op "{\"op\":\"remove_route\",\"args\":{\"app\":\"$app\",\"iface\":\"$mobile\"}}" "remove the route"
 wait_for 20 snap_is '(.bindings | length == 0) and (.engine.vpn_active | not)' || fail "the VPN stays up without routes"

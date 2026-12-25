@@ -5,6 +5,7 @@
 //! queues (snapshots, reads, actions) keep a slow action from delaying the window's refresh.
 
 use super::{apps, gate, log::Log, paths, payload, pipe, proc, service, setup, shell, token, tray};
+use crate::wincore::clean::{Part, log_part, report_entries};
 use crate::wincore::engine_api::{
     self, EngineBinding, EngineNic, EngineStatus, SERVICE_NAME, bind_register_params,
     parse_counters, parse_events, parse_interfaces, parse_status, with_route_flags,
@@ -12,13 +13,12 @@ use crate::wincore::engine_api::{
 use crate::wincore::history::{History, Item};
 use crate::wincore::launch::{self, command_line, file_name, normalize, profile_args};
 use crate::wincore::protocol::{
-    self, BridgeError, MAX_LINE, Queue, Request, error_message, parse_line, queue_for,
-    result_message,
+    self, BridgeError, MAX_LINE, PERMISSION_DENIED, Queue, Request, error_message, parse_line,
+    queue_for, result_message,
 };
 use crate::wincore::report::{civil_from_unix, report_file_name, write_zip};
-use crate::wincore::routes::{self, EngineCall, Loaded, SavedRoute, Store, StoreFile};
+use crate::wincore::routes::{self, EngineCall, Loaded, Refused, SavedRoute, Store, StoreFile};
 use crate::wincore::snapshot::{self, Inputs, Proc, RateTracker};
-use crate::wincore::text::tail_lines;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, Read, Write};
@@ -110,6 +110,7 @@ struct Ctx {
     /// The store file did not exist: save the routes live in the engine on the first snapshot.
     migrate: AtomicBool,
     starting: Mutex<Vec<(String, String)>>,
+    refused: Mutex<Refused>,
 }
 
 impl Ctx {
@@ -208,12 +209,21 @@ impl Ctx {
     /// Runs engine calls the store asked for; failures go to the log.
     fn run_calls(&self, calls: &[EngineCall]) {
         for call in calls {
+            if self.refused().holds(call, Instant::now()) {
+                continue;
+            }
             let (action, params) = call.request();
-            if let Err(error) = self.engine(action, params) {
+            let error = self.engine(action, params).err();
+            self.refused().note(call, error.as_ref(), Instant::now());
+            if let Some(error) = error {
                 self.log
                     .line(&format!("{action} failed: {}", error.message));
             }
         }
+    }
+
+    fn refused(&self) -> std::sync::MutexGuard<'_, Refused> {
+        self.refused.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Brings the engine's restore flags and pins in line with the store.
@@ -693,7 +703,7 @@ impl Ctx {
                 return Err(error);
             }
         };
-        // DNS and limits are per adapter; apply the ones the window sent with the route.
+        // DNS and limits are per user and adapter; apply the ones the window sent with the route.
         if let Some(dns) = args.get("dns").filter(|d| !d.is_null() && *d != "keep")
             && let Err(error) = self.engine("set_dns", json!({"iface": iface, "dns": dns}))
         {
@@ -1005,10 +1015,18 @@ impl Ctx {
             "dns": route.dns, "limit": route.limit, "restore": route.restore,
         }))?;
         let pid = data["pid"].as_u64().or_else(|| data["pids"][0].as_u64());
-        Ok(json!({"pid": pid}))
+        Ok(json!({"pid": pid, "warnings": data["warnings"]}))
     }
 
     fn set_settings(&self, args: &Value) -> Reply {
+        // This one counts for every user of the computer: ask the engine first, and save nothing
+        // when it says no. An engine that isn't running gets it later.
+        if let Some(on) = args["reconnect_on_move"].as_bool()
+            && let Err(error) = self.engine("set_settings", json!({"reconnect_on_move": on}))
+            && error.code == PERMISSION_DENIED
+        {
+            return Err(error);
+        }
         let settings = self.edit(|store| {
             if let Some(on) = args["auto_restore"].as_bool() {
                 store.settings.auto_restore = on;
@@ -1135,17 +1153,20 @@ impl Ctx {
     // ---- reports and setup ----------------------------------------------------------------
 
     fn save_report(&self) -> Reply {
-        let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
-        for (name, path) in [
-            ("bridge.log", paths::bridge_log()),
-            ("setup.log", paths::setup_log()),
-            ("engine.log", paths::engine_log()),
-            ("history.json", paths::history_file()),
-        ] {
-            if let Some(data) = read_tail(&path, REPORT_TAIL) {
-                entries.push((name.into(), data));
-            }
+        let mut parts: Vec<(&str, Part)> = Vec::new();
+        let log = read_tail(&paths::bridge_log());
+        parts.push(("bridge.log", log.map_or_else(Part::Missing, Part::Text)));
+        // Administrators only, so the engine reads them and leaves other users out.
+        for (name, log) in [("setup.log", "setup"), ("engine.log", "engine")] {
+            parts.push((name, log_part(pipe::call("log_tail", json!({"log": log})))));
         }
+        let history = read_tail(&paths::history_file()).and_then(|text| {
+            serde_json::from_str(&text).map_err(|_| "the file is damaged".to_string())
+        });
+        parts.push((
+            "history.json",
+            history.map_or_else(Part::Missing, Part::Json),
+        ));
         for (name, action, params) in [
             ("engine-status.json", "status", json!({})),
             (
@@ -1154,11 +1175,11 @@ impl Ctx {
                 json!({"include_all": true}),
             ),
         ] {
-            let text = match pipe::call(action, params) {
-                Ok(data) => serde_json::to_string_pretty(&data).unwrap_or_default(),
-                Err(error) => format!("{}: {}", error.code, error.message),
+            let part = match pipe::call(action, params) {
+                Ok(data) => Part::Json(data),
+                Err(error) => Part::Missing(format!("{}: {}", error.code, error.message)),
             };
-            entries.push((name.into(), text.into_bytes()));
+            parts.push((name, part));
         }
         let state = gate::engine_state();
         let system = format!(
@@ -1171,7 +1192,14 @@ impl Ctx {
             state.needs_setup,
             std::env::consts::ARCH,
         );
-        entries.push(("system.txt".into(), system.into_bytes()));
+        parts.push(("system.txt", Part::Text(system)));
+        let networks: Vec<String> = {
+            let store = self.store();
+            let removed = store.recently_removed.iter().map(|r| &r.route);
+            let routes = store.routes.iter().chain(removed);
+            routes.filter_map(|r| r.network.clone()).collect()
+        };
+        let entries = report_entries(&paths::who(), &networks, parts);
         let when = civil_from_unix(now_secs());
         let zip = write_zip(&entries, when)
             .map_err(|_| BridgeError::new("report_failed", "The report is too large."))?;
@@ -1244,7 +1272,8 @@ impl Ctx {
         })?;
         // Setup closes a running tray to replace its file.
         let had_tray = tray::is_running();
-        let outcome = shell::run_elevated(&exe, "--setup");
+        let started = SystemTime::now();
+        let outcome = shell::run_elevated(&exe, &format!("--setup --for {}", self.sid));
         if had_tray {
             tray::start();
         }
@@ -1259,20 +1288,23 @@ impl Ctx {
                 Ok(json!({"installed": true}))
             }
             Ok(code) => {
-                let log = std::fs::read_to_string(paths::setup_log()).unwrap_or_default();
-                let detail = tail_lines(&log, 4);
-                let detail = if detail.is_empty() {
-                    String::new()
-                } else {
-                    format!(" {detail}")
-                };
-                Err(BridgeError::new(
-                    "setup_failed",
-                    format!(
-                        "Setup stopped with {} (code {code}).{detail}",
-                        setup::describe_exit(code)
-                    ),
-                ))
+                // Setup leaves its error in a file that this user may read; an older one says
+                // nothing about this run.
+                // Only status 1 leaves one. With any other the folder may be somebody else's.
+                let detail = (code == 1
+                    && std::fs::metadata(paths::setup_result())
+                        .and_then(|m| m.modified())
+                        .is_ok_and(|at| at >= started))
+                .then(|| std::fs::read_to_string(paths::setup_result()).ok())
+                .flatten()
+                .map_or(String::new(), |text| format!(" {}", text.trim_end()));
+                let message = format!(
+                    "Setup stopped with {} (code {code}).{detail}",
+                    setup::describe_exit(code)
+                );
+                // For a later report: without the engine nobody can read setup.log for it.
+                self.log.line(&message);
+                Err(BridgeError::new("setup_failed", message))
             }
         }
     }
@@ -1352,16 +1384,31 @@ impl Ctx {
     }
 }
 
-fn read_tail(path: &Path, max: u64) -> Option<Vec<u8>> {
+/// The last lines of a file for the report, or why it cannot be read.
+fn read_tail(path: &Path) -> Result<String, String> {
     use std::io::Seek;
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    if len > max {
-        file.seek(std::io::SeekFrom::Start(len - max)).ok()?;
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        if len > REPORT_TAIL {
+            file.seek(std::io::SeekFrom::Start(len - REPORT_TAIL))?;
+        }
+        let mut data = Vec::new();
+        file.take(REPORT_TAIL).read_to_end(&mut data)?;
+        if len > REPORT_TAIL {
+            // The first line may be cut in half, and half an address is not recognised.
+            let line = data.iter().position(|&b| b == b'\n').map_or(0, |at| at + 1);
+            data.drain(..line);
+        }
+        Ok(data)
+    };
+    match read() {
+        Ok(data) => Ok(String::from_utf8_lossy(&data).into_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err("there is no such file yet".into())
+        }
+        Err(error) => Err(format!("could not read it: {error}")),
     }
-    let mut data = Vec::new();
-    file.take(max).read_to_end(&mut data).ok()?;
-    Some(data)
 }
 
 fn worker(ctx: Arc<Ctx>, tasks: Receiver<Request>, drop_when_closed: bool) {
@@ -1425,6 +1472,7 @@ pub fn run() -> u8 {
         store: Mutex::new(store),
         migrate: AtomicBool::new(loaded != Loaded::Read),
         starting: Mutex::new(Vec::new()),
+        refused: Mutex::new(Refused::default()),
         sid,
         log,
         rates: Mutex::new(RateTracker::default()),

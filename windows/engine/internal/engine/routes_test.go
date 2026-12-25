@@ -49,7 +49,7 @@ func flowTo(t *testing.T, eng *Engine, pid uint32, exe, sid string) (string, err
 func TestWatchWaitResumeMoveAndEvents(t *testing.T) {
 	eng, np, _ := watchFixture(t)
 	flags := RouteFlags{Restore: true, Network: sp("mist")}
-	if _, err := eng.BindRegisterFlags("b1", "Wi-Fi", `C:\Apps\firefox.exe`, []uint32{1000}, sidA, "keep", nil, nil, false, flags); err != nil {
+	if _, err := eng.BindRegisterFlags("b1", "Wi-Fi", `C:\Apps\firefox.exe`, []uint32{1000}, Caller{SID: sidA}, "keep", nil, nil, false, flags); err != nil {
 		t.Fatal(err)
 	}
 
@@ -245,7 +245,7 @@ func TestStatePersistsAndReloadsWithPIDReuseCheck(t *testing.T) {
 	if err := e1.StartWintun(1500); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e1.BindRegisterFlags("b1", "Wi-Fi", `C:\Apps\firefox.exe`, []uint32{1000}, sidA, "keep", nil, nil, false, RouteFlags{Restore: true, Network: sp("mist")}); err != nil {
+	if _, err := e1.BindRegisterFlags("b1", "Wi-Fi", `C:\Apps\firefox.exe`, []uint32{1000}, Caller{SID: sidA}, "keep", nil, nil, false, RouteFlags{Restore: true, Network: sp("mist")}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e1.AdoptPIDs("aa11bb22", "Wi-Fi", `C:\Apps\chat.exe`, []uint32{2000}, sidA); err != nil {
@@ -376,8 +376,9 @@ func TestVPNDefaultRouteIsAddedAgainWhenTheAdapterReturns(t *testing.T) {
 	np.list = []nics.NICInfo{ethernet, adapter}
 	expect := func(step string, added, removed int) {
 		t.Helper()
-		if len(vpn.added) != added || len(vpn.removed) != removed {
-			t.Fatalf("%s: added=%v removed=%v, want %d and %d", step, vpn.added, vpn.removed, added, removed)
+		gotAdded, gotRemoved := vpn.calls()
+		if len(gotAdded) != added || len(gotRemoved) != removed {
+			t.Fatalf("%s: added=%v removed=%v, want %d and %d", step, gotAdded, gotRemoved, added, removed)
 		}
 	}
 
@@ -390,6 +391,7 @@ func TestVPNDefaultRouteIsAddedAgainWhenTheAdapterReturns(t *testing.T) {
 	expect("pinned", 1, 0)
 
 	// The adapter disappears and a new one with the same name appears.
+	vpn.adapterGone(130)
 	np.list = []nics.NICInfo{ethernet}
 	eng.WatchNetworks()
 	if !eng.Status()["pins"].([]PinRecord)[0].Waiting {
@@ -399,14 +401,15 @@ func TestVPNDefaultRouteIsAddedAgainWhenTheAdapterReturns(t *testing.T) {
 	np.list = []nics.NICInfo{ethernet, adapter}
 	eng.WatchNetworks()
 	expect("new adapter", 2, 1)
-	if vpn.removed[0] != "130:0.0.0.0/0" {
-		t.Fatalf("the old adapter's route should be cleared: %v", vpn.removed)
+	if _, removed := vpn.calls(); removed[0] != "130:0.0.0.0/0" {
+		t.Fatalf("the old adapter's route should be cleared: %v", removed)
 	}
 	if eng.Status()["pins"].([]PinRecord)[0].Waiting {
 		t.Fatal("the pin should be restored")
 	}
 
 	// It reconnects between two passes of the watcher: only the default route is lost.
+	vpn.adapterGone(131)
 	eng.WatchNetworks()
 	expect("same adapter without its route", 3, 1)
 

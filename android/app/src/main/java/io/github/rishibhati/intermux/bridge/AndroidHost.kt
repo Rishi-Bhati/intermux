@@ -53,7 +53,8 @@ class AndroidHost(
     }
 
     override fun shareLog(): Boolean {
-        val file = reports.logCopy() ?: return false
+        val snapshot = core.engine.call("""{"op":"snapshot","args":{}}""")
+        val file = reports.logCopy(snapshot, core.monitor.latest()) ?: return false
         return share(file, "text/plain", "InterMux log")
     }
 

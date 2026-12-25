@@ -7,10 +7,12 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"slices"
 	"sort"
 
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/journal"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/pidmap"
+	"github.com/Rishi-Bhati/intermux/windows/engine/internal/safedir"
 )
 
 // StateFileName is the route state kept beside the journal (%ProgramData%\InterMux).
@@ -169,7 +171,7 @@ func readState(path string) (persistedState, error) {
 	st := persistedState{
 		Settings: engineSettings{ReconnectOnMove: true},
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := safedir.ReadFile(path)
 	if err != nil {
 		return st, err
 	}
@@ -203,7 +205,15 @@ func (e *Engine) loadState() {
 	e.mu.Lock()
 	e.reconnectOnMove = st.Settings.ReconnectOnMove
 	e.mu.Unlock()
-	for _, r := range reviveRoutes(st.Routes, e.pidLookup.InspectPID) {
+	routes := st.Routes
+	if e.enforceSID {
+		// Every route has an owner; one without is not used.
+		routes = slices.DeleteFunc(slices.Clone(routes), func(r persistedRoute) bool { return r.OwnerSID == "" })
+		if n := len(st.Routes) - len(routes); n > 0 {
+			log.Printf("dropped %d saved routes that belong to nobody", n)
+		}
+	}
+	for _, r := range reviveRoutes(routes, e.pidLookup.InspectPID) {
 		e.restoreRoute(r)
 	}
 }
@@ -251,6 +261,8 @@ func (e *Engine) restoreRoute(r persistedRoute) {
 	default:
 		return
 	}
-	e.counters.EnsureInterface(r.Iface)
+	if _, err := e.nicProvider.GetByName(e.ctx, r.Iface); err == nil {
+		e.counters.EnsureInterface(r.Iface)
+	}
 	e.counters.EnsureBinding(r.ID)
 }

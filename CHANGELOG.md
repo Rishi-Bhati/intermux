@@ -9,9 +9,14 @@ Earlier releases are described in [release_notes.md](release_notes.md).
 
 ### Added
 
+- **InterMux for Android.** The first Android app, for Android 10 and newer on 64-bit ARM, without root. It is not released yet and comes with the next 3.0 beta.
+  - Route each app through Wi-Fi, mobile data or Ethernet, with saved routes, auto-restore, Undo, Recently removed, and DNS and a speed limit for each network, as on the desktop.
+  - On a dual-SIM phone each SIM can be its own network. Apps routed to the SIM that is not set for mobile data wait until you switch it in Android's settings.
+  - Home-screen widgets: Network board, App switch and, on dual-SIM phones, Data SIM. There are also shortcuts that open an app through a network, and a Quick Settings tile.
+  - Two looks: InterMux, or Material You with the colours of your wallpaper (Android 12 and newer).
 - **Tray icon on Windows.** The same icon and menu as on Linux: your networks and routed apps, with Stop, Restart, Release and speed limits, and a notice when a network goes away, comes back or a routed app closes. It is part of `InterMux.exe`: open "InterMux tray" from the Start menu. "Start at sign-in" in its menu is off until you turn it on. Uninstalling InterMux removes the icon and that entry.
 - **"Move to" in the tray (Linux and Windows).** Every routed app lists the available networks and "Default network", with the current one marked. A move follows the app's "When already running" choice. If that choice is to ask, InterMux opens on the "Application running" question for that app, and nothing changes until you answer. "Default network" takes the app off its route without closing it.
-- **Reconnect open connections when moving an app (Linux).** A new Settings switch, on by default. When an app moves (Move without restarting, a route taken off an app, the watcher following a network, or routing an app that already runs), its open connections end and it reconnects on the new network: TCP is reset (`ss -K`), and UDP/QUIC gets an ICMP port unreachable for the flows that were open, for two minutes. Turn it off to keep downloads and SSH sessions on the old network until they close.
+- **Reconnect open connections when moving an app (Linux and Windows).** A new Settings switch, on by default. When an app moves (Move without restarting, a route taken off an app, the watcher following a network, or routing an app that already runs), its open connections end and it reconnects on the new network: TCP is reset, and UDP/QUIC gets an ICMP port unreachable for the flows that were open, for up to two minutes. Turn it off to keep downloads and SSH sessions on the old network until they close.
 - **Reconnect open connections when moving an app (Android).** The same Settings switch, on by default, in both looks. The Move application dialog and the App switch widget's sheets say what happens to open connections, following the switch.
 - **Pings from routed apps (Android).** IPv4 and IPv6 pings now get replies through the app's network. Android does not tell InterMux which app sent a ping, so a ping gets no reply while routed apps use different networks, or while one of them waits for its network. It never leaves through another network.
 - **Update notices (Linux, Windows and Android).** When a newer InterMux is published, the window and the Android app say so, with "What's new", how to update this kind of install, and "Skip this version". InterMux never downloads or installs an update itself. The check runs when InterMux opens, at most once a day. It reads one public file on GitHub and sends nothing about you or your computer. Settings → Updates has "Check now" and switches for the check and for beta versions. Stable versions hear only of stable versions. On Linux, `intermux update --check` prints the same answer, and the Tk window shows it on one line.
@@ -19,12 +24,23 @@ Earlier releases are described in [release_notes.md](release_notes.md).
 
 ### Changed
 
-- `nft` (nftables) is now a required tool, also for apps that InterMux starts in their own network. `conntrack` is optional.
+- **Moving the only routed app (Windows).** The move is now one step. It no longer interrupts the connections of your other apps.
+- **Clearer words in the Linux tray.** "Daemon not running" is now "InterMux's background service is not running".
+- On Linux, `nft` (nftables) is now a required tool, also for apps that InterMux starts in their own network. `conntrack` is optional.
+- **One way to clean reports (Linux, Windows and Android).** Names, IP and MAC addresses, Wi-Fi and carrier names, account identifiers, e-mail addresses, URL queries and tokens are replaced with placeholders before a report is written or a log is shared, also in file names. The same value has the same placeholder within one report. The cleaning does not know every way to write a detail, so look through a report before you share it.
+- **Several users on one computer (Windows).** Reset removes your own routes, and the window shows your own. DNS servers and speed limits belong to the user who set them and apply to that user's routes. "Reconnect open connections" is one setting for the computer and can be changed while no other user has a route. An administrator can reset everything.
+- **The engine's folder (Windows).** The engine's folder in `C:\ProgramData` belongs to the administrators. Setup and the engine check that each time and move any other folder of that name aside. Your routes stay when you update. If the folder had to be moved aside, the engine starts without its saved routes, and the window says where the old folder is. Your saved routes stay in InterMux's list. Set them again for apps that are running; with "Route saved apps when they start, even if started outside InterMux" on in Settings (it is off at first), saved routes that restore automatically also apply again by themselves. This also happens after you click "Continue" in Explorer to open that folder, because Windows then gives your account rights to it. To read a log, use a report, or an editor started as administrator.
+- **Updating a computer with several users (Windows).** If another user is signed in while you update, their InterMux tray shows no engine until they start InterMux again or sign in again.
 
 ### Fixed
 
+- **Reports on Windows have the engine's log.** The engine sends the last part of `engine.log` and `setup.log`, without anything about other users. A report on Windows and Android lists the files that are missing and why.
+- **A failed setup says why (Windows).** The window shows the error that setup left.
 - **Uninstalling on Windows removes the background service.** The install script's uninstaller left the InterMuxEngine service behind. Windows now asks for administrator rights to remove it; if you refuse, nothing is removed and InterMux says so.
 - **The Linux tray shows a moved app on its new network.** After a move without restarting, the tray still listed the app on the old network. It also kept listing apps whose route was removed while they ran.
+- **Routes through a VPN come back after a reconnect (Windows).** When a VPN's adapter went away and came back, Windows had dropped the route InterMux had added for it, and routed apps stayed without a connection. InterMux now adds the route again.
+- **The engine log can be opened (Windows).** Administrators can read `engine.log`.
+- **Network cards inside a Hyper-V virtual machine (Windows).** InterMux took them for virtual adapters. They are now treated as real networks.
 
 ## [3.0.0-beta.2.1] — 2026-12-06
 
@@ -94,7 +110,7 @@ This is a pre-release for testing. 2.2.1 remains the stable release.
 
 ### Added
 
-- **Background daemon (beta).** `intermuxd` runs as your user, not as root. systemd starts it on demand through a user socket unit (`intermuxd.socket`), and the installer enables it for all users. It watches interfaces, your routed apps and their traffic, and tells the window, the tray and the CLI when something changes. It never changes anything itself. The protocol is in `docs/daemon-protocol.md`.
+- **Background daemon (beta).** `intermuxd` runs as your user, not as root. systemd starts it on demand through a user socket unit (`intermuxd.socket`), and the installer enables it for all users. It watches interfaces, your routed apps and their traffic, and tells the window, the tray and the CLI when something changes. It never changes anything itself. The protocol is in `rust/intermux-common/src/protocol.rs`.
 - **Tray (beta).** `intermux-tray` is shown as "InterMux tray" in the application menu. Its icon shows how many apps are routed, with an amber dot when a connection with your apps needs attention. Its tooltip shows live speeds. Its menu lists each interface with its status and speed, your apps with Restart and Stop (Release for shifted apps), speed-limit presets (No limit, 1, 5, 10, 25, 50 and 100 Mbit/s), Open InterMux, Start at sign-in and Quit. It sends notifications when a connection with your apps drops or comes back, and when one of your apps exits. On a desktop without a tray area, such as stock GNOME without the AppIndicator extension, it keeps running and only sends notifications. With passwordless mode (2.2.0), its actions do not ask for a password.
 - **`intermux events`.** A new command prints live events from the daemon: `intermux events [--topics interfaces,bindings,traffic] [--json]`.
 - **Packaging and CI.** The Linux bundle includes the Rust daemon and tray. Systemd user units and the tray's desktop entry are installed. The Arch, Fedora and Debian recipes build the Rust parts, and CI builds and tests the Rust code.

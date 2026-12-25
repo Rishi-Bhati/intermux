@@ -1,10 +1,38 @@
 //! Small string helpers shared by the Windows modules.
 
+use crate::wincore::clean::{Cleaner, Who};
+
 /// The last `max_lines` lines of `text`, for showing the end of a log in an error message.
 pub fn tail_lines(text: &str, max_lines: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.len().saturating_sub(max_lines);
     lines[start..].join("\n")
+}
+
+/// The permissions of the file that tells the user `sid` why setup failed: administrators may do
+/// everything, that user may read it, nobody else gets in. `None` when `sid` is not a SID; it comes
+/// from a command line and must not add rules of its own.
+pub fn result_sddl(sid: &str) -> Option<String> {
+    let numbers = sid.strip_prefix("S-1-")?;
+    let valid = sid.len() <= 184
+        && numbers.split('-').count() >= 2
+        && numbers
+            .split('-')
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    valid.then(|| format!("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{sid})"))
+}
+
+/// What the window shows about a failed setup: the error and the last lines the engine wrote.
+/// The engine's lines may be about other users, so they are cleaned.
+pub fn setup_failure(message: &str, engine_log: &str) -> String {
+    let tail = tail_lines(engine_log, 3);
+    if tail.trim().is_empty() {
+        return message.to_string();
+    }
+    let mut cleaner = Cleaner::new(&Who::default());
+    cleaner.learn(&tail);
+    let tail = cleaner.clean(&tail);
+    format!("{message}\nThe engine's log ends with:\n{tail}")
 }
 
 /// Compares dotted versions with an optional `-pre` suffix; `None` when either is unreadable.
@@ -68,6 +96,36 @@ mod tests {
         assert_eq!(tail_lines("a\nb\nc\nd", 2), "c\nd");
         assert_eq!(tail_lines("a", 5), "a");
         assert_eq!(tail_lines("", 3), "");
+    }
+
+    #[test]
+    fn the_setup_result_is_for_one_user() {
+        assert_eq!(
+            result_sddl("S-1-5-21-1000-2000-3000-1001").as_deref(),
+            Some("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;S-1-5-21-1000-2000-3000-1001)")
+        );
+        for bad in [
+            "",
+            "WD",
+            "S-1-",
+            "S-1-5",
+            "S-1-1-0)(A;;FA;;;WD",
+            "S-1-5--21",
+        ] {
+            assert_eq!(result_sddl(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_failed_setup_says_what_the_engine_wrote() {
+        assert_eq!(setup_failure("could not write x", ""), "could not write x");
+        assert_eq!(
+            setup_failure(
+                "the service did not start",
+                "old\nstarting\nopen C:\\Users\\otto\\x: denied\nfailed for 192.0.2.10\n"
+            ),
+            "the service did not start\nThe engine's log ends with:\nstarting\nopen C:\\Users\\USER\\x: denied\nfailed for IPv4-1"
+        );
     }
 
     #[test]

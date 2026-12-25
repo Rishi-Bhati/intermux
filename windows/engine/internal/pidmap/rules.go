@@ -126,7 +126,8 @@ func (rt *RuleTable) RegisterPID(pid uint32, procSID string, rule RouteRule, enf
 }
 
 // RegisterExe registers an executable path rule scoped to OwnerSID. The newest binding rule
-// for an (exe, owner) wins; pin rules always rank after binding rules.
+// for an (exe, owner) wins; pin rules always rank after binding rules. A route has one executable:
+// its rule for another one goes away.
 func (rt *RuleTable) RegisterExe(appPath string, rule RouteRule) {
 	norm := NormalizeExe(appPath)
 	if norm == "" {
@@ -135,19 +136,25 @@ func (rt *RuleTable) RegisterExe(appPath string, rule RouteRule) {
 	rule.AppPath = norm
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	list := rt.exeRules[norm]
-	out := make([]RouteRule, 0, len(list)+1)
-	for _, r := range list {
-		if r.BindingID != rule.BindingID {
-			out = append(out, r)
-		}
-	}
+	rt.dropExeRulesLocked(rule.BindingID)
+	out := slices.Clone(rt.exeRules[norm])
 	if rule.IsPin {
 		out = append(out, rule)
 	} else {
 		out = append([]RouteRule{rule}, out...)
 	}
 	rt.exeRules[norm] = out
+}
+
+func (rt *RuleTable) dropExeRulesLocked(bindingID string) {
+	for exe, list := range rt.exeRules {
+		kept := slices.DeleteFunc(list, func(r RouteRule) bool { return r.BindingID == bindingID })
+		if len(kept) == 0 {
+			delete(rt.exeRules, exe)
+		} else {
+			rt.exeRules[exe] = kept
+		}
+	}
 }
 
 // exeRuleLocked returns the best exe rule for (exe, user): bindings first, then pins.
@@ -215,19 +222,7 @@ func (rt *RuleTable) UnregisterBinding(bindingID string) {
 			delete(rt.pidRules, pid)
 		}
 	}
-	for exe, list := range rt.exeRules {
-		kept := list[:0]
-		for _, r := range list {
-			if r.BindingID != bindingID {
-				kept = append(kept, r)
-			}
-		}
-		if len(kept) == 0 {
-			delete(rt.exeRules, exe)
-		} else {
-			rt.exeRules[exe] = kept
-		}
-	}
+	rt.dropExeRulesLocked(bindingID)
 	for pid, r := range rt.inherited {
 		if r.BindingID == bindingID {
 			delete(rt.inherited, pid)

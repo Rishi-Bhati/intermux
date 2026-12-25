@@ -8,12 +8,13 @@
 
 use crate::wincore::engine_api::{EngineBinding, EngineEvent, EngineStatus};
 use crate::wincore::launch::{file_stem, normalize};
+use crate::wincore::protocol::{BridgeError, PERMISSION_DENIED};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 pub const STORE_VERSION: u32 = 1;
 pub const RECENTLY_REMOVED_MAX: usize = 20;
@@ -565,6 +566,13 @@ pub fn notice_text(
     })
 }
 
+/// The engine began with a new folder; the old one is at `old` now.
+fn folder_notice(old: &str) -> String {
+    format!(
+        "InterMux's engine started without its saved routes, because its folder could be changed by others. The old folder is now {old}."
+    )
+}
+
 /// A follow-up engine call after events: DNS and limits are kept per adapter, so a route that
 /// moved to another adapter takes its saved choices along.
 #[derive(Debug, Clone, PartialEq)]
@@ -628,6 +636,34 @@ impl EngineCall {
                 ("set_limit", json!({"iface": iface, "down": down, "up": up}))
             }
         }
+    }
+}
+
+/// The engine refuses a change to a shared setting while another user of the computer has routes.
+/// The bridge compares the store with the engine at every snapshot; a refused change waits this
+/// long before it is asked again.
+const REFUSED_PAUSE: Duration = Duration::from_secs(60);
+
+/// The setting change the engine refused last.
+#[derive(Debug, Default)]
+pub struct Refused(Option<(EngineCall, Instant)>);
+
+impl Refused {
+    /// Whether `call` was refused a moment ago and should not be sent now.
+    pub fn holds(&self, call: &EngineCall, now: Instant) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|(refused, at)| refused == call && now.duration_since(*at) < REFUSED_PAUSE)
+    }
+
+    /// Notes how the engine answered `call`.
+    pub fn note(&mut self, call: &EngineCall, error: Option<&BridgeError>, now: Instant) {
+        if !matches!(call, EngineCall::SetSettings { .. }) {
+            return;
+        }
+        self.0 = error
+            .filter(|e| e.code == PERMISSION_DENIED)
+            .map(|_| (call.clone(), now));
     }
 }
 
@@ -705,6 +741,9 @@ pub fn apply_events(
                 }
             }
             _ => {}
+        }
+        if event.kind == "folder_replaced" && !event.folder.is_empty() {
+            store.push_notice(folder_notice(&event.folder), None);
         }
         if let Some(text) = notice_text(
             &event.kind,
@@ -808,6 +847,7 @@ pub fn sync_plan(store: &Store, status: &EngineStatus, sid: &str) -> Vec<EngineC
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wincore::engine_api::EngineSettings;
 
     fn route(app: &str, iface: &str) -> SavedRoute {
         SavedRoute::new(app, file_stem(app), iface)
@@ -834,6 +874,41 @@ mod tests {
             network: network.map(str::to_string),
             ..EngineEvent::default()
         }
+    }
+
+    #[test]
+    fn a_refused_shared_setting_is_not_asked_again_at_every_snapshot() {
+        let mut store = Store::default();
+        store.settings.reconnect_on_move = false;
+        let status = EngineStatus {
+            settings: Some(EngineSettings {
+                reconnect_on_move: true,
+            }),
+            ..EngineStatus::default()
+        };
+        let plan = sync_plan(&store, &status, "S");
+        let call = &plan[0];
+        let no = BridgeError::new(PERMISSION_DENIED, "Another user has routes.");
+        let mut refused = Refused::default();
+        let start = Instant::now();
+        assert!(!refused.holds(call, start));
+        refused.note(call, Some(&no), start);
+        // Another call in the same round does not make it forget.
+        refused.note(&EngineCall::Unpin { app: "a".into() }, None, start);
+        assert!(refused.holds(call, start + Duration::from_secs(59)));
+        assert!(!refused.holds(call, start + REFUSED_PAUSE));
+        // The other value is another question.
+        let other = EngineCall::SetSettings {
+            reconnect_on_move: true,
+        };
+        assert!(!refused.holds(&other, start));
+        // An engine that did not answer is asked again at once, and so after a yes.
+        let down = BridgeError::new("engine_unavailable", "The engine is not running.");
+        refused.note(call, Some(&down), start);
+        assert!(!refused.holds(call, start));
+        refused.note(call, Some(&no), start);
+        refused.note(call, None, start);
+        assert!(!refused.holds(call, start));
     }
 
     #[test]
@@ -1030,6 +1105,16 @@ mod tests {
             store.notices.last().unwrap().text,
             "mist is back on Wi-Fi 2. Firefox is routed through it again."
         );
+
+        // The engine's new folder is news once.
+        let old = r"C:\ProgramData\InterMux.replaced-7";
+        let mut replaced = event(5, "folder_replaced", "", "", None);
+        replaced.folder = old.into();
+        for _ in 0..2 {
+            apply_events(&mut store, "boot1", &[replaced.clone()], 65);
+        }
+        assert_eq!(store.notices.len(), 4);
+        assert!(store.notices[3].text.ends_with(&format!("is now {old}.")));
 
         // An engine restart starts the IDs over; removal sends the route to Recently removed.
         apply_events(
