@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -102,6 +103,8 @@ class MainActivity : Activity() {
     /** Updates rates and graphs in place when only the traffic numbers changed. */
     internal val rateUpdaters = ArrayList<(Snap) -> Unit>()
     private var pendingRender = false
+    /** A finger is down. Replacing the pressed button now would lose the tap, so render() waits. */
+    private var touching = false
     private var visible = false
     private var polling = false
     private var backCallback: Any? = null
@@ -198,6 +201,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         visible = false
+        touching = false
         polling = false
         main.removeCallbacks(poll)
         core.updates.onChange = null
@@ -348,13 +352,24 @@ class MainActivity : Activity() {
 
     // ---- rendering -----------------------------------------------------------------------------
 
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) touching = true
+        val used = super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            touching = false
+            // Posted, as the click itself is: the click goes first.
+            if (pendingRender) root.post { if (pendingRender) render() }
+        }
+        return used
+    }
+
     private fun saveScroll() {
         current?.takeIf { it !== unplaced }?.let { scrolls[currentScrollKey] = it.scrollY }
     }
 
     /** Rebuilds the screen from the state. Overlays are left alone. */
     internal fun render() {
-        if (dragKey != null) {
+        if (dragKey != null || touching) {
             pendingRender = true
             return
         }
@@ -418,10 +433,14 @@ class MainActivity : Activity() {
         currentScrollKey = key
         val y = scrolls[key] ?: 0
         unplaced = if (y > 0) scroll else null
-        if (y > 0) scroll.post {
-            scroll.scrollTo(0, y)
-            if (unplaced === scroll) unplaced = null
-        }
+        // Before the first drawing, so the page does not flash its top.
+        if (y > 0) scroll.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+                v.removeOnLayoutChangeListener(this)
+                scroll.scrollTo(0, y)
+                if (unplaced === scroll) unplaced = null
+            }
+        })
         updateBack()
         root.requestApplyInsets()
         if (ui.p.material) syncSnack(bottomBar) else if (snack != null) { snack?.dismiss(); snack = null; snackFor = null }

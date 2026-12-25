@@ -97,7 +97,8 @@ def see(words, seconds=20):
 def tap(words, seconds=15):
     node = see(words, seconds)
     if node:
-        sh(f"input tap {node.x} {node.y}")
+        # As long as a finger stays down; a redraw in between must not lose the tap.
+        sh(f"input swipe {node.x} {node.y} {node.x} {node.y} 150")
         time.sleep(1)
     else:
         note(False, f'{mode}: nothing to tap that says "{words}"')
@@ -194,10 +195,11 @@ def use():
     sh("svc wifi enable; svc data enable")
     tap("Include beta versions")
     note(saved('name="include_beta" value='), f"{mode}: the beta switch is saved")
-    tap("Check for updates when InterMux opens")
-    note(saved('name="check_on_open" value="false"'), f"{mode}: the switch for the check is saved")
-    tap("Check for updates when InterMux opens")
-    note(saved('name="check_on_open" value="true"'), f"{mode}: and switched on again")
+    lost = 0
+    for on in ("false", "true") * 8:
+        tap("Check for updates when InterMux opens")
+        lost += not saved(f'name="check_on_open" value="{on}"')
+    note(lost == 0, f"{mode}: the switch for the check follows each of 16 taps ({lost} did not)")
     tap("Update…")
     tap("Skip this version")
     note(saved(f'name="skipped">{VERSION}<'), f"{mode}: the skipped version is saved")
