@@ -6,7 +6,6 @@ import android.os.Handler
 import android.os.Looper
 import io.github.rishibhati.intermux.AppLog
 import java.io.ByteArrayOutputStream
-import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
@@ -148,7 +147,8 @@ class Updates(context: Context) {
                     }
                 }
                 @Suppress("UNREACHABLE_CODE") null
-            } catch (e: IOException) {
+            } catch (e: Exception) {
+                // Not only IOException: a strange answer must not end the app from this thread.
                 null
             } finally {
                 connection?.disconnect()
