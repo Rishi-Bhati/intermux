@@ -92,6 +92,7 @@ class MainActivity : Activity(), Newsletter.Screen {
     private lateinit var root: FrameLayout
     private lateinit var overlayLayer: FrameLayout
     internal var overlay: View? = null
+        private set
     /** Material You: the open dialog or bottom sheet (the InterMux look uses [overlay]). */
     private var dialog: android.app.Dialog? = null
     /** Material You: the Snackbar showing the offer or status it was made for ([snackFor]). */
@@ -117,7 +118,9 @@ class MainActivity : Activity(), Newsletter.Screen {
     private var insetBottom = 0
     private var insetLeft = 0
     private var insetRight = 0
-    private var imeBottom = 0
+    /** The keyboard and the bottom bar as the window sees them (Android 11 and newer). */
+    private var windowIme = 0
+    private var windowBars = 0
 
     internal val wide: Boolean get() = resources.configuration.screenWidthDp >= WIDE_DP
     internal val debuggable: Boolean get() = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -137,6 +140,13 @@ class MainActivity : Activity(), Newsletter.Screen {
         root = FrameLayout(this)
         overlayLayer = FrameLayout(this)
         root.setOnApplyWindowInsetsListener { _, insets -> applyInsets(insets); insets }
+        // Up to Android 14 the window keeps the content off the bars and does not pass the keyboard on to it.
+        if (Build.VERSION.SDK_INT >= 30) window.decorView.setOnApplyWindowInsetsListener { v, insets ->
+            windowIme = insets.getInsets(WindowInsets.Type.ime()).bottom
+            windowBars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()).bottom
+            padOverlay()
+            v.onApplyWindowInsets(insets)
+        }
         // Paint the window in the chosen look before the content exists, so neither look flashes
         // the other look's background while the content is being built. The bars need the decor.
         paintWindow(Palette.of(this, look))
@@ -277,19 +287,23 @@ class MainActivity : Activity(), Newsletter.Screen {
     private fun applyInsets(insets: WindowInsets) {
         if (Build.VERSION.SDK_INT >= 30) {
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            val ime = insets.getInsets(WindowInsets.Type.ime())
             insetTop = bars.top; insetBottom = bars.bottom; insetLeft = bars.left; insetRight = bars.right
-            imeBottom = maxOf(ime.bottom, bars.bottom)
         } else {
             @Suppress("DEPRECATION")
             run {
                 insetTop = insets.systemWindowInsetTop; insetBottom = insets.systemWindowInsetBottom
                 insetLeft = insets.systemWindowInsetLeft; insetRight = insets.systemWindowInsetRight
-                imeBottom = insetBottom
             }
         }
         root.getChildAt(0)?.setPadding(insetLeft, insetTop, insetRight, insetBottom)
-        overlay?.setPadding(insetLeft, insetTop, insetRight, imeBottom)
+        padOverlay()
+    }
+
+    /** Keeps the open dialog of the InterMux look between the bars and above the keyboard. */
+    private fun padOverlay() {
+        val scrim = overlay as? DialogScrim ?: return
+        scrim.keyboard = windowIme > windowBars
+        scrim.setPadding(insetLeft, insetTop, insetRight, DialogPlace.covered(windowIme, windowBars, insetBottom))
     }
 
     // ---- snapshot polling ---------------------------------------------------------------------
@@ -593,27 +607,35 @@ class MainActivity : Activity(), Newsletter.Screen {
 
     // ---- overlays --------------------------------------------------------------------------------
 
-    /** Shows a dialog card over a scrim, like the desktop overlay. Tapping the scrim closes it. */
-    internal fun showOverlay(card: View, top: Boolean = false, sheet: Boolean = false) {
+    /**
+     * Shows a dialog card over a scrim, like the desktop overlay: in the middle of the space above the
+     * keyboard. Tapping the scrim closes it. [list]: the part of the card that shrinks when space is short.
+     */
+    internal fun showOverlay(card: View, sheet: Boolean = false, list: View? = null) {
         closeOverlay()
         if (ui.p.material) {
             showMaterial(card, sheet)
             return
         }
-        val scrim = FrameLayout(this).apply {
+        val scrim = DialogScrim(this).apply {
             setBackgroundColor(ui.p.scrim)
             isClickable = true
             setOnClickListener { closeOverlay() }
-            setPadding(insetLeft, insetTop, insetRight, imeBottom)
         }
         val width = minOf(resources.displayMetrics.widthPixels - ui.dp(32), ui.dp(490))
         card.isClickable = true
-        scrim.addView(card, FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT,
-            if (top) Gravity.CENTER_HORIZONTAL or Gravity.TOP else Gravity.CENTER).apply {
-            topMargin = ui.dp(if (top) 24 else 16); bottomMargin = ui.dp(16)
+        val body = card as? ScrollView ?: DialogScroll(this, card, list, ui.dp(120), ui.dpf(8f))
+        // The scrim sets the height at which the card sits.
+        scrim.addView(body, FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply {
+            topMargin = ui.dp(16); bottomMargin = ui.dp(16)
         })
         overlayLayer.addView(scrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         overlay = scrim
+        padOverlay()
+        // Android 10 does not tell the keyboard's height; there the window gets smaller while a dialog is open.
+        if (Build.VERSION.SDK_INT < 30) @Suppress("DEPRECATION")
+            window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         // TalkBack stays inside the dialog.
         root.getChildAt(0)?.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         card.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -645,7 +667,10 @@ class MainActivity : Activity(), Newsletter.Screen {
     internal fun closeOverlay() {
         newsForm = null
         dialog?.let { d -> dialog = null; d.dismiss() }
-        overlay?.let { overlayLayer.removeView(it) }
+        overlay?.let {
+            overlayLayer.removeView(it)
+            if (Build.VERSION.SDK_INT < 30) window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+        }
         overlay = null
         root.getChildAt(0)?.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         currentFocus?.let { f ->

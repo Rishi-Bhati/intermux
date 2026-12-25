@@ -166,7 +166,7 @@ object Overlays {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) = adapter.filter(s?.toString().orEmpty())
         })
-        a.showOverlay(c, top = true, sheet = true)
+        a.showOverlay(c, sheet = true, list = list)
         Thread {
             val apps = a.core.catalog.list()
             a.runOnUiThread { adapter.load(apps) }
@@ -248,7 +248,7 @@ object Overlays {
                 onFailure = { e -> error.text = e.message; error.visibility = View.VISIBLE },
             )
         }), ui.fill())
-        a.showOverlay(scrollable(a, c), top = true)
+        a.showOverlay(scrollable(a, c))
     }
 
     fun limit(a: MainActivity, lane: Lane) {
@@ -277,7 +277,7 @@ object Overlays {
             a.run("set_limit", JSONObject().put("iface", lane.name)
                 .put("down", d.getOrNull() ?: JSONObject.NULL).put("up", u.getOrNull() ?: JSONObject.NULL))
         }), ui.fill())
-        a.showOverlay(scrollable(a, c), top = true)
+        a.showOverlay(scrollable(a, c))
     }
 
     // ---- newsletter ----------------------------------------------------------------------------
@@ -342,7 +342,7 @@ object Overlays {
         })
         c.addView(actions(a, cancel(a), button), ui.fill())
         show()
-        a.showOverlay(scrollable(a, c), top = true)
+        a.showOverlay(scrollable(a, c))
         a.newsForm = ::show
         // The user pressed Subscribe to type an address.
         email.setSelection(email.length())
