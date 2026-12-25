@@ -186,8 +186,10 @@ def use():
     """From Settings > Updates, where `pictures` ends."""
     sh("svc wifi disable; svc data disable")
     time.sleep(3)
-    tap("Check now")
-    expect("~Could not check just now")
+    # Without a network the answer comes at once; the page must stay where it is.
+    for _ in range(4):
+        tap("Check now")
+        expect("~Could not check just now")
     shot("4-check-failed")
     sh("svc wifi enable; svc data enable")
     tap("Include beta versions")
@@ -203,7 +205,7 @@ def use():
     shot("5-skipped")
     sh(f"am force-stop {PKG}; am start -W -n {PKG}/.ui.MainActivity")
     note(see("Network routes") is not None and find(f"InterMux {VERSION} is available.") is None, f"{mode}: a skipped version is not announced")
-    adb("logcat", "-c")
+    sh("logcat -c -b main,system")
     tap("Settings")
     scroll_to("Include beta versions")
     tap("Update…")
@@ -244,6 +246,8 @@ def main():
                     use()
                 crashes += sh(f"logcat -d -b crash | grep -A12 'Process: {PKG}'")
     finally:
+        rebuilt = [line for line in sh("logcat -d -b events").splitlines() if "wm_relaunch" in line and PKG in line]
+        print("Android rebuilt the screen: " + ("; ".join(rebuilt) or "never"))
         bad = sum(not ok for ok, _ in report)
         text = f"# Update notices: {len(report) - bad} of {len(report)} as expected\n\n" + "".join(f"- {'ok' if ok else '**MISSING**'}: {what}\n" for ok, what in report)
         if crashes:

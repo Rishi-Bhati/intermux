@@ -95,6 +95,8 @@ class MainActivity : Activity() {
     internal var look = Look.INTERMUX
         private set
     private val scrolls = HashMap<String, Int>()
+    /** The page that render() has not scrolled to its place yet; its position does not count. */
+    private var unplaced: ScrollView? = null
     private var current: ScrollView? = null
     private var currentScrollKey = ""
     /** Updates rates and graphs in place when only the traffic numbers changed. */
@@ -119,6 +121,7 @@ class MainActivity : Activity() {
         look = Look.parse(prefs.getString(Look.PREF, null))
         notices = NoticeTracker(prefs.getLong("last_notice", 0), prefs.getBoolean("notices_started", false))
         savedInstanceState?.let { s ->
+            scrolls["settings"] = s.getInt("settings_scroll")
             page = if (s.getString("page") == Page.SETTINGS.name) Page.SETTINGS else Page.ROUTES
             s.getString("sel_app")?.let { selection = Selection.App(it) }
             s.getString("sel_lane")?.let { selection = Selection.Lane(it) }
@@ -173,6 +176,8 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        saveScroll()
+        outState.putInt("settings_scroll", scrolls["settings"] ?: 0)
         outState.putString("page", page.name)
         when (val s = selection) {
             is Selection.App -> outState.putString("sel_app", s.key)
@@ -343,6 +348,10 @@ class MainActivity : Activity() {
 
     // ---- rendering -----------------------------------------------------------------------------
 
+    private fun saveScroll() {
+        current?.takeIf { it !== unplaced }?.let { scrolls[currentScrollKey] = it.scrollY }
+    }
+
     /** Rebuilds the screen from the state. Overlays are left alone. */
     internal fun render() {
         if (dragKey != null) {
@@ -350,7 +359,7 @@ class MainActivity : Activity() {
             return
         }
         pendingRender = false
-        current?.let { scrolls[currentScrollKey] = it.scrollY }
+        saveScroll()
         rateUpdaters.clear()
         // Details for something that went away closes.
         val s = snap
@@ -408,7 +417,11 @@ class MainActivity : Activity() {
         current = scroll
         currentScrollKey = key
         val y = scrolls[key] ?: 0
-        if (y > 0) scroll.post { scroll.scrollTo(0, y) }
+        unplaced = if (y > 0) scroll else null
+        if (y > 0) scroll.post {
+            scroll.scrollTo(0, y)
+            if (unplaced === scroll) unplaced = null
+        }
         updateBack()
         root.requestApplyInsets()
         if (ui.p.material) syncSnack(bottomBar) else if (snack != null) { snack?.dismiss(); snack = null; snackFor = null }
