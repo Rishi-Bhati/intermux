@@ -609,6 +609,8 @@ fn fetch(url: &str, timeout: Duration) -> Option<Vec<u8>> {
         .build();
     let reply = agent
         .get(url)
+        // The newsletter's client turns on gzip in ureq, which would announce it here too.
+        .set("Accept-Encoding", "identity")
         .call()
         .ok()
         .filter(|reply| reply.status() == 200)?;
@@ -939,7 +941,13 @@ mod tests {
         assert_eq!(lines.next(), Some("get /update.json http/1.1"));
         for line in lines {
             let known = line.starts_with("host: 127.0.0.1:")
-                || ["user-agent: intermux", "accept: */*", "connection: close"].contains(&line);
+                || [
+                    "user-agent: intermux",
+                    "accept: */*",
+                    "accept-encoding: identity",
+                    "connection: close",
+                ]
+                .contains(&line);
             assert!(known, "unexpected header {line}");
         }
     }
