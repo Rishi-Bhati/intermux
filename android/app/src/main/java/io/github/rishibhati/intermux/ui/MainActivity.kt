@@ -661,7 +661,7 @@ class MainActivity : Activity() {
 
     /** VPN consent first: the first route explains it in one line, then shows Android's dialog. */
     internal fun withSetup(then: () -> Unit) {
-        // Android can withdraw the VPN permission behind the engine's back: always ask Android too.
+        // The user can withdraw the VPN permission behind the engine's back: always look at Android's too.
         val needs = snap?.engine?.needsSetup == true || VpnConsent.missing(this)
         if (!needs) return then()
         Overlays.setup(this) {

@@ -198,7 +198,6 @@ object Shell {
             val noConsent = a.noConsent(s)
             val text = when (if (noConsent) "no_consent" else s.engine.vpnReason) {
                 "no_consent" -> "InterMux needs your permission to start its VPN. Your routes are saved and come back when it is on."
-                "revoked" -> "Another VPN took over from InterMux's VPN. Your routes are saved and come back when it is on."
                 else -> if (a.lockdown()) "Android's \"Block connections without VPN\" is on, so apps have no connection until it is back on. Your routes are saved."
                 else "Your routed apps use the default network until it is back on. Your routes are saved."
             }

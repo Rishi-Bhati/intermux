@@ -49,7 +49,7 @@ class IntermuxVpnService : VpnService() {
             // for the VPN before this service existed and given up: ask it to send the apps again.
             // The system restarted the service after the process died: only InterMux's own failures
             // are retried. Always-on VPN and Turn on are the user's request: start even after a Stop.
-            null -> Core.get(this).vpn.autoRetryAsync()
+            null -> if (!Core.get(this).vpn.autoRetryAsync() && intent == null) stopIfDown()
             SERVICE_INTERFACE, ACTION_TURN_ON -> Core.get(this).vpn.retryAsync()
             // A home-screen widget tap: Turn on, or a one-tap move (the notification's start path).
             ACTION_WIDGET_OP -> WidgetOps.runInService(this, intent)
@@ -110,11 +110,33 @@ class IntermuxVpnService : VpnService() {
         lastUnderlying = networks.map { it.networkHandle }.sorted()
         Notifications.openAppIntent(this)?.let { builder.setConfigureIntent(it) }
 
+        val rebuild = VpnState.active
+        if (!rebuild) {
+            // The wait for the networks can be long: look again before another VPN would be ended.
+            if (!core.vpn.asked() && core.monitor.checkOtherVpn()) {
+                VpnController.leaveOtherVpn(this)
+                stopIfDown()
+                return
+            }
+            if (!VpnConsent.takeVpn(this)) {
+                AppLog.e("Android does not let InterMux start its VPN: no permission, or another app is Always-on")
+                VpnController.reportOff(this, if (VpnConsent.missing(this)) VpnReason.NO_CONSENT else VpnReason.OTHER_VPN)
+                stopIfDown()
+                return
+            }
+        }
         val start = SystemClock.elapsedRealtime()
         val pfd = builder.establish()
         if (pfd == null) {
             AppLog.e("establish() returned null: the VPN permission is missing or revoked")
-            VpnController.reportOff(this, if (VpnConsent.missing(this)) VpnReason.NO_CONSENT else VpnReason.FAILED)
+            val reason = when {
+                VpnConsent.missing(this) -> VpnReason.NO_CONSENT
+                // Another VPN took over a moment ago and onRevoke is on its way: do not take it back.
+                rebuild -> VpnReason.REVOKED
+                else -> VpnReason.FAILED
+            }
+            core.vpn.holdOff(reason)
+            VpnController.reportOff(this, reason)
             return
         }
         val established = SystemClock.elapsedRealtime()
@@ -131,7 +153,7 @@ class IntermuxVpnService : VpnService() {
             "vpn up with $allowed app(s): establish ${established - start} ms, attach ${SystemClock.elapsedRealtime() - established} ms",
         )
         lastCount = allowed
-        VpnState.set(true, packages, otherVpn = false)
+        VpnState.set(true, packages)
         getSystemService(NotificationManager::class.java).notify(Notifications.ID_ROUTING, Notifications.routing(this, allowed))
     }
 
@@ -187,6 +209,11 @@ class IntermuxVpnService : VpnService() {
     fun stopIfIdle() {
         val end = SystemClock.elapsedRealtime() + 8000
         while (Core.peek()?.vpn?.busy() == true && SystemClock.elapsedRealtime() < end) Thread.sleep(100)
+        stopIfDown()
+    }
+
+    /** Ends the service when it has no VPN to run, without touching the VPN state. */
+    private fun stopIfDown() {
         android.os.Handler(mainLooper).post {
             if (!VpnState.active && instance === this) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -213,7 +240,9 @@ class IntermuxVpnService : VpnService() {
         AppLog.w("VPN revoked")
         val hadRoutes = VpnState.routedApps.isNotEmpty()
         Core.peek()?.vpn?.holdOff(VpnReason.REVOKED)
-        VpnState.set(false, emptyList(), otherVpn = true, reason = VpnReason.REVOKED)
+        VpnState.set(false, emptyList(), reason = VpnReason.REVOKED)
+        // Which of the two it was shows when the other VPN connects.
+        Core.peek()?.monitor?.watchForOtherVpn()
         if (hadRoutes) Notifications.vpnOffSoon(this, VpnReason.REVOKED)
         Thread({ runCatching { Core.get(this).engine.detachTun() } }, "intermux-detach").start()
         stopForeground(STOP_FOREGROUND_REMOVE)

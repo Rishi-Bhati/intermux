@@ -82,6 +82,32 @@ func TestVPNDownIsNeverRouted(t *testing.T) {
 	}
 }
 
+// Disconnect in Android's settings is a revoke too: only a connected VPN of another app is named.
+func TestVPNOffNamesAnotherVPNOnlyWhileItIsConnected(t *testing.T) {
+	e := newEnv(t)
+	e.nets(wifi("wlan0", "mist", 100))
+	e.route("wlan0", "app", appUID)
+	for _, c := range []struct {
+		reason string
+		other  bool
+		want   string
+	}{
+		{ReasonRevoked, false, VPNOffMessage},
+		{ReasonRevoked, true, "Another VPN took over from InterMux's VPN. Open InterMux to turn it back on."},
+		{ReasonOtherVPN, true, "Another VPN is on, so InterMux's VPN is off. Open InterMux to turn it back on."},
+		{ReasonOtherVPN, false, VPNOffMessage},
+		{ReasonNoConsent, true, "InterMux needs your permission to start its VPN. Open InterMux to allow it."},
+	} {
+		e.call("platform_state", map[string]any{"vpn_active": false, "vpn_reason": c.reason, "other_vpn": c.other})
+		if got := engineField(e, "vpn_message"); got != c.want {
+			t.Errorf("%s, other %v: %v", c.reason, c.other, got)
+		}
+		if s, msg := bindingStatus(t, e, "app"); s != "waiting" || msg != c.want {
+			t.Errorf("%s, other %v: the route says %s %v", c.reason, c.other, s, msg)
+		}
+	}
+}
+
 func TestVPNDownKeepsOtherReasonsOfWaiting(t *testing.T) {
 	e := newEnv(t)
 	e.nets(wifi("wlan0", "mist", 100), cell("rmnet0", "Jio", 200))

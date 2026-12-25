@@ -17,6 +17,7 @@ class BootReceiver : BroadcastReceiver() {
         Thread({
             try {
                 // The boot path starts the routes as before, even after a Stop before the reboot.
+                // Nobody asked for it, so it leaves another VPN alone (VpnStart).
                 VpnController.allowStart(context)
                 Core.get(context)
             } catch (e: Exception) {

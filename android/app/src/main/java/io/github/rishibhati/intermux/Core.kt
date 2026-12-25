@@ -32,6 +32,7 @@ class Core private constructor(app: Context) {
     val host: AndroidHost
     val bridge: Bridge
     val widgets: WidgetUpdater
+    @Volatile private var otherVpn = false
     private val netWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "intermux-nets").apply { isDaemon = true }
     }
@@ -66,8 +67,11 @@ class Core private constructor(app: Context) {
         VpnState.listen {
             if (VpnState.active) {
                 Notifications.cancelVpnOff(context)
-                vpn.allowStart()
+                vpn.cameUp()
+            } else if (otherVpn != VpnState.otherVpn) {
+                Notifications.refreshVpnOff(context)
             }
+            otherVpn = VpnState.otherVpn
             pushPlatformState()
             widgets.poke()
             WidgetRates.sync(context)
@@ -95,7 +99,7 @@ class Core private constructor(app: Context) {
     private fun watchForeground() {
         val app = context as? android.app.Application ?: return
         app.registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
-            override fun onActivityStarted(activity: android.app.Activity) = vpn.autoRetryAsync()
+            override fun onActivityStarted(activity: android.app.Activity) { vpn.autoRetryAsync() }
             override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {}
             override fun onActivityResumed(activity: android.app.Activity) {}
             override fun onActivityPaused(activity: android.app.Activity) {}

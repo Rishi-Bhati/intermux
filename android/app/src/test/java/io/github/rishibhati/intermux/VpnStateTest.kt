@@ -7,7 +7,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VpnStateTest {
-    @After fun reset() = VpnState.set(false, emptyList(), otherVpn = false, reason = VpnReason.NOT_STARTED)
+    @After fun reset() {
+        VpnState.set(false, emptyList(), reason = VpnReason.NOT_STARTED)
+        VpnState.setOther(false)
+    }
 
     @Test fun aNewProcessStartsOffForAReason() {
         reset()
@@ -42,10 +45,38 @@ class VpnStateTest {
         assertEquals(2, n)
     }
 
+    /** It was a guess: any revoke counted as another VPN, also Disconnect in Android's settings. */
+    @Test fun aRevokeAloneDoesNotMeanAnotherVpn() {
+        VpnState.set(true, listOf("org.app"))
+        VpnState.set(false, emptyList(), reason = VpnReason.REVOKED)
+        assertFalse(VpnState.otherVpn)
+        VpnState.setOther(true)
+        assertTrue(VpnState.otherVpn)
+        VpnState.setOther(false)
+        assertFalse(VpnState.otherVpn)
+        assertEquals(VpnReason.REVOKED, VpnState.reason)
+    }
+
+    @Test fun anotherVpnIsHeardOnceAndNotWhileOursIsUp() {
+        var n = 0
+        val l = { n++; Unit }
+        VpnState.listen(l)
+        VpnState.setOther(true)
+        VpnState.setOther(true)
+        assertEquals(1, n)
+        VpnState.set(true, listOf("org.app"))
+        assertFalse(VpnState.otherVpn)
+        VpnState.setOther(false)   // the one InterMux took over from
+        assertEquals(2, n)
+        VpnState.unlisten(l)
+    }
+
     @Test fun onlyInterMuxsOwnFailuresAreRetriedAutomatically() {
         assertTrue(VpnReason.autoRetry(VpnReason.NOT_STARTED))
         assertTrue(VpnReason.autoRetry(VpnReason.START_BLOCKED))
         assertTrue(VpnReason.autoRetry(VpnReason.FAILED))
+        // Left out for another VPN: tried again later, and VpnStart still leaves a connected VPN alone.
+        assertTrue(VpnReason.autoRetry(VpnReason.OTHER_VPN))
         // The user stopped it, or Android/the user revoked it: never restarted by itself.
         assertFalse(VpnReason.autoRetry(VpnReason.STOPPED))
         assertFalse(VpnReason.autoRetry(VpnReason.REVOKED))
@@ -63,7 +94,7 @@ class VpnStateTest {
         assertFalse(VpnReason.holdsOff(VpnReason.NOT_STARTED))
         assertFalse(VpnReason.holdsOff(VpnReason.NO_CONSENT))
         // No reason is ever both.
-        for (r in listOf(VpnReason.NOT_STARTED, VpnReason.START_BLOCKED, VpnReason.REVOKED, VpnReason.NO_CONSENT, VpnReason.STOPPED, VpnReason.FAILED)) {
+        for (r in listOf(VpnReason.NOT_STARTED, VpnReason.START_BLOCKED, VpnReason.REVOKED, VpnReason.NO_CONSENT, VpnReason.STOPPED, VpnReason.FAILED, VpnReason.OTHER_VPN)) {
             assertFalse(r, VpnReason.autoRetry(r) && VpnReason.holdsOff(r))
         }
     }

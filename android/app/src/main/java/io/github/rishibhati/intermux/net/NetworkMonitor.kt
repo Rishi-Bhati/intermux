@@ -14,16 +14,21 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
 import android.annotation.TargetApi
 import android.telephony.TelephonyManager
 import android.net.TelephonyNetworkSpecifier
 import android.telephony.SubscriptionManager
 import io.github.rishibhati.intermux.AppLog
+import io.github.rishibhati.intermux.VpnState
+import io.github.rishibhati.intermux.vpn.IntermuxVpnService
+import io.github.rishibhati.intermux.vpn.VpnStart
 
 /**
  * Watches every network that has INTERNET and is not a VPN, and pushes the full list (see
  * [NetworksJson]) to a listener on every change. `hold` keeps one network of a kind up while a route
- * uses it.
+ * uses it. Also keeps `VpnState.otherVpn` current: is a VPN connected that is not InterMux's?
  */
 class NetworkMonitor(
     private val context: Context,
@@ -43,6 +48,10 @@ class NetworkMonitor(
     private var defaultCallback: ConnectivityManager.NetworkCallback? = null
     private val holds = HashMap<String, ConnectivityManager.NetworkCallback>()
     private val listeners = ArrayList<(String) -> Unit>()
+    private var vpnCallback: ConnectivityManager.NetworkCallback? = null
+    private val lostVpns = HashSet<Long>()
+    private var watchUntil = 0L
+    private val vpnCheck = Runnable { checkOtherVpn() }
     private var pushPending = false
     private var pushedOnce = false
     private var subsListener: SubscriptionManager.OnSubscriptionsChangedListener? = null
@@ -125,6 +134,71 @@ class NetworkMonitor(
         } catch (e: SecurityException) {
             AppLog.w("network callbacks refused: ${e.message}")
         }
+        registerVpns()
+    }
+
+    // ---- another app's VPN ---------------------------------------------------------------
+
+    private fun registerVpns() {
+        // Android 12 and later also tell about a VPN that InterMux's own traffic does not use.
+        val request = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_TRUSTED)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+            .apply { if (Build.VERSION.SDK_INT >= 31) setIncludeOtherUidNetworks(true) }
+            .build()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                synchronized(lostVpns) { lostVpns.remove(network.networkHandle) }
+                checkOtherVpn()
+            }
+            override fun onLost(network: Network) {
+                // Android may still list it for a moment.
+                synchronized(lostVpns) { lostVpns.add(network.networkHandle) }
+                checkOtherVpn()
+            }
+        }
+        vpnCallback = callback
+        try {
+            cm.registerNetworkCallback(request, callback, main)
+        } catch (e: RuntimeException) {
+            AppLog.w("VPN callback refused: ${e.message}")
+        }
+        checkOtherVpn()
+    }
+
+    /** Looks now, on any thread, and has no side effect on the VPNs. True when another app's VPN is connected. */
+    fun checkOtherVpn(): Boolean {
+        val other = VpnStart.otherVpn(vpnNetworks(), Process.myUid(), IntermuxVpnService.TUN_V4)
+        VpnState.setOther(other)
+        // Android 10 and 11 do not call back for a VPN that leaves InterMux out: look again while it matters.
+        main.removeCallbacks(vpnCheck)
+        if (Build.VERSION.SDK_INT < 31 && !VpnState.active && (other || SystemClock.elapsedRealtime() < watchUntil)) {
+            main.postDelayed(vpnCheck, OTHER_VPN_CHECK_MS)
+        }
+        return other
+    }
+
+    /** InterMux's VPN was revoked: the VPN that took over connects in a moment, if there is one. */
+    fun watchForOtherVpn() {
+        watchUntil = SystemClock.elapsedRealtime() + OTHER_VPN_WATCH_MS
+        checkOtherVpn()
+    }
+
+    @Suppress("DEPRECATION") // the callbacks alone do not cover every version, see checkOtherVpn
+    private fun vpnNetworks(): List<VpnStart.VpnNet> = try {
+        val gone = synchronized(lostVpns) { HashSet(lostVpns) }
+        cm.allNetworks.filter { it.networkHandle !in gone }.mapNotNull { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
+            VpnStart.VpnNet(
+                owner = if (Build.VERSION.SDK_INT >= 30) caps.ownerUid else null,
+                addresses = cm.getLinkProperties(network)?.linkAddresses.orEmpty().mapNotNull { it.address.hostAddress },
+            )
+        }
+    } catch (e: RuntimeException) {
+        AppLog.w("cannot list the VPNs: ${e.message}")
+        emptyList()
     }
 
     /** A SIM added, removed or switched changes the lanes; needs the phone permission, so only then. */
@@ -153,8 +227,11 @@ class NetworkMonitor(
         unregisterSubscriptions()
         listCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
         defaultCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        vpnCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        main.removeCallbacks(vpnCheck)
         listCallback = null
         defaultCallback = null
+        vpnCallback = null
     }
 
     private interface Handlers {
@@ -342,5 +419,9 @@ class NetworkMonitor(
     private companion object {
         /** How long after start a list is pushed even if no callback came (a phone with no network). */
         const val FIRST_LIST_MS = 1500L
+
+        /** Android 10 and 11 only: how often to look while another VPN is on, and how long after a revoke. */
+        const val OTHER_VPN_CHECK_MS = 4000L
+        const val OTHER_VPN_WATCH_MS = 30_000L
     }
 }

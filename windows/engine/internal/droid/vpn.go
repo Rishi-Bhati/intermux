@@ -8,17 +8,22 @@ const (
 	ReasonNoConsent    = "no_consent"    // the VPN permission is missing
 	ReasonStopped      = "stopped"       // the user stopped it (notification, tile) or the tun went away
 	ReasonFailed       = "failed"        // the VPN could not be built
+	ReasonOtherVPN     = "other_vpn"     // another VPN was connected and nobody asked InterMux to take over
 )
 
 // VPNOffMessage is what a route says while its VPN is down.
 const VPNOffMessage = "InterMux's VPN is off. Open InterMux to turn it back on."
 
-func vpnOffMessage(reason string) string {
-	switch reason {
-	case ReasonNoConsent:
+// vpnOffMessage names another VPN only while one is connected: the user can also disconnect
+// InterMux in Android's settings, which is a revoke too.
+func vpnOffMessage(reason string, otherVPN bool) string {
+	switch {
+	case reason == ReasonNoConsent:
 		return "InterMux needs your permission to start its VPN. Open InterMux to allow it."
-	case ReasonRevoked:
+	case otherVPN && reason == ReasonRevoked:
 		return "Another VPN took over from InterMux's VPN. Open InterMux to turn it back on."
+	case otherVPN:
+		return "Another VPN is on, so InterMux's VPN is off. Open InterMux to turn it back on."
 	}
 	return VPNOffMessage
 }

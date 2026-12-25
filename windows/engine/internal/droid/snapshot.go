@@ -129,7 +129,7 @@ func (c *Core) Snapshot() map[string]any {
 			"needs_setup":    c.needsSetup,
 			"vpn_active":     vpnActive,
 			"vpn_reason":     vpnReasonJSON(vpnDown, vpnReason),
-			"vpn_message":    vpnMessageJSON(vpnDown, vpnReason),
+			"vpn_message":    vpnMessageJSON(vpnDown, vpnReason, c.otherVPN),
 			"vpn_starting":   vpnDown && vpnStarting,
 			"other_vpn":      c.otherVPN,
 			"networks_known": c.netsKnown,
@@ -145,11 +145,11 @@ func vpnReasonJSON(down bool, reason string) any {
 	return reason
 }
 
-func vpnMessageJSON(down bool, reason string) any {
+func vpnMessageJSON(down bool, reason string, otherVPN bool) any {
 	if !down {
 		return nil
 	}
-	return vpnOffMessage(reason)
+	return vpnOffMessage(reason, otherVPN)
 }
 
 // simDetailsJSON: whether Android lets the app read the SIM list ("ok", "needs_permission",
@@ -348,7 +348,7 @@ func (c *Core) bindingRowsLocked(now time.Time) []any {
 			// going through InterMux, so it is never "routed".
 			status = "waiting"
 			if !starting {
-				msg := vpnOffMessage(vpnReason)
+				msg := vpnOffMessage(vpnReason, c.otherVPN)
 				routeErr = &msg
 			}
 		case r.Active:
