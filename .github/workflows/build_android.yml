@@ -156,3 +156,44 @@ jobs:
           name: android-emulator-${{ matrix.api }}
           path: e2e-android-out
           retention-days: 7
+
+  updates:
+    name: The update notice in both looks
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download the APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: InterMux-Android
+          path: apk
+
+      - name: Allow KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Show and use the update notice
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          script: python3 android/screens/updates.py --apk apk/debug/app-debug.apk
+
+      - name: Upload the pictures and the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-updates
+          path: updates-out
+          retention-days: 7
