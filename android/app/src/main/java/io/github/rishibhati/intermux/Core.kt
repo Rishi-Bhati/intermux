@@ -33,6 +33,7 @@ class Core private constructor(app: Context) {
     val host: AndroidHost
     val bridge: Bridge
     val widgets: WidgetUpdater
+    val updates by lazy { io.github.rishibhati.intermux.update.Updates(context) }
     /** Made when the window opens: widgets and the VPN never need it. */
     val news: Newsletter by lazy { Newsletter(context) }
     private val netWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->

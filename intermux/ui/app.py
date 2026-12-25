@@ -11,7 +11,7 @@ import time
 from functools import partial
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from intermux import apps, config, dnsconf, state
+from intermux import apps, config, dnsconf, state, updates
 from intermux.apps import desktop_entries
 from intermux.apps.desktop_entries import AppEntry
 from intermux.errors import InterMuxError
@@ -727,6 +727,8 @@ class InterMuxApp:
                                      background=p["bg"], foreground=p["text"])
         self.status_label.pack(side="left", padx=(6, 12), fill="x", expand=True)
         self.status_tip = Tooltip(self.status_label)
+        # Shown only while a newer version is published.
+        self.update_link = ttk.Button(root, text="", style="Small.Ghost.TButton")
         self._set_status("")
         self._on_app_changed()
         self._render_pending()
@@ -1084,6 +1086,21 @@ class InterMuxApp:
     def _on_app_changed(self) -> None:
         _set_var(self.app_hint_var, self._app_hint())
         self._update_buttons()
+
+    # -- update notice --------------------------------------------------
+
+    def check_updates(self) -> None:
+        """At most once a day, off the Tk thread; a failure shows nothing."""
+        self.worker.submit(updates.check_on_open, on_done=self._on_update_checked)
+
+    def _on_update_checked(self, offer: Optional[updates.Offer], error: Optional[Exception]) -> None:
+        if error is not None or offer is None:
+            return
+        self.update_link.configure(
+            text=f"InterMux {offer.version} is available. Open the release page",
+            command=lambda: self.worker.submit(commands.open_with_desktop, offer.notes_url,
+                                               on_done=lambda *_: None))
+        self.update_link.grid(row=4, column=0, sticky="w", padx=theme.SPACE_OUTER, pady=(0, 12))
 
     # -- status and errors ----------------------------------------------
 
@@ -2059,6 +2076,6 @@ def main() -> int:
     except tk.TclError as exc:
         print(f"InterMux GUI could not open a display: {exc}", file=sys.stderr)
         return 1
-    InterMuxApp(root)
+    InterMuxApp(root).check_updates()
     root.mainloop()
     return 0

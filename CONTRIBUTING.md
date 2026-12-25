@@ -58,6 +58,40 @@ It is skipped unless `INTERMUX_INTEGRATION=1` is set and the process runs as roo
 - **Docstrings** are one or two lines per public function. Add comments only where the reason is not obvious.
 - **Plain text in code.** No emojis in source, log messages or command output.
 
+## The Update File
+
+`update.json` on `main` tells installed copies which versions are published. Every copy reads it, so change it only when the release and its files are online. The tests check that it is valid.
+
+```json
+{
+  "schema": 1,
+  "channels": {
+    "stable": {
+      "version": "3.0.0",
+      "date": "2027-01-15",
+      "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0",
+      "summary": "One plain sentence about what is new.",
+      "platforms": {
+        "linux": { "asset": "intermux-linux-x86_64.tar.gz", "sha256": "…" },
+        "windows": { "asset": "InterMux.exe", "sha256": "…" },
+        "android": { "asset": "InterMux.apk", "sha256": "…", "build": 5, "min_sdk": 29 }
+      }
+    },
+    "beta": { }
+  }
+}
+```
+
+- `schema` is 1. Copies ignore a file with another number, so raise it only when old copies must stop reading the file.
+- `channels` has `stable`, `beta` or both, each in the form shown for `stable`. A pre-release version is not allowed in `stable`. Copies that include betas read both and take the newest.
+- `version` is spelled like `3.0.0` or `3.1.0-beta.2`.
+- `notes_url` is a page under this repository's `/releases`, or on `intermux.me`. Any other link makes the whole file invalid.
+- `summary` is plain text of at most 200 characters. It is optional.
+- `platforms` lists where this version can be downloaded. A platform that is not listed hears nothing. `build` is Android's build number, for a new build of the same version. `min_sdk` is the lowest Android API level it runs on.
+- `date`, `asset` and `sha256` are for people. InterMux does not read them.
+
+One wrong field makes copies ignore the whole file, and they keep the last good one. The limit is 32 KB. The rules are the same in `intermux/updates.py`, `rust/intermux-ui/src/updates.rs` and the Android app (`update/Rules.kt`). All three test against `tests/data/update-vectors.json`: change a rule there first.
+
 ## Making a Change
 
 1. Open an issue first for larger changes, so the approach can be discussed.

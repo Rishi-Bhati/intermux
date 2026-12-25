@@ -91,6 +91,8 @@ chmod -R a+rX %{buildroot}/usr/lib/intermux
 chmod 755 %{buildroot}/usr/lib/intermux/intermux
 install -Dm755 packaging/linux/intermux-passwordless %{buildroot}/usr/lib/intermux/intermux-passwordless
 
+echo rpm > %{buildroot}/usr/lib/intermux/install_method
+
 install -d %{buildroot}%{_bindir}
 ln -s /usr/lib/intermux/intermux %{buildroot}%{_bindir}/intermux
 

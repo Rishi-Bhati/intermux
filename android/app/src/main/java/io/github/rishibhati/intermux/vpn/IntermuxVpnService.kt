@@ -90,7 +90,7 @@ class IntermuxVpnService : VpnService() {
         addPrefix(builder, config.optString("tun_v4"), TUN_V4, 32)
         addPrefix(builder, config.optString("tun_v6"), TUN_V6, 128)
         var allowed = 0
-        for (pkg in packages) {
+        for (pkg in allowed(packages, packageName)) {
             try {
                 builder.addAllowedApplication(pkg)
                 allowed++
@@ -229,6 +229,9 @@ class IntermuxVpnService : VpnService() {
     }
 
     companion object {
+        /** The apps for the VPN. Never InterMux itself: its update check uses the default network. */
+        internal fun allowed(packages: List<String>, own: String): List<String> = packages.filter { it != own }
+
         const val ACTION_STOP = "io.github.rishibhati.intermux.STOP"
         const val ACTION_TURN_ON = "io.github.rishibhati.intermux.TURN_ON"
         const val ACTION_WIDGET_OP = "io.github.rishibhati.intermux.WIDGET_OP"

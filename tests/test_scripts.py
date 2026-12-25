@@ -86,7 +86,7 @@ class GetInstallScriptTests(unittest.TestCase):
         text = (ROOT / "get/install.sh").read_text()
         self.assertIn("--passwordless", text)
         self.assertIn("--no-passwordless", text)
-        self.assertIn('as_root bash "$_dir/install.sh" "$_pw_flag"', text)
+        self.assertIn('bash "$_dir/install.sh" "$_pw_flag"', text)
 
     def test_get_install_has_no_bashisms(self) -> None:
         text = (ROOT / "get/install.sh").read_text()

@@ -1362,6 +1362,7 @@ dependencies = [
  "rune",
  "serde",
  "serde_json",
+ "ureq",
  "windows",
  "winresource",
 ]

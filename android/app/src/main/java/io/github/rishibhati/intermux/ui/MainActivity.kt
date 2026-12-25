@@ -100,10 +100,10 @@ class MainActivity : Activity(), Newsletter.Screen {
     internal var look = Look.INTERMUX
         private set
     private val scrolls = HashMap<String, Int>()
+    /** The page that render() has not scrolled to its place yet; its position does not count. */
+    private var unplaced: ScrollView? = null
     private var current: ScrollView? = null
     private var currentScrollKey = ""
-    /** [current] shows its saved position. */
-    private var placed = false
     /** Updates rates and graphs in place when only the traffic numbers changed. */
     internal val rateUpdaters = ArrayList<(Snap) -> Unit>()
     private var pendingRender = false
@@ -129,6 +129,7 @@ class MainActivity : Activity(), Newsletter.Screen {
         look = Look.parse(prefs.getString(Look.PREF, null))
         notices = NoticeTracker(prefs.getLong("last_notice", 0), prefs.getBoolean("notices_started", false))
         savedInstanceState?.let { s ->
+            scrolls["settings"] = s.getInt("settings_scroll")
             page = if (s.getString("page") == Page.SETTINGS.name) Page.SETTINGS else Page.ROUTES
             s.getString("sel_app")?.let { selection = Selection.App(it) }
             s.getString("sel_lane")?.let { selection = Selection.Lane(it) }
@@ -185,6 +186,8 @@ class MainActivity : Activity(), Newsletter.Screen {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        saveScroll()
+        outState.putInt("settings_scroll", scrolls["settings"] ?: 0)
         outState.putString("page", page.name)
         when (val s = selection) {
             is Selection.App -> outState.putString("sel_app", s.key)
@@ -200,12 +203,15 @@ class MainActivity : Activity(), Newsletter.Screen {
         SimPermission.attach(this)
         core.news.check(Moment.ARRIVED)
         startPolling()
+        core.updates.onChange = { render() }
+        core.updates.opened()
     }
 
     override fun onStop() {
         visible = false
         polling = false
         main.removeCallbacks(poll)
+        core.updates.onChange = null
         VpnConsent.detach(this)
         SimPermission.detach(this)
         super.onStop()
@@ -411,6 +417,10 @@ class MainActivity : Activity(), Newsletter.Screen {
 
     // ---- rendering -----------------------------------------------------------------------------
 
+    private fun saveScroll() {
+        current?.takeIf { it !== unplaced }?.let { scrolls[currentScrollKey] = it.scrollY }
+    }
+
     /** Rebuilds the screen from the state. Overlays are left alone. */
     internal fun render() {
         if (dragKey != null) {
@@ -418,8 +428,7 @@ class MainActivity : Activity(), Newsletter.Screen {
             return
         }
         pendingRender = false
-        // A page redrawn before it went back to its place keeps the saved one.
-        current?.let { if (placed) scrolls[currentScrollKey] = it.scrollY }
+        saveScroll()
         rateUpdaters.clear()
         // Details for something that went away closes.
         val s = snap
@@ -465,7 +474,7 @@ class MainActivity : Activity(), Newsletter.Screen {
             RoutesView.autoScrollTarget(this@MainActivity, this)
         }
         mainCol.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        Shell.statusLine(this)?.let { bar ->
+        (Shell.statusLine(this) ?: UpdatesView.notice(this))?.let { bar ->
             mainCol.addView(bar, ui.fill().apply { setMargins(ui.dp(inset), ui.dp(6), ui.dp(inset), ui.dp(10)) })
         }
         val bottomBar = if (ui.p.material && !wide) Shell.bottomBar(this) else null
@@ -479,10 +488,10 @@ class MainActivity : Activity(), Newsletter.Screen {
         current = scroll
         currentScrollKey = key
         val y = scrolls[key] ?: 0
-        placed = y == 0
+        unplaced = if (y > 0) scroll else null
         if (y > 0) scroll.post {
             scroll.scrollTo(0, y)
-            if (current === scroll) placed = true
+            if (unplaced === scroll) unplaced = null
         }
         updateBack()
         root.requestApplyInsets()

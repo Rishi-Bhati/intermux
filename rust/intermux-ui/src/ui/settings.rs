@@ -22,6 +22,7 @@ pub(super) enum Section {
     Authorization,
     Recovery,
     Diagnostics,
+    Updates,
     Newsletter,
     About,
 }
@@ -35,6 +36,7 @@ pub(super) fn sections(windows: bool) -> Vec<Section> {
     list.extend([
         Section::Recovery,
         Section::Diagnostics,
+        Section::Updates,
         Section::Newsletter,
         Section::About,
     ]);
@@ -133,7 +135,7 @@ fn section_head(title: &str, meta: Option<String>) -> El {
     head
 }
 
-fn section_block(key: &str, title: &str, meta: Option<String>, card: El) -> El {
+pub(super) fn section_block(key: &str, title: &str, meta: Option<String>, card: El) -> El {
     col()
         .key(key.to_string())
         .w_full()
@@ -156,7 +158,7 @@ pub(super) fn status_pill(label: &str, color: &str) -> El {
 }
 
 /// A row title with its one-line hint below.
-fn caption(title: &str, hint: &str, enabled: bool) -> El {
+pub(super) fn caption(title: &str, hint: &str, enabled: bool) -> El {
     col()
         .gap(3.0)
         .grow(1.0)
@@ -205,7 +207,7 @@ fn track(on: bool, enabled: bool) -> El {
 }
 
 /// A whole panel row that flips a setting: the row is the switch, the track shows its state.
-fn switch_row(
+pub(super) fn switch_row(
     key: &str,
     title: &str,
     hint: &str,
@@ -319,7 +321,7 @@ fn quiet_row(message: &str, color: &str) -> El {
 }
 
 /// Panel rows separated by rules.
-fn rows(card: El, items: Vec<El>) -> El {
+pub(super) fn rows(card: El, items: Vec<El>) -> El {
     let mut card = card;
     for (index, item) in items.into_iter().enumerate() {
         if index > 0 {
@@ -713,6 +715,7 @@ pub(super) fn settings_page(state: &State) -> El {
         Section::Authorization => authorization(state, enabled),
         Section::Recovery => recovery(state, enabled),
         Section::Diagnostics => diagnostics(state, enabled),
+        Section::Updates => updates::section(state),
         Section::Newsletter => section_block(
             "newsletter",
             "Newsletter",
@@ -732,7 +735,11 @@ pub(super) fn settings_page(state: &State) -> El {
     let side = |section: &Section| {
         matches!(
             section,
-            Section::Authorization | Section::Diagnostics | Section::Newsletter | Section::About
+            Section::Authorization
+                | Section::Diagnostics
+                | Section::Updates
+                | Section::Newsletter
+                | Section::About
         )
     };
     let main = col()
@@ -908,6 +915,7 @@ mod tests {
             Section::RecentlyRemoved,
             Section::Recovery,
             Section::Diagnostics,
+            Section::Updates,
             Section::Newsletter,
             Section::About,
         ] {

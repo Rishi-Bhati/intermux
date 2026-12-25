@@ -18,6 +18,8 @@ crc32fast = "1"
 
 # Bydel's client: the newsletter sign-up's rules, storage and offline retry (src/newsletter.rs).
 bydel-client = { git = "https://github.com/Rishi-Bhati/bydel.git", rev = "0601d128f7be85b329c5b982d5014a27024a35a4", features = ["ureq"] }
+# The update check: one small GET over TLS.
+ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

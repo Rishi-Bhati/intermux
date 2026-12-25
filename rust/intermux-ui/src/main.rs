@@ -7,6 +7,7 @@ mod model;
 mod newsletter;
 mod private_file;
 mod ui;
+mod updates;
 #[cfg(windows)]
 mod win;
 mod wincore;
@@ -132,6 +133,7 @@ fn main() -> ExitCode {
             if !ready.swap(true, Ordering::AcqRel) {
                 newsletter::start(handle.clone());
                 *bridge.borrow_mut() = Some(bridge::Bridge::start(handle.clone()));
+                updates::start(handle.clone());
             }
         }
     });

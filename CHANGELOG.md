@@ -14,6 +14,7 @@ Earlier releases are described in [release_notes.md](release_notes.md).
 - **Reconnect open connections when moving an app (Linux).** A new Settings switch, on by default. When an app moves (Move without restarting, a route taken off an app, the watcher following a network, or routing an app that already runs), its open connections end and it reconnects on the new network: TCP is reset (`ss -K`), and UDP/QUIC gets an ICMP port unreachable for the flows that were open, for two minutes. Turn it off to keep downloads and SSH sessions on the old network until they close.
 - **Reconnect open connections when moving an app (Android).** The same Settings switch, on by default, in both looks. The Move application dialog and the App switch widget's sheets say what happens to open connections, following the switch.
 - **Pings from routed apps (Android).** IPv4 and IPv6 pings now get replies through the app's network. Android does not tell InterMux which app sent a ping, so a ping gets no reply while routed apps use different networks, or while one of them waits for its network. It never leaves through another network.
+- **Update notices (Linux, Windows and Android).** When a newer InterMux is published, the window and the Android app say so, with "What's new", how to update this kind of install, and "Skip this version". InterMux never downloads or installs an update itself. The check runs when InterMux opens, at most once a day. It reads one public file on GitHub and sends nothing about you or your computer. Settings → Updates has "Check now" and switches for the check and for beta versions. Stable versions hear only of stable versions. On Linux, `intermux update --check` prints the same answer, and the Tk window shows it on one line.
 - **Open reporting portal (Android).** Settings → Diagnostics has the same button as on Linux.
 - **Email about new versions (optional).** Settings has a Newsletter section on Linux, Windows and Android. InterMux also offers it on the routes page, from the third opening on and only after a route has worked: at most once per release line (such as 3.0), and twice in all. "Maybe later" and "Don't ask again" are one press. Before you sign up, InterMux only asks the mailing-list server whether sign-up is open. When you sign up, it sends the address and name you typed, plus its version, platform and a random number. While you are signed up, it checks about once a day whether you still are. The website has the same form, and `intermux newsletter` prints the page.
 
@@ -23,6 +24,7 @@ Earlier releases are described in [release_notes.md](release_notes.md).
 
 ### Fixed
 
+- **Uninstalling on Windows removes the background service.** The install script's uninstaller left the InterMuxEngine service behind. Windows now asks for administrator rights to remove it; if you refuse, nothing is removed and InterMux says so.
 - **The Linux tray shows a moved app on its new network.** After a move without restarting, the tray still listed the app on the old network. It also kept listing apps whose route was removed while they ran.
 
 ## [3.0.0-beta.2.1] — 2026-12-06

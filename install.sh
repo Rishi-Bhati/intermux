@@ -351,7 +351,7 @@ EOF
 }
 
 install_files() {
-    local src="$1"
+    local src="$1" method="$2"
 
     # A running watcher executes from $INSTALL_LIB; stop it before the bundle is replaced.
     if have_systemd; then
@@ -362,6 +362,8 @@ install_files() {
     rm -rf -- "$INSTALL_LIB"
     install -d -m 0755 "$INSTALL_LIB"
     cp -r --no-preserve=ownership -- "$src/." "$INSTALL_LIB/"
+    # The update notice shows the right command for this kind of install (intermux/updates.py).
+    printf '%s\n' "$method" > "$INSTALL_LIB/install_method"
     chown -R root:root -- "$INSTALL_LIB"
     chmod -R a+rX,go-w -- "$INSTALL_LIB"
     find "$INSTALL_LIB" -type d -exec chmod 0755 -- {} +
@@ -461,9 +463,10 @@ main() {
     require_sources
     check_tools
 
-    local dist_dir
+    local dist_dir method
     if [ -x "$SCRIPT_DIR/dist/intermux/intermux" ]; then
         dist_dir="$SCRIPT_DIR/dist/intermux"
+        method="tarball"
         info "Found prebuilt bundle in $dist_dir"
         vet_prebuilt_bundle "$dist_dir"
     else
@@ -472,9 +475,12 @@ main() {
         fi
         build_onedir
         dist_dir="$BUILD_DIST"
+        method="source"
     fi
+    # get/install.sh, the one-line installer, says so.
+    [ "${INTERMUX_INSTALL_METHOD:-}" = "script" ] && method="script"
 
-    install_files "$dist_dir"
+    install_files "$dist_dir" "$method"
 
     ok "InterMux installed. Launch it from the application menu or run 'intermux'."
 }
