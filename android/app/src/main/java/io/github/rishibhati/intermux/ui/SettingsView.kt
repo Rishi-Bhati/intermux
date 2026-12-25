@@ -193,11 +193,6 @@ object SettingsView {
     private fun vpnControl(a: MainActivity, s: Snap?, enabled: Boolean): View {
         val ui = a.ui
         val control = Words.vpnControl(s)
-        val hint = when (control.button) {
-            "Turn off" -> "Routed apps go back to the default network. Your routes stay saved."
-            "Turn on" -> "Your routes are saved and come back when it is on."
-            else -> if (control.word.startsWith("Off")) "It starts by itself when you route an app." else "Android is starting it."
-        }
         val button = control.button?.let { label ->
             ui.button(label, if (label == "Turn on") ButtonKind.PRIMARY else ButtonKind.QUIET, enabled) {
                 if (label == "Turn off") {
@@ -214,7 +209,7 @@ object SettingsView {
                 addView(ui.copy("InterMux VPN", 14f, 630, Tone.TEXT), ui.weighted())
                 addView(ui.badge(control.word, control.tone))
             }, ui.fill())
-            addView(ui.copy(hint, 12.5f, 450, Tone.MUTED))
+            Words.vpnHint(s)?.let { addView(ui.copy(it, 12.5f, 450, Tone.MUTED)) }
             if (button != null) addView(ui.row().apply { addView(button) })
         }
         return section(a, "VPN", null, card)

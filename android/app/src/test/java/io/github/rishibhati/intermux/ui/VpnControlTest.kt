@@ -46,11 +46,21 @@ class VpnControlTest {
     @Test
     fun beforeTheFirstSnapshotItIsBeingChecked() {
         assertEquals(Words.VpnControl("Checking…", Tone.FAINT, null), Words.vpnControl(null))
+        // It said "Android is starting it." next to "Checking…".
+        assertEquals(null, Words.vpnHint(null))
     }
 
     @Test
     fun startingHasNoButton() {
         assertEquals(Words.VpnControl("Starting…", Tone.FAINT, null), control { it.getJSONObject("engine").put("vpn_starting", true) })
+    }
+
+    @Test
+    fun theHintFitsTheState() {
+        fun hint(edit: (JSONObject) -> Unit): String? = Words.vpnHint(Snap.parse(golden().also(edit)))
+        assertEquals("Android is starting it.", hint { it.getJSONObject("engine").put("vpn_starting", true) })
+        assertEquals("It starts by itself when you route an app.", hint { it.put("bindings", JSONArray()) })
+        assertEquals("Your routes are saved and come back when it is on.", hint { it.getJSONObject("engine").put("other_vpn", true) })
     }
 
     @Test

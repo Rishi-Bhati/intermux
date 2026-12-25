@@ -352,6 +352,17 @@ object Words {
         else -> VpnControl("Off", Tone.AMBER, "Turn on")
     }
 
+    /** The line under the control; nothing before the first snapshot. */
+    fun vpnHint(s: Snap?): String? {
+        if (s == null) return null
+        val control = vpnControl(s)
+        return when (control.button) {
+            "Turn off" -> "Routed apps go back to the default network. Your routes stay saved."
+            "Turn on" -> "Your routes are saved and come back when it is on."
+            else -> if (control.word.startsWith("Off")) "It starts by itself when you route an app." else "Android is starting it."
+        }
+    }
+
     /** "2 interfaces  /  1 routed" above the cards. */
     fun count(snap: Snap): String {
         val routed = snap.routes.count { routeStatus(it) == "routed" }
