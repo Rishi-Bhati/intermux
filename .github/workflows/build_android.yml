@@ -97,6 +97,23 @@ jobs:
       - name: No test helpers in the release APK
         run: android/screens/check-release.sh
 
+      - name: Build the second VPN app for the takeover test
+        working-directory: android
+        # The debug app under another id, in its own artifact: only the takeover job uses it.
+        run: |
+          mkdir -p "$RUNNER_TEMP/apks" && cp -r app/build/outputs/apk "$RUNNER_TEMP/apks/main"
+          ./gradlew assembleDebug -Pintermux.secondApp=true
+          mkdir -p "$RUNNER_TEMP/second" && mv app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/second/app-second.apk"
+          rm -rf app/build/outputs/apk && cp -r "$RUNNER_TEMP/apks/main" app/build/outputs/apk
+
+      - name: Upload the second VPN app
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-second-vpn-app
+          path: ${{ runner.temp }}/second/app-second.apk
+          retention-days: 1
+          if-no-files-found: error
+
       - name: Upload the APKs
         uses: actions/upload-artifact@v4
         with:
@@ -156,18 +173,68 @@ jobs:
           path: e2e-android-out
           retention-days: 7
 
-  screens:
-    name: Screens on a ${{ matrix.device }}, ${{ matrix.look }}
+  takeover:
+    name: Two VPN apps on Android 34
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download the APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: InterMux-Android
+          path: apk
+
+      - name: Download the second VPN app
+        uses: actions/download-artifact@v4
+        with:
+          name: test-second-vpn-app
+          path: second
+
+      - name: Allow KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: InterMux leaves another VPN alone until the user asks
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          script: python3 android/screens/vpn_takeover.py --apk apk/debug/app-debug.apk --second second/app-second.apk
+
+      - name: Upload the pictures and the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vpn-takeover
+          path: screens-out
+          retention-days: 7
+
+  screens:
+    name: Screens on a ${{ matrix.device }}, ${{ matrix.look }}, ${{ matrix.part }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { device: phone, look: intermux, profile: pixel_6 }
-          - { device: phone, look: material, profile: pixel_6 }
-          - { device: tablet, look: both, profile: pixel_tablet }
+        look: [intermux, material]
+        device: [phone, tablet]
+        part: [app, widgets, modes]
+        exclude:
+          # The pages of the app part are the same on a tablet; its widgets have no Material You look.
+          - { device: tablet, part: app }
+          - { device: tablet, part: widgets, look: material }
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -190,16 +257,16 @@ jobs:
           api-level: 34
           arch: x86_64
           target: google_apis
-          profile: ${{ matrix.profile }}
+          profile: ${{ matrix.device == 'tablet' && 'pixel_tablet' || 'pixel_6' }}
           cores: 4
           ram-size: 4096M
           disable-animations: true
-          script: python3 android/screens/screens.py --apk apk/debug/app-debug.apk --look ${{ matrix.look }} --device ${{ matrix.device }} --minutes 27
+          script: python3 android/screens/screens.py --apk apk/debug/app-debug.apk --look ${{ matrix.look }} --device ${{ matrix.device }} --part ${{ matrix.part }} --minutes 20
 
       - name: Upload the pictures and the report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: screens-${{ matrix.device }}-${{ matrix.look }}
+          name: screens-${{ matrix.device }}-${{ matrix.look }}-${{ matrix.part }}
           path: screens-out
           retention-days: 7

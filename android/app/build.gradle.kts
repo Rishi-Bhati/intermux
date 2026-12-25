@@ -20,6 +20,10 @@ val androidBuild = 3
 val engineAar = file("libs/engine.aar")
 val useRealEngine = engineAar.exists() && !providers.gradleProperty("intermux.noEngine").isPresent
 
+// Only for android/screens/vpn_takeover.py: the debug app once more under another id, so that the
+// emulator has a second real VPN app. Never shipped: release builds refuse it.
+val secondApp = providers.gradleProperty("intermux.secondApp").isPresent
+
 val signingProps = Properties().apply {
     val f = rootProject.file("signing.properties")
     if (f.isFile) f.inputStream().use { load(it) }
@@ -58,10 +62,14 @@ android {
 
     buildTypes {
         debug {
+            if (secondApp) applicationIdSuffix = ".second"
             // The emulator is x86_64; phones are arm64.
             ndk { abiFilters += setOf("arm64-v8a", "x86_64") }
         }
         release {
+            check(!secondApp || gradle.startParameter.taskNames.none { "release" in it.lowercase() }) {
+                "intermux.secondApp is for debug builds only"
+            }
             ndk { abiFilters += setOf("arm64-v8a") }
             isMinifyEnabled = true
             isShrinkResources = true

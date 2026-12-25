@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Goes through InterMux on an emulator, checks what is on the screen, and saves a picture of each step.
 
-    android/screens/screens.py --apk app-debug.apk --look intermux|material|both --device phone|tablet
+    android/screens/screens.py --apk app-debug.apk --look intermux|material --device phone|tablet --part app|widgets|modes
 
 Needs a debug APK (it has the test helpers in `src/debug`) and an emulator you can throw away with
 adb root (google_apis image). Everything lands in ./screens-out: numbered pictures, report.md, the
@@ -23,7 +23,8 @@ import traceback
 import xml.etree.ElementTree as ET
 
 PKG = "io.github.rishibhati.intermux"
-EXTRA = PKG + ".extra."
+CLS = PKG              # the classes keep this name in the second test app, which has another id
+EXTRA = CLS + ".extra."
 HERE = os.path.dirname(os.path.abspath(__file__))
 GOLDEN = os.path.join(HERE, "../../windows/engine/internal/droid/testdata/snapshot.golden.json")
 PORTAL = "https://reportary.onrender.com/"
@@ -68,7 +69,7 @@ def wait_for(what, seconds=20, every=0.5):
 
 def broadcast(args):
     """One request to the debug-only receiver; the parsed reply, or {}."""
-    out = sh(f"am broadcast -n {PKG}/.debug.DebugOpReceiver {args}")
+    out = sh(f"am broadcast -n {PKG}/{CLS}.debug.DebugOpReceiver {args}")
     m = re.search(r'^Broadcast completed: result=-?\d+, data="(.*)"\s*$', out, re.M)
     try:
         return json.loads(m.group(1)) if m else {}
@@ -377,7 +378,7 @@ def has(text):
 # ---- going places ------------------------------------------------------------------------------
 
 def start(extras=""):
-    sh(f"am start -W -n {PKG}/.ui.MainActivity {extras}")
+    sh(f"am start -W -n {PKG}/{CLS}.ui.MainActivity {extras}")
 
 
 def go_routes():
@@ -550,7 +551,7 @@ def write_temp(data):
 def redraw_widgets():
     """The debug way to redraw: an update broadcast without widget ids. It also makes the updater look again."""
     for provider in ("BoardWidget", "AppSwitchWidget", "DataSimWidget"):
-        sh(f"am broadcast -a android.appwidget.action.APPWIDGET_UPDATE --include-stopped-packages -n {PKG}/.widget.{provider}")
+        sh(f"am broadcast -a android.appwidget.action.APPWIDGET_UPDATE --include-stopped-packages -n {PKG}/{CLS}.widget.{provider}")
 
 
 # ---- the home screen ---------------------------------------------------------------------------
@@ -932,6 +933,8 @@ def revoke():
     run.check(not vpn_on(), "opening InterMux does not turn it on again")
     nodes = dump()
     shot("vpn-disconnected")
+    run.check(find(has("InterMux's VPN is off"), nodes), "it says that InterMux's VPN is off")
+    run.check(not find(has("nother VPN"), nodes), "and does not blame another VPN")
     run.note("after Disconnect: " + " | ".join(words(nodes))[:400])
     restart_app()
     time.sleep(4)
@@ -1030,7 +1033,7 @@ def move_from_widget():
 def stage(kind):
     pkg, name = app(0)
     key("HOME")
-    sh(f"am start -W -f 0x10008000 -n {PKG}/.debug.WidgetStageActivity --es show {kind} --es app {pkg} --es label '{name}'")
+    sh(f"am start -W -f 0x10008000 -n {PKG}/{CLS}.debug.WidgetStageActivity --es show {kind} --es app {pkg} --es label '{name}'")
     if not see(re.compile(r"^(BoardWidget|AppSwitchWidget) \d+ x \d+$"), 20):
         raise Missing("the widget sizes do not show (are widgets bound?)")
     wait_for(lambda: not find("InterMux"), 10)   # the loading layout
@@ -1102,7 +1105,7 @@ def sims():
 
 @step("the Data SIM widget on the home screen")
 def pin_sim():
-    sh(f"am start -W -f 0x10008000 -n {PKG}/.debug.WidgetStageActivity --es pin sim")
+    sh(f"am start -W -f 0x10008000 -n {PKG}/{CLS}.debug.WidgetStageActivity --es pin sim")
     accept_pin("launcher-add-sim")
     home("chips")
     shot("home-data-sim", layout=False)
@@ -1215,7 +1218,18 @@ def night(on):
     time.sleep(1)
 
 
-def phone(look):
+def ready(look):
+    """The networks, the look, the permission and saved routes, without the dialogs a new user sees."""
+    run.mode = f"{look} light"
+    first_start()
+    if look == "material":
+        choose_look(look)
+    sh(f"appops set {PKG} ACTIVATE_VPN allow")
+    setup_routes_step()
+
+
+def app_part(look):
+    """As a new user: the first route, then every page and the VPN control."""
     run.mode = f"{look} light"
     first_start()
     if look == "material":
@@ -1232,100 +1246,79 @@ def phone(look):
     vpn_control()
     stop_notification()
     revoke()
+    portal()
+
+
+def widgets_part(look):
+    ready(look)
     pin_board()
     pin_switch()
     move_from_widget()
     widget_sizes()
     small_switch()
-    resize_board()
-    last_known()
-    portal()
+    if not device.tablet:
+        last_known()
+    night(True)
+    run.mode = f"{look} dark"
+    home_pictures()
+    night(False)
+    run.mode = f"{look} light"
+    resize_board()   # last: the picture before it is of the board as it is added
+
+
+def modes_part(look):
+    """Dark, large font and landscape; then networks and states the emulator does not have."""
+    ready(look)
+    if device.tablet:
+        pictures(widgets=False)
     night(True)
     run.mode = f"{look} dark"
     pictures()
-    home_pictures()
+    sims()
+    set_fixture(None)
     night(False)
-    run.mode = f"{look} large font"
-    sh("settings put system font_scale 1.5")
-    pictures()
-    sh("settings put system font_scale 1.0")
-    menu_landscape()
+    if not device.tablet:
+        run.mode = f"{look} large font"
+        sh("settings put system font_scale 1.5")
+        pictures()
+        sh("settings put system font_scale 1.0")
+        menu_landscape()
     run.mode = f"{look} light"
     sims()
     pin_sim()
-    night(True)
-    run.mode = f"{look} dark"
-    sims()
-    night(False)
-    run.mode = f"{look} light"
     lockdown()
     clear_fixture()
 
 
-def tablet(looks):
-    first = True
-    for look in looks:
-        run.mode = f"{look} light"
-        if first:
-            first_start()
-            if look != "intermux":
-                choose_look(look)
-            sh(f"appops set {PKG} ACTIVATE_VPN allow")
-            setup_routes_step()
-        else:
-            choose_look(look)
-        routes_page()
-        details()
-        menu_near_bottom()
-        settings_page()
-        if first:
-            pin_board()
-            resize_board()
-            pin_switch()
-            move_from_widget()
-        for dark in (False, True):
-            night(dark)
-            run.mode = f"{look} {'dark' if dark else 'light'}"
-            pictures(widgets=first)
-            if first:
-                home_pictures()
-            sims()
-            set_fixture(None)
-        night(False)
-        first = False
-    run.mode = f"{looks[-1]} light"
-    clear_fixture()
+PARTS = {"app": app_part, "widgets": widgets_part, "modes": modes_part}
 
 
 @step("six routes")
 def setup_routes_step():
+    if device.sdk >= 33:   # else InterMux asks for it over the page
+        sh(f"pm grant {PKG} android.permission.POST_NOTIFICATIONS")
     start()
     setup_routes()
     go_routes()
-    if device.sdk >= 33:
-        sh(f"pm grant {PKG} android.permission.POST_NOTIFICATIONS")
 
 
 def main():
     global run, device
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--apk", required=True)
-    p.add_argument("--look", choices=("intermux", "material", "both"), default="intermux")
+    p.add_argument("--look", choices=("intermux", "material"), default="intermux")
     p.add_argument("--device", choices=("phone", "tablet"), default="phone")
+    p.add_argument("--part", choices=tuple(PARTS), required=True, help="the parts do not depend on each other: run them at the same time")
     p.add_argument("--out", default="screens-out")
     p.add_argument("--minutes", type=float, default=15)
     p.add_argument("--strict", action="store_true", help="fail when any check is not met")
     a = p.parse_args()
     device = Device()
     device.tablet = a.device == "tablet"
-    run = Run(a.out, f"Screens: {a.device}, {a.look}", a.minutes)
-    looks = ["intermux", "material"] if a.look == "both" else [a.look]
+    run = Run(a.out, f"Screens: {a.device}, {a.look}, {a.part}", a.minutes)
     try:
         prepare(a.apk)
-        if device.tablet:
-            tablet(looks)
-        else:
-            phone(looks[0])
+        PARTS[a.part](a.look)
     finally:
         run.step_name = "end"
         run.crash_check()
