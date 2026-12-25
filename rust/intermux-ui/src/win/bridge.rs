@@ -1404,6 +1404,7 @@ fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> Option<()> {
 }
 
 pub fn run() -> u8 {
+    super::keep_std_handles();
     let log = Log::new(paths::bridge_log());
     let Some(sid) = token::current_user_sid() else {
         log.line("cannot read the user's SID");

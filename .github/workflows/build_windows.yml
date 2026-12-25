@@ -13,6 +13,11 @@ on:
     tags: ["windows-v*"]
   workflow_dispatch:
 
+# A newer push to a ci-* branch cancels the older run; every other run is on its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/heads/ci-') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/ci-') }}
+
 permissions:
   contents: read
 
@@ -151,7 +156,38 @@ jobs:
 
           # For the uninstall step: a running tray, and what "Start at sign-in" writes.
           $null = Start-Tray
-          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "InterMux tray" -Value "`"$exe`" --tray"
+          $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          if (-not (Test-Path $run)) { $null = New-Item $run -Force }   # a fresh profile has no such key
+          Set-ItemProperty $run -Name "InterMux tray" -Value "`"$exe`" --tray"
+
+      # The window waits for its bridge's output to end. A tray that the bridge started again after
+      # setup must not hold that pipe open.
+      - name: Smoke test, the bridge closes while the tray it started runs on
+        shell: pwsh
+        run: |
+          function Get-Tray { Get-CimInstance Win32_Process -Filter "Name='InterMux.exe'" | Where-Object CommandLine -Match '--tray' }
+          $before = @(Get-Tray)
+          if ($before.Count -ne 1) { throw "expected one running tray, found $($before.Count)" }
+          $info = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path ./dist/InterMux.exe).Path, "--bridge")
+          $info.UseShellExecute = $false
+          $info.RedirectStandardInput = $true
+          $info.RedirectStandardOutput = $true
+          $bridge = [System.Diagnostics.Process]::Start($info)
+          $bridge.StandardInput.WriteLine('{"v":1,"id":1,"op":"setup_engine","args":{}}')
+          $bridge.StandardInput.Flush()
+          do {
+            $read = $bridge.StandardOutput.ReadLineAsync()
+            if (-not $read.Wait(180000)) { throw "the bridge did not answer" }
+            if ($null -eq $read.Result) { throw "the bridge closed without an answer" }
+            Write-Host $read.Result
+          } until ($read.Result -match '"id":\s*1\b')
+          if ($read.Result -notmatch '"result"') { throw "setup through the bridge failed" }
+          Start-Sleep -Seconds 3
+          $after = @(Get-Tray)
+          if ($after.Count -ne 1 -or $after[0].ProcessId -eq $before[0].ProcessId) { throw "setup did not start the tray again" }
+          $bridge.StandardInput.Close()
+          if (-not $bridge.WaitForExit(15000)) { throw "the bridge did not exit" }
+          if (-not $bridge.StandardOutput.ReadToEndAsync().Wait(5000)) { throw "the tray holds the bridge's output open" }
 
       - name: Smoke test, uninstall removes the service and the tray
         shell: pwsh
