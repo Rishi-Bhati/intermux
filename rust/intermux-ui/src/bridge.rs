@@ -94,7 +94,11 @@ impl Connection {
         let mut child = bridge_command()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(if cfg!(windows) { Stdio::null() } else { Stdio::inherit() })
+            .stderr(if cfg!(windows) {
+                Stdio::null()
+            } else {
+                Stdio::inherit()
+            })
             .spawn()?;
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
@@ -401,6 +405,9 @@ mod tests {
         let Message::Failure { error, .. } = replies.recv().unwrap() else {
             panic!("expected a failure");
         };
-        assert_eq!((error.code.as_str(), error.message.as_str()), ("", "Old peer"));
+        assert_eq!(
+            (error.code.as_str(), error.message.as_str()),
+            ("", "Old peer")
+        );
     }
 }

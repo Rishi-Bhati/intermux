@@ -32,7 +32,12 @@ pub(super) fn sections(windows: bool) -> Vec<Section> {
     if !windows {
         list.push(Section::Authorization);
     }
-    list.extend([Section::Recovery, Section::Diagnostics, Section::Updates, Section::About]);
+    list.extend([
+        Section::Recovery,
+        Section::Diagnostics,
+        Section::Updates,
+        Section::About,
+    ]);
     list
 }
 
@@ -208,12 +213,11 @@ pub(super) fn switch_row(
     enabled: bool,
     action: impl Fn(&mut State) + 'static,
 ) -> El {
-    let surface = setting_row(key, title, hint, enabled, track(on, enabled)).hover(ink(if enabled {
-        HOVER
-    } else {
-        PANEL
-    }));
-    let item = pressable(surface, title, enabled).role("switch").checked(on);
+    let surface = setting_row(key, title, hint, enabled, track(on, enabled))
+        .hover(ink(if enabled { HOVER } else { PANEL }));
+    let item = pressable(surface, title, enabled)
+        .role("switch")
+        .checked(on);
     if enabled {
         item.on_press_tx(move |state: &mut State, tx| {
             tx.instant();
@@ -306,7 +310,12 @@ fn quiet_row(message: &str, color: &str) -> El {
         .px(14.0)
         .py(10.0)
         .center_y()
-        .child(copy(message, 13.0, 450.0, color).wrap().min_w(0.0).grow(1.0))
+        .child(
+            copy(message, 13.0, 450.0, color)
+                .wrap()
+                .min_w(0.0)
+                .grow(1.0),
+        )
 }
 
 /// Panel rows separated by rules.
@@ -381,7 +390,10 @@ fn saved_routes(state: &State, enabled: bool) -> El {
             known && reconnect_on_move,
             ready,
             move |s| {
-                s.request("set_settings", json!({"reconnect_on_move": !reconnect_on_move}));
+                s.request(
+                    "set_settings",
+                    json!({"reconnect_on_move": !reconnect_on_move}),
+                );
                 if let Some(settings) = s.snapshot.as_mut().and_then(|s| s.settings.as_mut()) {
                     settings.reconnect_on_move = !reconnect_on_move;
                 }
@@ -395,7 +407,11 @@ fn saved_routes(state: &State, enabled: bool) -> El {
         ));
     }
     let meta = supported.then(|| {
-        let saved = state.bindings().iter().filter(|b: &&Binding| b.restore).count();
+        let saved = state
+            .bindings()
+            .iter()
+            .filter(|b: &&Binding| b.restore)
+            .count();
         format!("{saved} saved")
     });
     section_block(
@@ -498,7 +514,10 @@ fn recently_removed(state: &State, enabled: bool) -> El {
         "recently-removed",
         "Recently removed",
         meta,
-        rows(panel().w_full().clip_rounded(7.0).key("removed-table"), items),
+        rows(
+            panel().w_full().clip_rounded(7.0).key("removed-table"),
+            items,
+        ),
     )
 }
 
@@ -614,9 +633,15 @@ fn diagnostics(state: &State, enabled: bool) -> El {
             row()
                 .gap(8.0)
                 .flex_wrap()
-                .child(button("save-report", "Save report", Button::Quiet, enabled, |s| {
-                    s.request("save_report", json!({}));
-                }))
+                .child(button(
+                    "save-report",
+                    "Save report",
+                    Button::Quiet,
+                    enabled,
+                    |s| {
+                        s.request("save_report", json!({}));
+                    },
+                ))
                 .child(button(
                     "report-portal",
                     "Open reporting portal",
@@ -714,7 +739,14 @@ pub(super) fn settings_page(state: &State) -> El {
         .w(SIDE)
         .gap(19.0)
         .children(list.iter().filter(|s| side(s)).map(|s| build(*s)));
-    page.child(row().w_full().gap(19.0).items_start().child(main).child(aside))
+    page.child(
+        row()
+            .w_full()
+            .gap(19.0)
+            .items_start()
+            .child(main)
+            .child(aside),
+    )
 }
 
 // ---- demo scenes --------------------------------------------------------------------------
@@ -852,7 +884,10 @@ mod tests {
         assert_eq!(removed_text(now - 3599.0, now), "removed 59 min ago");
         assert_eq!(removed_text(now - 7300.0, now), "removed 2 h ago");
         assert_eq!(removed_text(now - 90_000.0, now), "removed 1 day ago");
-        assert_eq!(removed_text(now - 3.0 * 86_400.0, now), "removed 3 days ago");
+        assert_eq!(
+            removed_text(now - 3.0 * 86_400.0, now),
+            "removed 3 days ago"
+        );
         assert_eq!(removed_text(0.0, now), "removed earlier");
         assert_eq!(removed_text(f64::NAN, now), "removed earlier");
     }
@@ -897,7 +932,10 @@ mod tests {
         };
         let rows = about_rows(Some(&snapshot), false);
         assert_eq!(rows[1].1, "Windows");
-        assert_eq!((rows[2].0, rows[2].1.as_str()), ("Engine", "Running · 3.0.0"));
+        assert_eq!(
+            (rows[2].0, rows[2].1.as_str()),
+            ("Engine", "Running · 3.0.0")
+        );
     }
 
     #[test]
@@ -910,8 +948,14 @@ mod tests {
         };
         assert_eq!(engine_text(&engine(false, false, true)).0, "Not set up");
         assert_eq!(engine_text(&engine(true, false, true)).0, "Update needed");
-        assert_eq!(engine_text(&engine(true, true, false)), ("Running".into(), GREEN));
-        assert_eq!(engine_text(&engine(true, false, false)), ("Stopped".into(), AMBER));
+        assert_eq!(
+            engine_text(&engine(true, true, false)),
+            ("Running".into(), GREEN)
+        );
+        assert_eq!(
+            engine_text(&engine(true, false, false)),
+            ("Stopped".into(), AMBER)
+        );
     }
 
     fn runtime(state: State, width: f32) -> Runtime<State> {
@@ -972,16 +1016,36 @@ mod tests {
         let (mut runtime, requests) = live(scene_linux);
         click(&mut runtime, "setting-auto-restore");
         let sent = requests_of(&requests);
-        let set = sent.iter().find(|r| r.op == "set_settings").expect("settings sent");
+        let set = sent
+            .iter()
+            .find(|r| r.op == "set_settings")
+            .expect("settings sent");
         assert_eq!(set.args, json!({"auto_restore": false}));
         click(&mut runtime, "setting-reconnect-on-move");
         let sent = requests_of(&requests);
-        let set = sent.iter().rev().find(|r| r.op == "set_settings").expect("settings sent");
+        let set = sent
+            .iter()
+            .rev()
+            .find(|r| r.op == "set_settings")
+            .expect("settings sent");
         assert_eq!(set.args, json!({"reconnect_on_move": false}));
-        assert!(!runtime.state.snapshot.as_ref().unwrap().settings.as_ref().unwrap().reconnect_on_move);
+        assert!(
+            !runtime
+                .state
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .settings
+                .as_ref()
+                .unwrap()
+                .reconnect_on_move
+        );
         click(&mut runtime, "setting-route-on-start");
         let sent = requests_of(&requests);
-        let set = sent.iter().find(|r| r.op == "set_settings").expect("settings sent");
+        let set = sent
+            .iter()
+            .find(|r| r.op == "set_settings")
+            .expect("settings sent");
         assert_eq!(set.args, json!({"route_on_start": true}));
     }
 
@@ -991,12 +1055,24 @@ mod tests {
         assert!(texts(&runtime).contains("removed 5 min ago"));
         click(&mut runtime, "restore-removed-0");
         let sent = requests_of(&requests);
-        let restore = sent.iter().find(|r| r.op == "restore_route").expect("restore sent");
-        assert_eq!(restore.args, json!({"iface": "enp3s0", "app": "/usr/bin/steam"}));
+        let restore = sent
+            .iter()
+            .find(|r| r.op == "restore_route")
+            .expect("restore sent");
+        assert_eq!(
+            restore.args,
+            json!({"iface": "enp3s0", "app": "/usr/bin/steam"})
+        );
         click(&mut runtime, "forget-removed-2");
         let sent = requests_of(&requests);
-        let forget = sent.iter().find(|r| r.op == "forget_route").expect("forget sent");
-        assert_eq!(forget.args, json!({"iface": "wlan0", "app": "/usr/bin/vlc"}));
+        let forget = sent
+            .iter()
+            .find(|r| r.op == "forget_route")
+            .expect("forget sent");
+        assert_eq!(
+            forget.args,
+            json!({"iface": "wlan0", "app": "/usr/bin/vlc"})
+        );
     }
 
     #[test]
@@ -1019,7 +1095,10 @@ mod tests {
         click(&mut runtime, "recover-routes");
         click(&mut runtime, "save-report");
         click(&mut runtime, "change-passwordless");
-        let ops: Vec<_> = requests_of(&requests).into_iter().map(|r| (r.op, r.args)).collect();
+        let ops: Vec<_> = requests_of(&requests)
+            .into_iter()
+            .map(|r| (r.op, r.args))
+            .collect();
         assert!(ops.contains(&("reconnect".into(), json!({}))));
         assert!(ops.contains(&("save_report".into(), json!({}))));
         assert!(ops.contains(&("passwordless".into(), json!({"on": true}))));
@@ -1049,7 +1128,12 @@ mod tests {
     fn without_a_snapshot_every_control_is_disabled() {
         let (mut runtime, requests) = live(scene_loading);
         assert!(runtime.find("settings-waiting").is_some());
-        for key in ["setting-auto-restore", "recover-routes", "reset-routes", "save-report"] {
+        for key in [
+            "setting-auto-restore",
+            "recover-routes",
+            "reset-routes",
+            "save-report",
+        ] {
             click(&mut runtime, key);
         }
         assert!(requests_of(&requests).is_empty());

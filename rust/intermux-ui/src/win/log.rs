@@ -23,7 +23,11 @@ impl Log {
     }
 
     pub fn line(&self, text: &str) {
-        let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&self.path) else {
+        let Ok(mut file) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        else {
             return;
         };
         let secs = std::time::SystemTime::now()

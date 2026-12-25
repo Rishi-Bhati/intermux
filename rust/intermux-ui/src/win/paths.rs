@@ -26,19 +26,35 @@ fn or_env(folder: Option<PathBuf>, variable: &str, fallback: &str) -> PathBuf {
 }
 
 pub fn program_files() -> PathBuf {
-    or_env(known_folder(&FOLDERID_ProgramFiles), "ProgramFiles", r"C:\Program Files")
+    or_env(
+        known_folder(&FOLDERID_ProgramFiles),
+        "ProgramFiles",
+        r"C:\Program Files",
+    )
 }
 
 pub fn program_data() -> PathBuf {
-    or_env(known_folder(&FOLDERID_ProgramData), "ProgramData", r"C:\ProgramData")
+    or_env(
+        known_folder(&FOLDERID_ProgramData),
+        "ProgramData",
+        r"C:\ProgramData",
+    )
 }
 
 pub fn local_app_data() -> PathBuf {
-    or_env(known_folder(&FOLDERID_LocalAppData), "LOCALAPPDATA", r"C:\Users\Default\AppData\Local")
+    or_env(
+        known_folder(&FOLDERID_LocalAppData),
+        "LOCALAPPDATA",
+        r"C:\Users\Default\AppData\Local",
+    )
 }
 
 pub fn roaming_app_data() -> PathBuf {
-    or_env(known_folder(&FOLDERID_RoamingAppData), "APPDATA", r"C:\Users\Default\AppData\Roaming")
+    or_env(
+        known_folder(&FOLDERID_RoamingAppData),
+        "APPDATA",
+        r"C:\Users\Default\AppData\Roaming",
+    )
 }
 
 /// `%ProgramFiles%\InterMux`
@@ -114,7 +130,11 @@ pub fn tray_shortcut() -> PathBuf {
 
 /// The folders searched for Start menu shortcuts.
 pub fn start_menu_dirs() -> Vec<PathBuf> {
-    let programs = |base: PathBuf| base.join("Microsoft").join("Windows").join("Start Menu").join("Programs");
+    let programs = |base: PathBuf| {
+        base.join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs")
+    };
     vec![programs(program_data()), programs(roaming_app_data())]
 }
-

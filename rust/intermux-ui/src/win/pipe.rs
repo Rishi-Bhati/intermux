@@ -1,7 +1,9 @@
 //! A client of the engine's all-users named pipe: one request per connection.
 
 use super::wide;
-use crate::wincore::engine_api::{CLIENT_ACCESS, MAX_REPLY, PIPE_NAME, parse_response, request_line};
+use crate::wincore::engine_api::{
+    CLIENT_ACCESS, MAX_REPLY, PIPE_NAME, parse_response, request_line,
+};
 use crate::wincore::protocol::BridgeError;
 use serde_json::Value;
 use std::fs::File;
@@ -49,7 +51,9 @@ fn open() -> Result<File, BridgeError> {
                 return Err(unavailable("The InterMux engine is not running."));
             }
             Err(error) => {
-                return Err(unavailable(&format!("Could not reach the InterMux engine: {error}")));
+                return Err(unavailable(&format!(
+                    "Could not reach the InterMux engine: {error}"
+                )));
             }
         }
     }
@@ -59,8 +63,11 @@ fn open() -> Result<File, BridgeError> {
 /// Sends `action` and returns the reply's data, or the engine's error.
 pub fn call(action: &str, params: Value) -> Result<Value, BridgeError> {
     let mut pipe = open()?;
-    pipe.write_all(&request_line(action, params))
-        .map_err(|e| unavailable(&format!("The InterMux engine did not accept the request: {e}")))?;
+    pipe.write_all(&request_line(action, params)).map_err(|e| {
+        unavailable(&format!(
+            "The InterMux engine did not accept the request: {e}"
+        ))
+    })?;
     let mut line = Vec::new();
     BufReader::new(Read::by_ref(&mut pipe).take(MAX_REPLY as u64 + 1))
         .read_until(b'\n', &mut line)
