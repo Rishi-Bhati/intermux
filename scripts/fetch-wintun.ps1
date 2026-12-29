@@ -90,7 +90,20 @@ try {
     Assert-WintunValid -DllPath $srcDll -ExpectedHash $expectedHash
     New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
     Copy-Item -LiteralPath $srcDll -Destination $destDll -Force
-    Write-Host "Verified and installed Wintun 0.14.1 ($Arch) to $destDll"
+
+    # Extract Wintun's licence file from the official archive (fail loudly if missing).
+    $licFiles = Get-ChildItem -LiteralPath $extractDir -Recurse -File | Where-Object {
+        $_.Name -match '^(LICENSE|LICENCE|COPYING)([._-].*)?$'
+    }
+    if (-not $licFiles) {
+        throw "No licence file found in wintun-0.14.1.zip"
+    }
+    $licText = ($licFiles | Sort-Object FullName | ForEach-Object {
+        Get-Content -LiteralPath $_.FullName -Raw
+    }) -join "`n`n"
+    $destLic = Join-Path $OutDir "wintun-LICENSE.txt"
+    Set-Content -LiteralPath $destLic -Value $licText -Encoding UTF8 -NoNewline
+    Write-Host "Verified and installed Wintun 0.14.1 ($Arch) to $destDll (licence: $destLic)"
 } finally {
     Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
 }

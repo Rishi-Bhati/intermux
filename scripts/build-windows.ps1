@@ -44,10 +44,26 @@ try {
     Pop-Location
 }
 
-# 3. The executable, carrying both files.
+# 3. Third-party notices (embedded compressed in InterMux.exe, written beside it on --setup).
+$wintunLic = Join-Path $work "wintun-LICENSE.txt"
+if (-not (Test-Path -LiteralPath $wintunLic)) { throw "wintun-LICENSE.txt was not extracted" }
+$noticesMd = Join-Path $work "THIRD_PARTY_NOTICES.md"
+$noticesGz = Join-Path $work "THIRD_PARTY_NOTICES.md.gz"
+Invoke-Native "make-notices" {
+    python3 (Join-Path $PSScriptRoot "make-notices.py") `
+        --platform windows `
+        --repo $root `
+        --go-dir (Join-Path $root "windows\engine") `
+        --wintun-license $wintunLic `
+        --out $noticesMd `
+        --gzip-out $noticesGz
+}
+
+# 4. The executable, carrying engine, wintun.dll, and compressed notices.
 $env:INTERMUX_ENGINE_EXE = $engine
 $env:INTERMUX_ENGINE_VERSION = $version
 $env:INTERMUX_WINTUN_DLL = Join-Path $work "wintun.dll"
+$env:INTERMUX_NOTICES_GZ = $noticesGz
 Push-Location (Join-Path $root "rust\intermux-ui")
 try {
     Invoke-Native "cargo build" { cargo build --release --locked }

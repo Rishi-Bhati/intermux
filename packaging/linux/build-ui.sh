@@ -28,7 +28,14 @@ if command -v rustup >/dev/null 2>&1 && rustup run 1.100.0 cargo --version >/dev
 else
     set -- cargo
 fi
-if ! "$@" build --release --locked --manifest-path rust/intermux-ui/Cargo.toml --target-dir "$target"; then
+notices_gz="$target/THIRD_PARTY_NOTICES.md.gz"
+mkdir -p "$target" "$bundle/licenses"
+python3 scripts/make-notices.py \
+    --platform linux \
+    --linux-bundle-dir "$bundle" \
+    --out "$bundle/licenses/THIRD_PARTY_NOTICES.md" \
+    --gzip-out "$notices_gz"
+if ! INTERMUX_NOTICES_GZ="$notices_gz" "$@" build --release --locked --manifest-path rust/intermux-ui/Cargo.toml --target-dir "$target"; then
     if [ "$mode" = 1 ]; then
         exit 1
     fi
@@ -37,6 +44,3 @@ if ! "$@" build --release --locked --manifest-path rust/intermux-ui/Cargo.toml -
     exit 0
 fi
 install -m 0755 "$target/release/intermux-ui" "$bundle/intermux-ui"
-for license in rust/intermux-ui/fonts/*-OFL.txt; do
-    install -Dm644 "$license" "$bundle/licenses/${license##*/}"
-done

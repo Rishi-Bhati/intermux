@@ -396,6 +396,10 @@ install_files() {
         "$ICON_DIR/intermux.svg"
     install -Dm644 "$SCRIPT_DIR/packaging/linux/intermux.metainfo.xml" \
         "$META_DIR/org.intermux.InterMux.metainfo.xml"
+    if [ -f "$src/licenses/THIRD_PARTY_NOTICES.md" ]; then
+        install -Dm644 "$src/licenses/THIRD_PARTY_NOTICES.md" \
+            "/usr/share/licenses/intermux/THIRD_PARTY_NOTICES.md"
+    fi
     ok "Installed polkit policy, desktop entry, icon and metainfo"
 
     # Routing is reset automatically when a routed app exits: the watcher runs `intermux watch` as root.

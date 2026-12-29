@@ -7,7 +7,7 @@ Contents
                                 systemd watcher unit and preset
   install.sh, uninstall.sh      system-wide installer and remover
   dist/intermux.sha256          SHA-256 of the bundle tree (checked by install.sh)
-  README.md, license
+  README.md, license, THIRD_PARTY_NOTICES.md
 
 Install (as root, after unpacking the tarball as root so the files are
 root-owned, e.g. "sudo tar -xzf ..."):

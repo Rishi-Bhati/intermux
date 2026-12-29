@@ -87,6 +87,7 @@ fi
 %install
 install -d %{buildroot}/usr/lib/intermux
 cp -a dist/intermux/. %{buildroot}/usr/lib/intermux/
+cp dist/intermux/licenses/THIRD_PARTY_NOTICES.md THIRD_PARTY_NOTICES.md
 chmod -R a+rX %{buildroot}/usr/lib/intermux
 chmod 755 %{buildroot}/usr/lib/intermux/intermux
 install -Dm755 packaging/linux/intermux-passwordless %{buildroot}/usr/lib/intermux/intermux-passwordless
@@ -143,7 +144,7 @@ fi
 /usr/bin/gtk-update-icon-cache -q -t -f %{_datadir}/icons/hicolor >/dev/null 2>&1 || :
 
 %files
-%license license
+%license license THIRD_PARTY_NOTICES.md
 /usr/lib/intermux/
 %{_bindir}/intermux
 %{_datadir}/polkit-1/actions/org.intermux.policy

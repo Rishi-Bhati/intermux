@@ -45,6 +45,8 @@ override_dh_auto_install:
 		debian/intermux/usr/share/icons/hicolor/scalable/apps/intermux.svg
 	install -Dm644 packaging/linux/intermux.metainfo.xml \
 		debian/intermux/usr/share/metainfo/org.intermux.InterMux.metainfo.xml
+	install -Dm644 $(BUNDLE_DIST)/intermux/licenses/THIRD_PARTY_NOTICES.md \
+		debian/intermux/usr/share/doc/intermux/THIRD_PARTY_NOTICES.md
 	# Watcher that resets routing when routed apps exit; dh_installsystemd enables it.
 	install -Dm644 packaging/linux/intermux-watch.service \
 		debian/intermux/usr/lib/systemd/system/intermux-watch.service
