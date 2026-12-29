@@ -61,54 +61,69 @@ pub const SCENES: &[Scene] = &[
     ),
 ];
 
-const DEMO_APPS: &[(&str, &str, &str, &[u8])] = &[
+/// Drawn-in-code SVG tiles for the demo scenes (no third-party app logos in shipped binaries).
+const DEMO_APPS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Firefox",
         "/usr/lib/firefox/firefox",
         "Web browser",
-        include_bytes!("../../assets/demo-icons/firefox.png"),
+        "#D95D2B",
+        "<path d=\"M23 18h20v6H30v6h11v6H30v12h-7z\" fill=\"#fff\"/>",
     ),
     (
         "qBittorrent",
         "/usr/bin/qbittorrent",
         "Download and manage torrents",
-        include_bytes!("../../assets/demo-icons/qbittorrent.png"),
+        "#2D72B8",
+        "<path d=\"M32 16a15 15 0 1 0 0 30 15 15 0 0 0 0-30zm0 6.5a8.5 8.5 0 1 1 0 17 8.5 8.5 0 0 1 0-17z\" fill=\"#fff\"/><rect x=\"36\" y=\"36\" width=\"11\" height=\"6\" rx=\"3\" transform=\"rotate(45 36 36)\" fill=\"#fff\"/>",
     ),
     (
         "Zoom",
         "/opt/zoom/zoom",
         "Video meetings",
-        include_bytes!("../../assets/demo-icons/zoom.png"),
+        "#2B6CB0",
+        "<path d=\"M20 18h24v5.5L28 40h16v6H20v-5.5L36 24H20z\" fill=\"#fff\"/>",
     ),
     (
         "Visual Studio Code",
         "/usr/share/code/code",
         "Source code editor",
-        include_bytes!("../../assets/demo-icons/code.png"),
+        "#1E78B4",
+        "<path d=\"M44 22.5a11.5 11.5 0 1 0 0 19v-6.8a6 6 0 1 1 0-5.4z\" fill=\"#fff\"/>",
     ),
     (
         "Spotify",
         "/usr/bin/spotify",
         "Music and podcasts",
-        include_bytes!("../../assets/demo-icons/spotify.png"),
+        "#1E9B55",
+        "<path d=\"M41 21c-2.5-2.1-5.8-3.2-9.5-3.2-6 0-10.5 3.3-10.5 8.2 0 4.5 3.2 6.8 9.2 8.1 4.5 1 6 2 6 3.7 0 2-2.1 3.3-5.2 3.3-3.1 0-5.8-1.1-8.2-3.2l-3.4 4.6c2.8 2.5 6.8 3.9 11.5 3.9 6.8 0 11.4-3.5 11.4-8.8 0-4.7-3.1-7-9.2-8.4-4.5-1-6-1.9-6-3.5 0-1.6 1.6-2.7 4.4-2.7 2.4 0 4.5.7 6.3 2.1z\" fill=\"#fff\"/>",
     ),
     (
         "VLC",
         "/usr/bin/vlc",
         "Media player",
-        include_bytes!("../../assets/demo-icons/vlc.png"),
+        "#CC6418",
+        "<path d=\"M19 18h7.5l5.5 20.5L37.5 18H45L35.4 46h-6.8z\" fill=\"#fff\"/>",
     ),
     (
         "Steam",
         "/usr/bin/steam",
         "Games and downloads",
-        include_bytes!("../../assets/demo-icons/steam.png"),
+        "#2C4A70",
+        "<path d=\"M45 31H32v5.8h6.7c-.8 2.7-3.3 4.3-6.6 4.3-5 0-8.6-3.7-8.6-9.1s3.6-9.1 8.5-9.1c3.2 0 5.6 1.4 6.9 3.6l5.6-3.2C42.2 19.2 37.7 17 31.9 17 23.1 17 16.8 23.2 16.8 32s6.3 15 15.1 15c8.4 0 13.7-5.5 13.7-14.2 0-.6 0-1.2-.1-1.8z\" fill=\"#fff\"/>",
     ),
 ];
 
+fn demo_tile_svg(bg: &str, glyph: &str) -> String {
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"><rect width=\"64\" height=\"64\" rx=\"14\" fill=\"{bg}\"/>{glyph}</svg>"
+    )
+}
+
 pub(crate) fn load_demo_icons(state: &mut State, cache: &rune::ImageCache) {
-    for &(_, path, _, bytes) in DEMO_APPS {
-        let image = cache.load(bytes);
+    for &(_, path, _, bg, glyph) in DEMO_APPS {
+        let svg = demo_tile_svg(bg, glyph);
+        let image = cache.svg(svg.into_bytes(), 32.0, 2.0);
         let _ = image.wait();
         state.icons.insert(path.into(), image);
     }
@@ -127,7 +142,7 @@ pub(super) fn dashboard(s: &mut State) {
     s.apps_only = true;
     s.apps = DEMO_APPS
         .iter()
-        .map(|&(name, path, description, _)| App {
+        .map(|&(name, path, description, _, _)| App {
             name: name.into(),
             path: path.into(),
             description: description.into(),
@@ -1082,5 +1097,49 @@ mod tests {
         runtime.frame(1.0 / 60.0);
         runtime.pointer_up(x, y);
         runtime.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn demo_icons_are_drawn_in_code_with_no_third_party_png_assets() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(
+            !manifest.join("assets/demo-icons").exists(),
+            "assets/demo-icons must not exist"
+        );
+        fn scan_dir(dir: &std::path::Path) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    scan_dir(&path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                assert!(
+                    !text.contains("demo-icons"),
+                    "{} references demo-icons",
+                    path.display()
+                );
+                for ext in [".png\"", ".jpg\"", ".jpeg\"", ".webp\"", ".gif\""] {
+                    assert!(
+                        !(text.contains("include_bytes!") && text.contains(ext)),
+                        "{} embeds a raster image ({ext})",
+                        path.display()
+                    );
+                }
+            }
+        }
+        scan_dir(&manifest.join("src"));
+
+        let mut state = State::default();
+        let cache = rune::ImageCache::new(rune::Waker::noop());
+        load_demo_icons(&mut state, &cache);
+        assert_eq!(state.icons.len(), DEMO_APPS.len());
+        for &(_, path, _, _, _) in DEMO_APPS {
+            let img = state.icons.get(path).expect("demo icon present");
+            assert!(img.is_ready(), "demo icon {path} ready");
+        }
     }
 }

@@ -94,6 +94,11 @@ jobs:
       - name: Set up Rune toolchain
         run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
 
+      - name: Reject bundled third-party demo icons
+        run: |
+          test ! -e rust/intermux-ui/assets/demo-icons || { echo "rust/intermux-ui/assets/demo-icons must not exist" >&2; exit 1; }
+          ! git grep -nE 'include_bytes!.*\.(png|jpg|jpeg|webp|gif)"|demo-icons' -- 'rust/intermux-ui/src/'
+
       - name: Check formatting
         run: cargo +1.100.0 fmt --manifest-path rust/intermux-ui/Cargo.toml --check
 
