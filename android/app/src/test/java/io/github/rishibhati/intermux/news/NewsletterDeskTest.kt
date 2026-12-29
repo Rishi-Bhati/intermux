@@ -5,6 +5,7 @@ import com.bydel.client.BydelHttpException
 import com.bydel.client.BydelHttpRequest
 import com.bydel.client.BydelHttpResponse
 import com.bydel.client.MemoryStorage
+import io.github.rishibhati.intermux.update.UpdateState
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -322,5 +323,36 @@ class NewsletterDeskTest {
         for (bad in listOf("", "you", "you@", "@example.com", "you@example", "a b@example.com", "a@b@c.com", "a@.com", "a@b."))
             assertFalse(bad, NewsRules.plausibleEmail(bad))
         assertNull(desk().update().error)
+    }
+
+    @Test
+    fun offerWaitsWhileUpdateNoticeIsShowingThenAppearsOnceDismissed() {
+        val manifest = """{"schema":1,"channels":{"stable":{"version":"9.9.0","notes_url":"https://intermux.me/releases","platforms":{"android":{}}}}}"""
+        val withNotice = UpdateState(checkOnOpen = true, manifest = manifest)
+        val update = withNotice.found("3.0.0-beta.2.1", 30)!!
+        assertTrue(withNotice.announces(update))
+
+        say(200, """{"ok":true,"project":{"public_signup":true}}""")
+        val desk = desk()
+        assertTrue(desk.refresh(false).mayAsk)
+
+        // While the update notice is showing, the routes screen is not quiet: no offer, no showing counted.
+        var askedRelease: String? = null
+        val canOffer = { notices: UpdateState ->
+            val showing = notices.found("3.0.0-beta.2.1", 30)?.let { notices.announces(it) } == true
+            NewsRules.quiet(onRoutes = true, busy = false, updateNotice = showing) &&
+                NewsRules.ready(NewsRules.FIRST_OPEN, routed = true, stage = Stage.OFF, asked = askedRelease, version = "3.0.0-beta.2.1")
+        }
+        assertFalse(canOffer(withNotice))
+        assertEquals(0, JSONObject(storage.snapshot()!!).optInt("ask_count"))
+
+        // Dismissed by skipping the version or turning off update checks: the offer appears and counts as its first showing.
+        for (dismissed in listOf(withNotice.copy(skipped = update.key), withNotice.copy(checkOnOpen = false))) {
+            assertTrue(canOffer(dismissed))
+        }
+        assertTrue(desk.update().mayAsk)
+        askedRelease = NewsRules.release("3.0.0-beta.2.1")
+        desk.shown()
+        assertEquals(1, JSONObject(storage.snapshot()!!).getInt("ask_count"))
     }
 }
