@@ -269,7 +269,7 @@ fn sha256_hex(input: &[u8]) -> String {
         data.push(0);
     }
     data.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in data.chunks_exact(64) {
+    for chunk in data.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -566,6 +566,8 @@ impl Desk {
     }
 
     fn client(url: &str, storage: &Arc<dyn Storage>, http: &Arc<dyn HttpClient>) -> Bydel {
+        // `Desk` and its `HttpClient` stay on the single newsletter thread.
+        #[allow(clippy::arc_with_non_send_sync)]
         let safe_http: Arc<dyn HttpClient> = Arc::new(SafeHttp(Arc::clone(http)));
         Bydel::builder()
             .project_url(url)
@@ -3017,8 +3019,8 @@ mod tests {
         let d1 = backoff_delay(1, 123);
         let d20 = backoff_delay(20, 123);
         assert!((UNSUB_MIN_DELAY..=UNSUB_MAX_DELAY).contains(&d0));
-        assert!(d1 >= 100 && d1 <= 140);
-        assert!(d20 >= (UNSUB_MAX_DELAY * 85) / 100 && d20 <= UNSUB_MAX_DELAY);
+        assert!((100..=140).contains(&d1));
+        assert!(((UNSUB_MAX_DELAY * 85) / 100..=UNSUB_MAX_DELAY).contains(&d20));
         assert_eq!(parse_retry_after(Some("5")), Some(UNSUB_MIN_DELAY));
         assert_eq!(parse_retry_after(Some("999999")), Some(UNSUB_MAX_DELAY));
         assert_eq!(parse_retry_after(Some("not-a-number")), None);
