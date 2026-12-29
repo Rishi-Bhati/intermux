@@ -19,7 +19,7 @@ import (
 )
 
 // Version is the engine version (the same as the Windows engine's; a test keeps them equal).
-const Version = "3.0.0-beta.2.1"
+const Version = "3.0.0-rc.1"
 
 // Log levels passed to Platform.Log (android.util.Log priorities).
 const (
