@@ -236,14 +236,15 @@ class State:
     skipped: str = ""
     manifest: str = ""  # the last valid update file, as received
 
-    def offer(self, current: str = VERSION) -> Optional[Offer]:
+    def offer(self, current: Optional[str] = None) -> Optional[Offer]:
         """The newer version in the last answer; read as strictly as an answer from the network."""
+        current = VERSION if current is None else current
         try:
             return pick(parse_manifest(self.manifest.encode("utf-8")), PLATFORM, current, self.include_beta)
         except ValueError:
             return None
 
-    def notice(self, current: str = VERSION) -> Optional[Offer]:
+    def notice(self, current: Optional[str] = None) -> Optional[Offer]:
         """The offer, unless the user skipped it."""
         offer = self.offer(current)
         return offer if offer is not None and offer.key != self.skipped else None
