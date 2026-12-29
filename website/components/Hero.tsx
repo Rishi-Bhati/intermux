@@ -71,7 +71,7 @@ export default async function Hero() {
 
       <footer className={styles.facts}>
         <span>For Linux</span>
-        <span>Version {VERSION}, beta</span>
+        <span>Version {VERSION}</span>
         <span>GUI and command line</span>
         <span>MIT license</span>
       </footer>

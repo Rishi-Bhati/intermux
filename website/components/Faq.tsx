@@ -29,7 +29,7 @@ export const faqs: Array<{ q: string; a: string }> = [
   },
   {
     q: "Is InterMux a ForceBindIP alternative for Linux?",
-    a: "Yes. Instead of DLL or LD_PRELOAD socket hooks that break on modern multi-process apps or leak DNS, InterMux uses Linux network namespaces or cgroup v2 packet marks to route every connection from an app cleanly. A Windows edition is also in development.",
+    a: "Yes. Instead of DLL or LD_PRELOAD socket hooks that break on modern multi-process apps or leak DNS, InterMux uses Linux network namespaces or cgroup v2 packet marks to route every connection from an app cleanly. Windows and Android editions are also available in 3.0.",
   },
   {
     q: "Can I throttle or limit bandwidth per interface?",

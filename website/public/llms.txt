@@ -1,6 +1,6 @@
 # InterMux
 
-> InterMux is a free, open-source (MIT) per-app network routing and split tunneling manager for Linux (with a Windows edition in development). It lets you bind or move individual desktop applications to Wi-Fi, Ethernet, USB tethering, or VPN interfaces — a kernel-level ForceBindIP alternative for Linux without running apps as root.
+> InterMux is a free, open-source (MIT) per-app network routing and split tunneling manager for Linux, Windows, and Android. It lets you bind or move individual desktop applications to Wi-Fi, Ethernet, USB tethering, or VPN interfaces — a kernel-level ForceBindIP alternative for Linux without running apps as root.
 
 ## Key Links
 
@@ -10,6 +10,7 @@
 - Source Code (GitHub): https://github.com/Rishi-Bhati/intermux
 - Releases: https://github.com/Rishi-Bhati/intermux/releases
 - Linux Quick Install Script: https://intermux.me/install.sh
+- Windows Quick Install Script: https://intermux.me/install.ps1
 
 ## Problems InterMux Solves
 

@@ -35,7 +35,8 @@ Running it again updates to the newest release.
 
 ## `install.ps1` (Windows)
 
-Downloads `InterMux.exe` from the newest release that has one (pre-releases included), checks it against
+Downloads `InterMux.exe` from the newest stable release that has one (falling back to pre-releases if no
+stable release has one, or installing a specific release with `-Version`), checks it against
 the SHA-256 digest GitHub publishes for release assets (when GitHub has one; otherwise it says so and
 skips the check), and installs it per user to
 `%LOCALAPPDATA%\Programs\InterMux` with a Start menu shortcut and an entry in Settings > Apps (which
@@ -44,7 +45,7 @@ background service (the first time, and after an update), and when uninstalling 
 that is refused, nothing is removed.
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.ps1))) -Version 2.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.ps1))) -Version 3.0.0
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.ps1))) -Uninstall
 ```
 

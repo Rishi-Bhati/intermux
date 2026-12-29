@@ -4,15 +4,16 @@
 #
 # A specific release, or uninstall:
 #
-#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.ps1))) -Version 2.0
+#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.ps1))) -Version 3.0.0
 #   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.ps1))) -Uninstall
 #
-# It downloads InterMux.exe from the newest GitHub release that has one, checks
-# its SHA-256 when GitHub publishes a digest for it, puts it in
-# %LOCALAPPDATA%\Programs\InterMux and adds a Start menu shortcut and an
-# "Installed apps" entry. Windows asks for administrator rights only when InterMux
-# sets up its background service (the first time, and after an update), and to
-# remove that service.
+# It downloads InterMux.exe from the newest stable GitHub release that has one
+# (falling back to pre-releases if no stable release has one, or a specific
+# version with -Version), checks its SHA-256 when GitHub publishes a digest for
+# it, puts it in %LOCALAPPDATA%\Programs\InterMux and adds a Start menu shortcut
+# and an "Installed apps" entry. Windows asks for administrator rights only when
+# InterMux sets up its background service (the first time, and after an update),
+# and to remove that service.
 
 param(
     [string]$Version = $env:INTERMUX_VERSION,
@@ -87,11 +88,21 @@ $headers = @{ 'User-Agent' = 'intermux-installer'; 'Accept' = 'application/vnd.g
 Write-Step 'Finding the InterMux release'
 $releases = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$Repo/releases?per_page=50"
 $want = if ($Version) { Get-PlainVersion $Version } else { '' }
-$release = $releases |
+$candidates = $releases |
     Where-Object { -not $_.draft } |
-    Where-Object { $_.assets.name -contains $AssetName } |
-    Where-Object { -not $want -or (Get-PlainVersion $_.tag_name) -eq $want } |
-    Select-Object -First 1
+    Where-Object { $_.assets.name -contains $AssetName }
+if ($want) {
+    $release = $candidates |
+        Where-Object { (Get-PlainVersion $_.tag_name) -eq $want } |
+        Select-Object -First 1
+} else {
+    $release = $candidates |
+        Where-Object { -not $_.prerelease } |
+        Select-Object -First 1
+    if (-not $release) {
+        $release = $candidates | Select-Object -First 1
+    }
+}
 if (-not $release) {
     if ($want) { throw "No release $Version with $AssetName was found. See https://github.com/$Repo/releases" }
     throw "No release with $AssetName was found. See https://github.com/$Repo/releases"

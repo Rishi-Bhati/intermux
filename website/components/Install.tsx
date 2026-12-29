@@ -3,6 +3,7 @@ import {
   INSTALL_COMMAND,
   INSTALL_OPTIONS,
   INSTALLER_SOURCE_URL,
+  LATEST_RELEASE_URL,
   SH_URL,
   SOURCE_STEPS,
   TARBALL,
@@ -72,14 +73,15 @@ export default function Install() {
           </div>
 
           <div className={styles.card}>
-            <h3>
-              On Windows? <span className={styles.pre}>Preview</span>
-            </h3>
+            <h3>On Windows?</h3>
             <div className={styles.winCmd}>
               <InstallCommand command={WINDOWS_COMMAND} label="Copy Windows install command" />
             </div>
             <a href={WINDOWS_URL} className={styles.link}>
               About the Windows edition →
+            </a>
+            <a href={LATEST_RELEASE_URL} className={styles.link}>
+              Android APK on GitHub Releases →
             </a>
           </div>
         </aside>

@@ -166,7 +166,7 @@ export default function DocsPage() {
         </p>
         <div className={styles.meta}>
           <span>Linux</span>
-          <span>Version {VERSION}, beta</span>
+          <span>Version {VERSION}</span>
           <span>CLI and GUI</span>
         </div>
       </div>

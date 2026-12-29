@@ -215,11 +215,24 @@ To install a specific earlier version, pass `--version 2.2.1`.
 
 Windows 10 or 11, x64.
 
-- Download `InterMux.exe` from the [release](https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0). It is a single file and needs no installer.
+Quick install (PowerShell):
+
+```powershell
+irm https://intermux.me/install.ps1 | iex
+```
+
+Or download `InterMux.exe` directly from the [release](https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0). It is a single file and needs no installer.
+
 - Run it, click **Set up InterMux** and accept the administrator prompt once. This installs a background service, InterMux Engine, which captures traffic with a Wintun adapter.
 - The exe is not code-signed yet, so SmartScreen warns. Choose **More info**, then **Run anyway**.
 - Uninstall from **Settings → Apps → InterMux**.
 - For logs and reports, see [Troubleshooting](#troubleshooting).
+
+#### Android (3.0.0)
+
+Android 10 or newer, 64-bit ARM (`arm64-v8a`).
+
+- Download the signed APK and its `.sha256` file from the [release](https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0), verify the checksum, and open the APK on your phone to install.
 
 ## Android
 
