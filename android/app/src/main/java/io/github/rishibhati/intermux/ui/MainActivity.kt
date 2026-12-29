@@ -389,11 +389,11 @@ class MainActivity : Activity(), Newsletter.Screen {
      */
     private fun askNews() {
         val s = snap ?: return
-        val quiet = page == Page.ROUTES && selection == null && overlay == null && dialog == null && link == null &&
-            snapError == null && busy == null && offer == null && status == null && jobs.isEmpty() && dragKey == null &&
-            !s.engine.needsSetup && Shell.banners(this).isEmpty() &&
-            s.routes.none { Words.routeStatus(it) == "failed" || Words.routeStatus(it) == "waiting" }
-        if (quiet) core.news.ask()
+        val busy = selection != null || overlay != null || dialog != null || link != null ||
+            snapError != null || busy != null || offer != null || status != null || jobs.isNotEmpty() || dragKey != null ||
+            s.engine.needsSetup || Shell.banners(this).isNotEmpty() ||
+            s.routes.any { Words.routeStatus(it) == "failed" || Words.routeStatus(it) == "waiting" }
+        if (NewsRules.quiet(page == Page.ROUTES, busy, core.updates.notice != null)) core.news.ask()
     }
 
     /** The saved state can follow the first snapshot by a moment. Later answers never add the card. */
@@ -618,7 +618,7 @@ class MainActivity : Activity(), Newsletter.Screen {
             showMaterial(card, sheet)
             return
         }
-        val scrim = DialogScrim(this).apply {
+        val scrim = DialogScrim(this, keyboardStep = if (Build.VERSION.SDK_INT < 30) ui.dp(100) else 0).apply {
             setBackgroundColor(ui.p.scrim)
             isClickable = true
             setOnClickListener { closeOverlay() }

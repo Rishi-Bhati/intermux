@@ -296,6 +296,10 @@ object NewsRules {
     fun ready(opens: Int, routed: Boolean, stage: Stage, asked: String?, version: String): Boolean =
         opens >= FIRST_OPEN && routed && stage == Stage.OFF && asked != release(version)
 
+    /** The routes page is free of anything else that wants attention, including an update notice. */
+    fun quiet(onRoutes: Boolean, busy: Boolean, updateNotice: Boolean): Boolean =
+        onRoutes && !busy && !updateNotice
+
     const val LOOK_MS = 30_000L
     private const val RETRY_MS = 15 * 60_000L
 

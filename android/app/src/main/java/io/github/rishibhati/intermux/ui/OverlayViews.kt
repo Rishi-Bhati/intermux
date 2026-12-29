@@ -10,6 +10,22 @@ import android.widget.ScrollView
 
 /** Where a dialog card of the InterMux look goes. Pixels, no views, so the unit tests can check it. */
 object DialogPlace {
+    /** The space a dialog was placed in. */
+    data class Space(val width: Int, val height: Int, val top: Int, val keyboard: Boolean)
+
+    /**
+     * Whether [now] is still the same space as [was], so the card should stay where it is.
+     * On Android 11+ ([keyboardStep] == 0) the keyboard is reported in [Space.keyboard] and does
+     * not resize the window. On Android 10 ([keyboardStep] > 0) the window resizes for the
+     * keyboard, so small height changes (suggestions, autofill) stay in the same space while a
+     * keyboard opening or closing starts a new one.
+     */
+    fun sameSpace(was: Space?, now: Space, keyboardStep: Int = 0): Boolean {
+        if (was == null || was.width != now.width || was.top != now.top || was.keyboard != now.keyboard) return false
+        return if (keyboardStep <= 0) was.height == now.height
+        else kotlin.math.abs(now.height - was.height) < keyboardStep
+    }
+
     /**
      * The card's top edge between [from] and [to] (the free space above the keyboard): in the middle,
      * or still at [kept] when only the card's height changed, so it does not move under a finger.
@@ -29,9 +45,9 @@ object DialogPlace {
 
 /** The scrim of an open dialog. Its padding is the space the bars and the keyboard take. */
 @SuppressLint("ViewConstructor")
-internal class DialogScrim(context: Context) : FrameLayout(context) {
+internal class DialogScrim(context: Context, private val keyboardStep: Int = 0) : FrameLayout(context) {
     var keyboard = false
-    private var space: List<Any>? = null
+    private var space: DialogPlace.Space? = null
     private var cardTop: Int? = null
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -39,10 +55,11 @@ internal class DialogScrim(context: Context) : FrameLayout(context) {
         val card = getChildAt(0) ?: return
         val margins = card.layoutParams as LayoutParams
         // A keyboard that grows a line (suggestions) is not a new space; one that opens or closes is.
-        val now = listOf(width, height, paddingTop, keyboard)
+        val now = DialogPlace.Space(width, height, paddingTop, keyboard)
+        val same = DialogPlace.sameSpace(space, now, keyboardStep)
         val place = DialogPlace.top(paddingTop + margins.topMargin, height - paddingBottom - margins.bottomMargin,
-            card.height, cardTop.takeIf { now == space })
-        space = now
+            card.height, cardTop.takeIf { same })
+        if (!same) space = now
         cardTop = place
         card.offsetTopAndBottom(place - card.top)
     }

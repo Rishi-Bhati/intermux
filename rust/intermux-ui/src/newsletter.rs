@@ -746,6 +746,7 @@ impl State {
             && self.asked.is_none()
             && self.offer.is_none()
             && self.status.is_none()
+            && self.updates.notice().is_none()
             && self.drag.is_none()
             && self.jobs.is_empty()
             && self.busy().is_none()
@@ -1694,6 +1695,33 @@ mod tests {
             set(&mut state);
             state.newsletter_snapshot(Instant::now());
             assert!(!state.newsletter.card, "case {index}");
+        }
+    }
+
+    #[test]
+    fn it_waits_while_an_update_notice_is_showing() {
+        for dismiss in [
+            |s: &mut State| s.updates.skip(),
+            |s: &mut State| s.updates.set_check_on_open(false),
+        ] {
+            let (mut state, sent) = useful();
+            crate::updates::demo(&mut state.updates, "9.9.0", "Newer version.");
+            assert!(state.updates.notice().is_some());
+            state.newsletter_snapshot(Instant::now());
+            assert!(!state.newsletter.card, "waits while notice is showing");
+            assert!(
+                state.memory.newsletter_asked.is_none(),
+                "waiting does not count as a showing"
+            );
+            assert_eq!(sent.try_iter().count(), 0);
+
+            dismiss(&mut state);
+            assert!(state.updates.notice().is_none());
+            state.change_page(Page::Settings);
+            state.change_page(Page::Routes);
+            assert!(state.newsletter.card, "appears once the notice is gone");
+            assert!(state.memory.newsletter_asked.is_some());
+            assert_eq!(sent.try_iter().collect::<Vec<_>>(), [Command::Shown]);
         }
     }
 

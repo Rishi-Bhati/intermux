@@ -31,6 +31,12 @@ export default function PrivacyPage() {
               when you press it.
             </p>
             <p>
+              <strong>Update checks</strong> read one public file on GitHub (raw.githubusercontent.com) when InterMux
+              opens, at most once a day. The request sends the same plain header for everyone, with no version, system
+              or identifier; you can turn it off in Settings under <strong>Updates</strong> (
+              <strong>Check for updates when InterMux opens</strong>).
+            </p>
+            <p>
               Before InterMux offers you the newsletter, it asks our mailing-list server whether sign-up is open. That
               request says nothing about you, your apps or your routes. After <strong>Don&apos;t ask again</strong> it
               no longer asks.
