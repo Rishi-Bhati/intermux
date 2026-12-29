@@ -32,8 +32,10 @@ export default function PrivacyPage() {
             </p>
             <p>
               <strong>Update checks</strong> read one public file on GitHub (raw.githubusercontent.com) when InterMux
-              opens, at most once a day. The request sends the same plain header for everyone, with no version, system
-              or identifier; you can turn it off in Settings under <strong>Updates</strong> (
+              opens, at most once a day, or whenever you press <strong>Check now</strong> (or run{" "}
+              <code>intermux update --check</code> on Linux). The request sends the same plain header for everyone, with
+              no version, system or identifier. As with any website, GitHub sees your IP address. You can turn off the
+              automatic check in Settings under <strong>Updates</strong> (
               <strong>Check for updates when InterMux opens</strong>).
             </p>
             <p>
