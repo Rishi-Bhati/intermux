@@ -1,6 +1,7 @@
 package io.github.rishibhati.intermux.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -54,5 +55,31 @@ class DialogPlaceTest {
         assertEquals(350, DialogPlace.list(want = 350, over = -20, least = 120))
         assertEquals(250, DialogPlace.list(want = 350, over = 100, least = 120))
         assertEquals(120, DialogPlace.list(want = 350, over = 300, least = 120))
+    }
+
+    @Test
+    fun android10KeepsTheCardStillWhenTheKeyboardGrowsALine() {
+        val full = DialogPlace.Space(width = 360, height = 780, top = 24, keyboard = false)
+        val typing = DialogPlace.Space(width = 360, height = 480, top = 24, keyboard = false)
+        val suggestions = DialogPlace.Space(width = 360, height = 440, top = 24, keyboard = false)
+        val step = 100
+
+        // Opening the keyboard resizes the window sharply: a new space, so the card re-centres.
+        assertFalse(DialogPlace.sameSpace(full, typing, keyboardStep = step))
+        val centered = DialogPlace.top(40, 480 - 16, card = 300, kept = null)
+        assertEquals(102, centered)
+
+        // While typing, a suggestion bar shrinks the window by 40 dp: still the same space, so the card stays put.
+        assertTrue(DialogPlace.sameSpace(typing, suggestions, keyboardStep = step))
+        val kept = DialogPlace.top(40, 440 - 16, card = 300, kept = centered)
+        assertEquals(102, kept)
+
+        // Closing the keyboard restores the full window: a new space, so the card re-centres.
+        assertFalse(DialogPlace.sameSpace(typing, full, keyboardStep = step))
+
+        // Android 11+ (keyboardStep == 0) keeps exact height comparison; keyboard state drives re-centring.
+        assertFalse(DialogPlace.sameSpace(typing, suggestions, keyboardStep = 0))
+        assertTrue(DialogPlace.sameSpace(typing.copy(keyboard = true), typing.copy(keyboard = true), keyboardStep = 0))
+        assertFalse(DialogPlace.sameSpace(full, full.copy(keyboard = true), keyboardStep = 0))
     }
 }

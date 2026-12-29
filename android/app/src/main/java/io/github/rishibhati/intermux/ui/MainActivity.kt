@@ -617,7 +617,7 @@ class MainActivity : Activity(), Newsletter.Screen {
             showMaterial(card, sheet)
             return
         }
-        val scrim = DialogScrim(this).apply {
+        val scrim = DialogScrim(this, keyboardStep = if (Build.VERSION.SDK_INT < 30) ui.dp(100) else 0).apply {
             setBackgroundColor(ui.p.scrim)
             isClickable = true
             setOnClickListener { closeOverlay() }
