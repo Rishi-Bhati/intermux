@@ -25,13 +25,18 @@ object NewsletterView {
     }
 
     /** The word, its colour and the line for each step. */
-    fun words(stage: Stage): Triple<String, Tone, String> = when (stage) {
-        Stage.OFF -> Triple("Off", Tone.FAINT, DETAIL)
-        Stage.QUEUED -> Triple("Waiting", Tone.AMBER, "InterMux will finish signing you up when it can reach the server.")
-        Stage.BROWSER -> Triple("One more step", Tone.AMBER, "Finish signing up in your browser.")
-        Stage.CONFIRM -> Triple("Confirm by email", Tone.AMBER, "Open the email we sent you and confirm. If you don't, you won't be signed up.")
-        Stage.SUBSCRIBED -> Triple("On", Tone.GREEN, "To change what you get or to unsubscribe, use the link in any of our emails.")
-    }
+    fun words(stage: Stage, unsubscribing: Boolean = false): Triple<String, Tone, String> =
+        if (unsubscribing) {
+            Triple("Unsubscribing", Tone.AMBER, "InterMux will unsubscribe you when it can reach the server.")
+        } else {
+            when (stage) {
+                Stage.OFF -> Triple("Off", Tone.FAINT, DETAIL)
+                Stage.QUEUED -> Triple("Waiting", Tone.AMBER, "InterMux will finish signing you up when it can reach the server.")
+                Stage.BROWSER -> Triple("One more step", Tone.AMBER, "Finish signing up in your browser.")
+                Stage.CONFIRM -> Triple("Confirm by email", Tone.AMBER, "Open the email we sent you and confirm. If you don't, you won't be signed up.")
+                Stage.SUBSCRIBED -> Triple("On", Tone.GREEN, "To change what you get or to unsubscribe, use the link in any of our emails.")
+            }
+        }
 
     /** The buttons of the Settings panel. */
     fun actions(a: MainActivity, stage: Stage): List<View> {
@@ -46,12 +51,38 @@ object NewsletterView {
                 a.render()
             }
         }
+        if (a.core.news.unsubscribing) {
+            val retry = if (a.core.news.cancelling) ui.button("Trying…", enabled = false) {}
+            else ui.button("Try again") {
+                a.core.news.cancel()
+                a.render()
+            }
+            return listOf(retry, another())
+        }
         return when (stage) {
             Stage.OFF -> listOf(ui.button("Subscribe…") { Overlays.newsletter(a) })
             Stage.QUEUED -> listOf(cancel())
             Stage.BROWSER -> listOf(page("Open sign-up page", Newsletter::openSignUp), another(), cancel())
-            Stage.CONFIRM -> listOf(another())
-            Stage.SUBSCRIBED -> listOf(page("How to unsubscribe", Newsletter::openManage))
+            Stage.CONFIRM -> listOf(another(), cancel())
+            Stage.SUBSCRIBED -> if (a.core.news.hasToken) {
+                listOf(
+                    if (a.core.news.cancelling) ui.button("Unsubscribing…", enabled = false) {}
+                    else ui.button("Unsubscribe") {
+                        Overlays.confirm(
+                            a,
+                            "Unsubscribe?",
+                            "You'll stop getting InterMux news emails.",
+                            "Unsubscribe",
+                            false,
+                        ) {
+                            a.core.news.cancel()
+                            a.render()
+                        }
+                    },
+                )
+            } else {
+                listOf(page("How to unsubscribe", Newsletter::openManage))
+            }
         }
     }
 }

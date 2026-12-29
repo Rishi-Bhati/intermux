@@ -310,7 +310,7 @@ object SettingsView {
     private fun newsletter(a: MainActivity): View {
         val ui = a.ui
         val stage = a.core.news.stage
-        val (word, tone, detail) = NewsletterView.words(stage)
+        val (word, tone, detail) = NewsletterView.words(stage, a.core.news.unsubscribing)
         val card = padded(a).apply {
             addView(ui.row(gap = 9).apply {
                 addView(ui.copy("News by email", 14f, 630, Tone.TEXT), ui.weighted())

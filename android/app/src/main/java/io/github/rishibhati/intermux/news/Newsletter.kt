@@ -34,7 +34,7 @@ class Newsletter(private val context: Context) {
         fun newsAnswered(email: String, problem: String?)
 
         /** The answer to [cancel]. */
-        fun newsCancelled(cancelQueued: Boolean = false)
+        fun newsCancelled(cancelQueued: Boolean = false, cannotCancel: Boolean = false)
     }
 
     private val prefs = context.getSharedPreferences("newsletter", Context.MODE_PRIVATE)
@@ -49,10 +49,13 @@ class Newsletter(private val context: Context) {
     /** Used on [worker] only. */
     private val desk by lazy {
         NewsletterDesk(url, version, saved(SharedPreferencesStorage.DEFAULT_PREFS_NAME, SharedPreferencesStorage.DEFAULT_KEY),
-            HttpUrlConnectionClient(TIMEOUT_MS, TIMEOUT_MS), unfinished, BydelAndroid.openChallengeUrl(context, url))
+            HttpUrlConnectionClient(TIMEOUT_MS, TIMEOUT_MS), unfinished, BydelAndroid.openChallengeUrl(context, url),
+            metaStore = saved("newsletter", "meta"))
     }
     private val board = NewsBoard()
     val stage: Stage get() = board.stage
+    val hasToken: Boolean get() = board.hasToken
+    val unsubscribing: Boolean get() = board.unsubscribing
 
     /** Cancel was pressed and waits for a running request to end. */
     val cancelling: Boolean get() = board.cancelling
@@ -110,25 +113,28 @@ class Newsletter(private val context: Context) {
     }
 
     /** The user opened the app (not a turn of the phone). */
+    @SuppressLint("ApplySharedPref")
     fun opened() {
-        prefs.edit().putInt("opens", prefs.getInt("opens", 0) + 1).apply()
+        prefs.edit().putInt("opens", prefs.getInt("opens", 0) + 1).commit()
         // Left open last time without an answer: "Maybe later".
         if (card) later()
     }
 
     /** A route works, so the user has seen what InterMux does. */
+    @SuppressLint("ApplySharedPref")
     fun routed() {
-        if (!prefs.getBoolean("routed", false)) prefs.edit().putBoolean("routed", true).apply()
+        if (!prefs.getBoolean("routed", false)) prefs.edit().putBoolean("routed", true).commit()
     }
 
     /** Puts the card on the routes page if this is the moment. Call only as the page appears. */
+    @SuppressLint("ApplySharedPref")
     fun ask() {
         // Before the saved state is read nobody knows; [Screen.newsReady] follows at once.
         if (!board.known) return
         if (card || !NewsRules.ready(prefs.getInt("opens", 0), prefs.getBoolean("routed", false), stage, prefs.getString("asked", null), version)) return
         if (board.mayAsk) {
             card = true
-            prefs.edit().putString("asked", NewsRules.release(version)).apply()
+            prefs.edit().putString("asked", NewsRules.release(version)).commit()
             work { it.shown() }
         } else if (!askedServer) {
             // Is the list open? The answer counts the next time the page appears.
@@ -171,13 +177,13 @@ class Newsletter(private val context: Context) {
         if (cancelling) return
         unfinished.save(Unfinished.Cancel)
         board.cancel()
-        work({ update -> screen?.newsCancelled(update.cancelQueued) }, ofCancel = true) { it.cancel() }
+        work({ update -> screen?.newsCancelled(update.cancelQueued, update.cannotCancel) }, ofCancel = true) { it.cancel() }
     }
 
     /** News about a sign-up under way: a confirmation, or a retry of one saved offline. */
     fun check(moment: Moment) {
         val now = SystemClock.elapsedRealtime()
-        if (!NewsRules.due(stage, moment, now - checked)) return
+        if (!NewsRules.due(stage, moment, now - checked, unsubscribing)) return
         checked = now
         val force = NewsRules.force(stage)
         work { it.refresh(force) }

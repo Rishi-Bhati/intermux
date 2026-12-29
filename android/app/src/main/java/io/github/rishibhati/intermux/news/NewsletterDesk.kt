@@ -6,14 +6,18 @@ import com.bydel.client.BydelConfig
 import com.bydel.client.BydelHttpClient
 import com.bydel.client.BydelHttpException
 import com.bydel.client.BydelHttpRequest
+import com.bydel.client.BydelHttpResponse
 import com.bydel.client.BydelStorage
 import com.bydel.client.HttpMethod
+import com.bydel.client.MemoryStorage
 import com.bydel.client.PromptState
 import com.bydel.client.SubscribeParams
 import com.bydel.client.SubscribeResult
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.security.MessageDigest
+import java.time.Instant
 
 /** Where this phone's sign-up stands (desktop `newsletter.rs`). */
 enum class Stage {
@@ -37,7 +41,82 @@ data class NewsUpdate(
     val mayAsk: Boolean,
     val error: String? = null,
     val cancelQueued: Boolean = false,
+    val cannotCancel: Boolean = false,
+    val hasToken: Boolean = false,
+    val unsubscribing: Boolean = false,
 )
+
+/**
+ * Validates that responses on subscribe/status/config really came from Bydel before passing them
+ * to the vendored client, so captive portals (`200 text/html`, `403 text/html`, `204`, `3xx`,
+ * bad JSON) behave as transport errors and are queued cleanly instead of failing or faking success.
+ */
+private class SafeBydelHttp(private val inner: BydelHttpClient) : BydelHttpClient {
+    override fun execute(request: BydelHttpRequest): BydelHttpResponse {
+        val path = request.url.substringBefore('?')
+        val response = inner.execute(request)
+        val json = try { JSONObject(response.bodyText) } catch (e: Exception) { null }
+        fun isValidErrorJson(): Boolean =
+            json != null && json.opt("ok") == false && json.optString("error").isNotEmpty()
+        if (path.endsWith("/v1/subscribe")) {
+            val ok = when (response.status) {
+                200 -> json != null && (
+                    (json.opt("ok") == true && json.optString("next") in listOf("check_email", "done")) ||
+                        isValidErrorJson()
+                    )
+                429, in 500..599 -> true
+                in 400..499 -> isValidErrorJson()
+                else -> false
+            }
+            if (!ok) throw IOException("not_bydel")
+        } else if (path.endsWith("/v1/status") || path.endsWith("/v1/config")) {
+            val ok = when (response.status) {
+                200 -> json != null && json.opt("ok") == true
+                429, in 500..599 -> true
+                in 400..499 -> isValidErrorJson()
+                else -> false
+            }
+            if (!ok) throw IOException("not_bydel")
+        }
+        return response
+    }
+}
+
+private data class PendingUnsubscribe(
+    val token: String,
+    val emailTag: String?,
+    val firstAt: Long,
+    val nextAt: Long,
+    val attempts: Int,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("token", token)
+        .put("email_tag", emailTag ?: JSONObject.NULL)
+        .put("first_at", firstAt)
+        .put("next_at", nextAt)
+        .put("attempts", attempts)
+
+    companion object {
+        fun fromJson(obj: JSONObject?): PendingUnsubscribe? {
+            obj ?: return null
+            val token = obj.optString("token", "").ifEmpty { return null }
+            val emailTag = if (obj.isNull("email_tag")) null else obj.optString("email_tag", "").ifEmpty { null }
+            return PendingUnsubscribe(
+                token = token,
+                emailTag = emailTag,
+                firstAt = obj.optLong("first_at", 0L),
+                nextAt = obj.optLong("next_at", 0L),
+                attempts = obj.optInt("attempts", 0),
+            )
+        }
+    }
+}
+
+private sealed class UnsubOutcome {
+    object Confirmed : UnsubOutcome()
+    object TokenRejected : UnsubOutcome()
+    data class Retry(val retryAfterSecs: Long?) : UnsubOutcome()
+}
 
 /**
  * Bydel's client with the state it keeps, without Android so tests cover it. It blocks on the
@@ -50,6 +129,8 @@ class NewsletterDesk(
     private val http: BydelHttpClient,
     private val unfinished: UnfinishedStore,
     private val open: (String) -> Unit,
+    private val metaStore: BydelStorage = MemoryStorage(),
+    private val clock: () -> Long = { System.currentTimeMillis() / 1000L },
 ) {
     private var client = client()
 
@@ -57,9 +138,10 @@ class NewsletterDesk(
     private var interrupted = unfinished.get() as? Unfinished.SignUp
 
     init {
+        healFutureClocks()
         // Cancelled just before the app was closed: handle offline cancels right away; a server
         // unsubscribe runs from [start] so construction never touches the network.
-        if (unfinished.get() == Unfinished.Cancel && unsubscribeToken() == null) cancel()
+        if (unfinished.get() == Unfinished.Cancel && pendingUnsubscribe() == null && unsubscribeToken() == null) cancel()
         // Asked last time and left without an answer: that was a "Maybe later".
         if (client.state() == PromptState.NOT_ASKED && saved().optInt("ask_count") > 0) client.prompt.later()
     }
@@ -75,44 +157,143 @@ class NewsletterDesk(
             events = false,
             // Only an answer to the user's own tap may open the browser, not a sign-up sent at the start.
             openUrl = { if (interrupted == null) open(it) },
-            http = http,
+            http = SafeBydelHttp(http),
         ),
     )
 
+    private fun meta(): JSONObject = try { JSONObject(metaStore.get() ?: "{}") } catch (e: Exception) { JSONObject() }
+
+    private fun saveMeta(obj: JSONObject) = metaStore.set(obj.toString())
+
+    private fun tokenTag(): String? {
+        val m = meta()
+        return if (m.isNull("token_tag")) null else m.optString("token_tag", "").ifEmpty { null }
+    }
+
+    private fun setTokenTag(tag: String?) {
+        val m = meta()
+        m.put("token_tag", tag ?: JSONObject.NULL)
+        saveMeta(m)
+    }
+
+    private fun pendingUnsubscribe(): PendingUnsubscribe? =
+        PendingUnsubscribe.fromJson(meta().optJSONObject("pending_unsubscribe"))
+
+    private fun setPendingUnsubscribe(pending: PendingUnsubscribe?) {
+        val m = meta()
+        m.put("pending_unsubscribe", pending?.toJson() ?: JSONObject.NULL)
+        saveMeta(m)
+    }
+
+    private fun addressTag(email: String): String {
+        val normalized = "${client.installId()}:${email.trim().lowercase()}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun parseIsoUnix(s: String): Long? = try { Instant.parse(s).epochSecond } catch (e: Exception) { null }
+
+    private fun formatIsoUnix(secs: Long): String = Instant.ofEpochSecond(secs).toString()
+
+    /** A clock that jumped backwards must not stall queued sign-ups, sync, or pending unsubscribes. */
+    private fun healFutureClocks() {
+        val now = clock()
+        val limit = now + UNSUB_MAX_DELAY_SECS
+        val pending = pendingUnsubscribe()
+        if (pending != null) {
+            val fixedFirst = if (pending.firstAt > now) now else pending.firstAt
+            val fixedNext = if (pending.nextAt > limit) now else pending.nextAt
+            if (fixedFirst != pending.firstAt || fixedNext != pending.nextAt) {
+                setPendingUnsubscribe(pending.copy(firstAt = fixedFirst, nextAt = fixedNext))
+            }
+        }
+        val s = saved()
+        var changed = false
+        val lastSync = s.optString("last_sync_at", "")
+        if (lastSync.isNotEmpty() && (parseIsoUnix(lastSync) ?: 0L) > limit) {
+            s.put("last_sync_at", formatIsoUnix(now))
+            changed = true
+        }
+        val queue = s.optJSONArray("queue")
+        if (queue != null) {
+            for (i in 0 until queue.length()) {
+                val item = queue.optJSONObject(i) ?: continue
+                val nextRetry = item.optString("next_retry_at", "")
+                if (nextRetry.isNotEmpty() && (parseIsoUnix(nextRetry) ?: 0L) > limit) {
+                    item.put("next_retry_at", formatIsoUnix(now))
+                    changed = true
+                }
+            }
+        }
+        if (changed) {
+            storage.set(s.toString())
+            client = client()
+        }
+    }
+
     /** The client's saved state (Bydel's client specification, "Schema v1 JSON Blob"). */
     private fun saved(): JSONObject = try { JSONObject(storage.get() ?: "{}") } catch (e: Exception) { JSONObject() }
+
+    private fun nonEmptyToken(s: JSONObject): String? {
+        val token = s.optString("signup_token", "")
+        return token.takeIf { it.isNotEmpty() && !s.isNull("signup_token") }
+    }
+
+    private fun hasQueuedSubscribe(): Boolean {
+        val queue = saved().optJSONArray("queue") ?: return false
+        return (0 until queue.length()).any { queue.optJSONObject(it)?.optString("kind") == "subscribe" }
+    }
 
     private fun stage(): Stage {
         if (interrupted != null) return Stage.QUEUED
         val saved = saved()
         val queue = saved.optJSONArray("queue")
         val queued = queue != null && (0 until queue.length()).any { queue.optJSONObject(it)?.optString("kind") == "subscribe" }
+        if (queued) return Stage.QUEUED
+        if (saved.optBoolean("challenge_pending")) return Stage.BROWSER
         return when (client.state()) {
             PromptState.SUBSCRIBED -> Stage.SUBSCRIBED
-            PromptState.PENDING -> if (queued) Stage.QUEUED else Stage.CONFIRM
-            else -> if (saved.optBoolean("challenge_pending")) Stage.BROWSER else Stage.OFF
+            PromptState.PENDING -> Stage.CONFIRM
+            else -> Stage.OFF
         }
     }
 
-    fun update(error: String? = null, cancelQueued: Boolean = false): NewsUpdate =
+    fun update(error: String? = null, cancelQueued: Boolean = false, cannotCancel: Boolean = false): NewsUpdate {
+        val unsubscribing = pendingUnsubscribe() != null
+        val hasToken = !unsubscribing && unsubscribeToken() != null
         // Without the list's settings nobody knows whether sign-up is open, so don't ask.
-        NewsUpdate(stage(), client.config() != null && client.prompt.shouldAsk(true), error, cancelQueued)
+        return NewsUpdate(
+            stage = stage(),
+            mayAsk = client.config() != null && client.prompt.shouldAsk(true),
+            error = error,
+            cancelQueued = cancelQueued,
+            cannotCancel = cannotCancel,
+            hasToken = hasToken,
+            unsubscribing = unsubscribing,
+        )
+    }
 
     /** The page that finishes a sign-up in the browser and links it to this phone. */
     fun signUpPage(): String = "$url/subscribe?from=app&install_id=${client.installId()}"
 
-    /** The server token for an active or pending sign-up that can be ended with `/v1/unsubscribe`. */
+    /**
+     * The server token for an active or pending sign-up that can be ended with `/v1/unsubscribe`.
+     * Never returns an earlier sign-up's token while a newer attempt is queued or in a browser check.
+     */
     private fun unsubscribeToken(): String? {
         val s = saved()
-        val active = client.state() == PromptState.PENDING || client.state() == PromptState.SUBSCRIBED ||
-            s.optBoolean("challenge_pending")
+        if (hasQueuedSubscribe() || s.optBoolean("challenge_pending")) return null
+        val active = client.state() == PromptState.PENDING || client.state() == PromptState.SUBSCRIBED
         if (!active) return null
-        val token = s.optString("signup_token", "")
-        return token.takeIf { it.isNotEmpty() && !s.isNull("signup_token") }
+        return nonEmptyToken(s)
     }
 
     /** Once per start, after the saved state is on screen: whatever is still open with the server. */
     fun start(): NewsUpdate {
+        healFutureClocks()
+        if (pendingUnsubscribe() != null) {
+            return flushUnsubscribe(force = false) ?: update()
+        }
         if (unfinished.get() == Unfinished.Cancel) return cancel()
         val wish = interrupted ?: return if (stage() == Stage.OFF) update() else refresh(force = false)
         // Cancelled in the meantime: [cancel] is next.
@@ -128,7 +309,12 @@ class NewsletterDesk(
     }
 
     fun refresh(force: Boolean): NewsUpdate {
-        if (unfinished.get() == Unfinished.Cancel) {
+        healFutureClocks()
+        if (pendingUnsubscribe() != null) {
+            val res = flushUnsubscribe(force = force)
+            if (pendingUnsubscribe() != null) return res ?: update()
+            if (res != null && (res.cannotCancel || stage() == Stage.OFF)) return res
+        } else if (unfinished.get() == Unfinished.Cancel) {
             return if (unsubscribeToken() != null) cancel() else update()
         }
         if (force || !pointless()) client.sync(force)
@@ -136,7 +322,7 @@ class NewsletterDesk(
     }
 
     /** Not signed up and not to be asked: the server has nothing to tell. */
-    private fun pointless(): Boolean = stage() == Stage.OFF &&
+    private fun pointless(): Boolean = stage() == Stage.OFF && pendingUnsubscribe() == null &&
         (client.state() == PromptState.NEVER || client.config()?.project?.publicSignup == true && !client.prompt.shouldAsk(true))
 
     fun shown(): NewsUpdate { client.prompt.shown(); return update() }
@@ -148,8 +334,37 @@ class NewsletterDesk(
     fun subscribe(email: String, name: String): NewsUpdate = send(Unfinished.SignUp(email.trim(), name.trim()))
 
     private fun send(wish: Unfinished.SignUp): NewsUpdate = try {
+        val tag = addressTag(wish.email)
+        val pending = pendingUnsubscribe()
+        if (pending != null) {
+            val currentToken = nonEmptyToken(saved())
+            if (pending.emailTag != null && pending.emailTag == tag && currentToken == pending.token) {
+                // Same address and same sign-up: drop the waiting cancel and continue.
+                setPendingUnsubscribe(null)
+                unfinished.finish(Unfinished.Cancel)
+            } else {
+                // Different address (or untagged older build): try the old cancel first.
+                flushUnsubscribe(force = true)
+                val still = pendingUnsubscribe()
+                if (still != null) {
+                    // Strip the old token from the active slot so the new subscribe never sends it.
+                    val s = saved()
+                    if (nonEmptyToken(s) == still.token) {
+                        s.put("signup_token", JSONObject.NULL)
+                        storage.set(s.toString())
+                        client = client()
+                    }
+                    setTokenTag(null)
+                }
+            }
+        }
+        dropWaiting(clearChallenge = false)
         when (val result = client.prompt.subscribe(SubscribeParams(email = wish.email, name = wish.name.ifEmpty { null }))) {
-            is SubscribeResult.Success, SubscribeResult.Queued -> update()
+            is SubscribeResult.Success -> {
+                if (nonEmptyToken(saved()) != null) setTokenTag(tag)
+                update()
+            }
+            SubscribeResult.Queued -> update()
             // The client has opened the page itself, and only if it is the project's own.
             is SubscribeResult.ChallengeRequired -> update(if (result.challengeUrl == null) NewsRules.explain("") else null)
             is SubscribeResult.Error -> update(NewsRules.explain(result.error))
@@ -160,10 +375,10 @@ class NewsletterDesk(
     }
 
     /**
-     * Sends `POST /v1/unsubscribe` with the sign-up token. Returns true when the server accepted it
-     * or rejected the token permanently, false when it should be retried later.
+     * Sends `POST /v1/unsubscribe` with the sign-up token.
+     * Counts as confirmed ONLY for HTTP 200 with valid JSON `"ok": true`.
      */
-    private fun sendUnsubscribe(token: String): Boolean {
+    private fun sendUnsubscribe(token: String): UnsubOutcome {
         val response = try {
             http.execute(
                 BydelHttpRequest(
@@ -177,35 +392,144 @@ class NewsletterDesk(
                 ),
             )
         } catch (e: BydelHttpException) {
-            return false
+            return UnsubOutcome.Retry(null)
         } catch (e: IOException) {
-            return false
+            return UnsubOutcome.Retry(null)
         }
-        if (response.status in 200..299) return true
-        if (response.status == 429 || response.status >= 500) return false
-        val error = try { JSONObject(response.bodyText).optString("error") } catch (e: Exception) { "" }
-        return error == "invalid_token" || error == "invalid_body" || error == "unknown_project"
+        val json = try { JSONObject(response.bodyText) } catch (e: Exception) { null }
+        if (response.status == 200) {
+            return if (json != null && json.opt("ok") == true) {
+                UnsubOutcome.Confirmed
+            } else {
+                UnsubOutcome.Retry(null)
+            }
+        }
+        if (response.status == 429 || response.status >= 500) {
+            return UnsubOutcome.Retry(parseRetryAfter(response))
+        }
+        val error = json?.optString("error") ?: ""
+        return when (error) {
+            "invalid_token", "invalid_body", "unknown_project" -> UnsubOutcome.TokenRejected
+            "project_paused", "rate_limited" -> UnsubOutcome.Retry(parseRetryAfter(response))
+            else -> UnsubOutcome.Retry(null)
+        }
     }
 
-    /**
-     * Ends a sign-up that is not complete, address included, and sends `POST /v1/unsubscribe` when
-     * a `signup_token` exists. If offline or the server asks to retry, the wish and token stay saved.
-     */
-    fun cancel(): NewsUpdate {
-        interrupted = null
-        dropWaiting(clearChallenge = false)
-        val token = unsubscribeToken()
-        if (token != null) {
-            if (!sendUnsubscribe(token)) return update(cancelQueued = true)
-            val s = saved()
+    private fun parseRetryAfter(response: BydelHttpResponse): Long? {
+        val raw = response.headers.entries.firstOrNull { it.key.equals("retry-after", ignoreCase = true) }?.value
+            ?: return null
+        val secs = raw.trim().toLongOrNull() ?: return null
+        return secs.coerceIn(UNSUB_MIN_DELAY_SECS, UNSUB_MAX_DELAY_SECS)
+    }
+
+    private fun backoffDelay(attempts: Int, seed: Long): Long {
+        val shift = attempts.coerceAtMost(11)
+        val base = (UNSUB_MIN_DELAY_SECS shl shift).coerceAtMost(UNSUB_MAX_DELAY_SECS)
+        val mixed = ((seed * 6364136223846793005L + attempts.toLong()) ushr 32)
+        val bucket = ((mixed and 0x7fffffffL) % 301L)
+        val factor = 850L + bucket
+        return ((base * factor) / 1000L).coerceIn(UNSUB_MIN_DELAY_SECS, UNSUB_MAX_DELAY_SECS)
+    }
+
+    private fun flushUnsubscribe(force: Boolean): NewsUpdate? {
+        val now = clock()
+        val pending = pendingUnsubscribe() ?: return null
+        val firstAt = if (pending.firstAt > now) now else pending.firstAt
+        val nextAt = if (pending.nextAt > now + UNSUB_MAX_DELAY_SECS) now else pending.nextAt
+        if (now - firstAt >= UNSUB_MAX_AGE_SECS) {
+            finishRejectedUnsubscribe(pending.token)
+            return update(cannotCancel = true)
+        }
+        if (!force && now < nextAt) return null
+        return when (val outcome = sendUnsubscribe(pending.token)) {
+            UnsubOutcome.Confirmed -> {
+                finishConfirmedUnsubscribe(pending.token)
+                update()
+            }
+            UnsubOutcome.TokenRejected -> {
+                finishRejectedUnsubscribe(pending.token)
+                update(cannotCancel = true)
+            }
+            is UnsubOutcome.Retry -> {
+                val seed = firstAt xor pending.token.length.toLong()
+                val wait = outcome.retryAfterSecs ?: backoffDelay(pending.attempts, seed)
+                setPendingUnsubscribe(
+                    pending.copy(
+                        firstAt = firstAt,
+                        nextAt = now + wait,
+                        attempts = pending.attempts + 1,
+                    ),
+                )
+                update(cancelQueued = true)
+            }
+        }
+    }
+
+    private fun finishConfirmedUnsubscribe(token: String) {
+        setPendingUnsubscribe(null)
+        val s = saved()
+        if (nonEmptyToken(s) == token) {
+            setTokenTag(null)
             s.put("signup_token", JSONObject.NULL)
                 .put("state", "not_asked")
                 .put("challenge_pending", false)
             storage.set(s.toString())
             client = client()
             client.prompt.later()
+        }
+        unfinished.finish(Unfinished.Cancel)
+    }
+
+    private fun finishRejectedUnsubscribe(token: String) {
+        setPendingUnsubscribe(null)
+        val s = saved()
+        if (nonEmptyToken(s) == token) {
+            setTokenTag(null)
+            // Keep the stage (CONFIRM / SUBSCRIBED) so the user isn't misled into thinking it ended.
+            s.put("signup_token", JSONObject.NULL)
+            storage.set(s.toString())
+            client = client()
+        }
+        unfinished.finish(Unfinished.Cancel)
+    }
+
+    /**
+     * Ends a sign-up that is not complete, address included, and sends `POST /v1/unsubscribe` only
+     * when the active (non-queued, non-challenge) sign-up has a token. If offline or the server
+     * asks to retry, the pending unsubscribe and token stay saved.
+     */
+    fun cancel(): NewsUpdate {
+        interrupted = null
+        val pending = pendingUnsubscribe()
+        if (pending != null) {
+            if (hasQueuedSubscribe() || saved().optBoolean("challenge_pending")) {
+                dropWaiting(clearChallenge = true)
+            }
+            val res = flushUnsubscribe(force = true) ?: update(cancelQueued = true)
+            if (pendingUnsubscribe()?.token != pending.token) unfinished.finish(Unfinished.Cancel)
+            return res
+        }
+        val newerAttempt = hasQueuedSubscribe() || saved().optBoolean("challenge_pending")
+        if (newerAttempt) {
+            dropWaiting(clearChallenge = true)
+            // Whoever cancels has answered: don't bring the card back.
+            if (stage() == Stage.OFF) client.prompt.later()
             unfinished.finish(Unfinished.Cancel)
             return update()
+        }
+        val token = unsubscribeToken()
+        if (token != null) {
+            val now = clock()
+            setPendingUnsubscribe(
+                PendingUnsubscribe(
+                    token = token,
+                    emailTag = tokenTag(),
+                    firstAt = now,
+                    nextAt = now,
+                    attempts = 0,
+                ),
+            )
+            return flushUnsubscribe(force = true) ?: update(cancelQueued = true)
         }
         dropWaiting(clearChallenge = true)
         // Whoever cancels has answered: don't bring the card back.
@@ -214,7 +538,7 @@ class NewsletterDesk(
         return update()
     }
 
-    /** Takes a sign-up that waits for the server or for the browser check out of the saved state. */
+    /** Takes a waiting sign-up that waits for the server or for the browser check out of the saved state. */
     private fun dropWaiting(clearChallenge: Boolean = true) {
         val saved = saved()
         val queue = saved.optJSONArray("queue") ?: JSONArray()
@@ -228,11 +552,18 @@ class NewsletterDesk(
         if (!queued && !challenge) return
         if (queued) {
             val before = saved.optString("pre_subscribe_state").takeIf { !saved.isNull("pre_subscribe_state") && it.isNotEmpty() }
-            saved.put("queue", kept).put("state", before ?: "not_asked").put("pre_subscribe_state", JSONObject.NULL)
+            val fallback = if (nonEmptyToken(saved) != null) "pending" else "not_asked"
+            saved.put("queue", kept).put("state", before ?: fallback).put("pre_subscribe_state", JSONObject.NULL)
         }
         if (clearChallenge) saved.put("challenge_pending", false)
         storage.set(saved.toString())
         client = client()
+    }
+
+    companion object {
+        const val UNSUB_MIN_DELAY_SECS = 60L
+        const val UNSUB_MAX_DELAY_SECS = 24L * 60L * 60L
+        const val UNSUB_MAX_AGE_SECS = 30L * 24L * 60L * 60L
     }
 }
 
@@ -241,6 +572,10 @@ class NewsBoard {
     var stage = Stage.OFF
         private set
     var mayAsk = false
+        private set
+    var hasToken = false
+        private set
+    var unsubscribing = false
         private set
 
     /** The saved state has been read. */
@@ -263,9 +598,11 @@ class NewsBoard {
     /** Takes over an answer; true if the step changed. Until a cancel has answered, only its own answer counts. */
     fun take(update: NewsUpdate, ofCancel: Boolean = false): Boolean {
         if (cancelling && !ofCancel) return false
-        val changed = update.stage != stage
+        val changed = update.stage != stage || update.hasToken != hasToken || update.unsubscribing != unsubscribing
         stage = update.stage
         mayAsk = update.mayAsk
+        hasToken = update.hasToken
+        unsubscribing = update.unsubscribing
         known = true
         cancelling = false
         return changed
@@ -304,12 +641,14 @@ object NewsRules {
     private const val RETRY_MS = 15 * 60_000L
 
     /** Whether to ask the server about a sign-up now, [since] ms after the last time. */
-    fun due(stage: Stage, moment: Moment, since: Long): Boolean = when (stage) {
-        Stage.OFF -> false
+    fun due(stage: Stage, moment: Moment, since: Long, unsubscribing: Boolean = false): Boolean = when {
+        unsubscribing -> since >= if (moment == Moment.ARRIVED) LOOK_MS else RETRY_MS
+        stage == Stage.OFF -> false
         // The client itself spaces the retries, and asks a subscriber's state once a day.
-        Stage.QUEUED -> since >= if (moment == Moment.ARRIVED) LOOK_MS else RETRY_MS
-        Stage.SUBSCRIBED -> moment == Moment.ARRIVED && since >= LOOK_MS
-        Stage.BROWSER, Stage.CONFIRM -> moment != Moment.RUNNING && since >= LOOK_MS
+        stage == Stage.QUEUED -> since >= if (moment == Moment.ARRIVED) LOOK_MS else RETRY_MS
+        stage == Stage.SUBSCRIBED -> moment == Moment.ARRIVED && since >= LOOK_MS
+        stage == Stage.BROWSER || stage == Stage.CONFIRM -> moment != Moment.RUNNING && since >= LOOK_MS
+        else -> false
     }
 
     /** Only a step the user takes elsewhere is worth more than the client's daily look. */
@@ -348,7 +687,8 @@ object NewsRules {
     }
 
     /** What to say when Cancel has answered. */
-    fun cancelled(stage: Stage, cancelQueued: Boolean = false): String = when {
+    fun cancelled(stage: Stage, cancelQueued: Boolean = false, cannotCancel: Boolean = false): String = when {
+        cannotCancel -> "InterMux couldn't cancel this sign-up. Use the unsubscribe link in any InterMux email."
         cancelQueued -> "Saved. InterMux will unsubscribe you when it can reach the server."
         stage == Stage.OFF -> "Sign-up cancelled."
         stage == Stage.QUEUED || stage == Stage.BROWSER -> "Could not cancel. Try again."

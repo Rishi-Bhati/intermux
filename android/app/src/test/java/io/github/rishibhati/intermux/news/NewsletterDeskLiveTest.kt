@@ -23,11 +23,12 @@ class NewsletterDeskLiveTest {
             .ifEmpty { "kotlin-live@example.com" }
 
         val storage = MemoryStorage()
+        val meta = MemoryStorage()
         val wishes = MemoryStorage()
         val unfinished = UnfinishedStore(wishes)
         val http = HttpUrlConnectionClient(15_000, 15_000)
         val opened = ArrayList<String>()
-        val desk = { NewsletterDesk(url, "3.0.0-beta.2.1", storage, http, unfinished) { opened.add(it) } }
+        val desk = { NewsletterDesk(url, "3.0.0-rc.1", storage, http, unfinished, { opened.add(it) }, meta) }
 
         val first = desk()
         assertTrue("config should allow asking", first.refresh(false).mayAsk)
