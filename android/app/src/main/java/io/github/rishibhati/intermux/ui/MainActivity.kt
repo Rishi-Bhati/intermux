@@ -473,7 +473,7 @@ class MainActivity : Activity(), Newsletter.Screen {
         when {
             page == Page.SETTINGS -> {
                 key = "settings"
-                body.addView(ui.heading("Settings", "Manage saved routes, recovery, and diagnostics.", if (wide) 35f else 28f))
+                body.addView(ui.heading("Settings", SettingsView.SUBTITLE, if (wide) 35f else 28f))
                 body.addView(SettingsView.build(this))
             }
             phoneDetails -> {

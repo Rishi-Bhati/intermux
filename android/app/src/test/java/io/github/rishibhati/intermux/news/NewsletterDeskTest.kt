@@ -760,6 +760,9 @@ class NewsletterDeskTest {
         val tablet = SettingsView.sectionOrder(wide = true)
         assertEquals(tablet.indexOf("appearance") + 1, tablet.indexOf("newsletter"))
         assertTrue(tablet.indexOf("newsletter") < tablet.indexOf("diagnostics"))
+        assertEquals(tablet.size, phone.size)
+        assertEquals(tablet.toSet(), phone.toSet())
+        assertEquals("Manage routes, the newsletter, updates, and diagnostics.", SettingsView.SUBTITLE)
     }
 
     @Test

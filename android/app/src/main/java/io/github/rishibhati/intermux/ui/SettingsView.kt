@@ -18,19 +18,20 @@ import org.json.JSONObject
  * About. Two columns on tablets.
  */
 object SettingsView {
-    /** Section order in pure strings so JVM unit tests verify placement without Android views. */
+    const val SUBTITLE = "Manage routes, the newsletter, updates, and diagnostics."
+
+    private val MAIN_SECTIONS = listOf("saved_routes", "recently_removed", "networks", "recovery")
+    private val SIDE_SECTIONS = listOf(
+        "vpn_control", "always_on", "appearance", "newsletter",
+        "widgets", "diagnostics", "updates", "about",
+    )
+
+    /** Section order used by [build] so JVM unit tests verify actual placement without Android views. */
     fun sectionOrder(wide: Boolean): List<String> = if (wide) {
-        listOf(
-            "saved_routes", "recently_removed", "networks", "recovery",
-            "vpn_control", "always_on", "appearance", "newsletter",
-            "widgets", "diagnostics", "updates", "about",
-        )
+        MAIN_SECTIONS + SIDE_SECTIONS
     } else {
-        listOf(
-            "vpn_control", "saved_routes", "recently_removed", "networks",
-            "always_on", "appearance", "newsletter", "recovery",
-            "widgets", "diagnostics", "updates", "about",
-        )
+        SIDE_SECTIONS.take(1) + MAIN_SECTIONS.take(3) + SIDE_SECTIONS.drop(1).take(3) +
+            MAIN_SECTIONS.drop(3) + SIDE_SECTIONS.drop(4)
     }
 
     fun build(a: MainActivity): View {
@@ -45,17 +46,29 @@ object SettingsView {
                 addView(ui.copy("These settings become available as soon as it answers.", 13f, 450, Tone.MUTED).apply { setPadding(0, ui.dp(6), 0, 0) })
             }, ui.fill())
         }
-        val main = listOf(savedRoutes(a, s, enabled), recentlyRemoved(a, s, enabled), networks(a, s, enabled), recovery(a, enabled))
-        val side = listOf(vpnControl(a, s, enabled), alwaysOn(a), appearance(a), newsletter(a), widgets(a), diagnostics(a, enabled),
-            section(a, "Updates", null, rows(a, UpdatesView.rows(a))), about(a, s))
+        fun render(key: String): View = when (key) {
+            "saved_routes" -> savedRoutes(a, s, enabled)
+            "recently_removed" -> recentlyRemoved(a, s, enabled)
+            "networks" -> networks(a, s, enabled)
+            "recovery" -> recovery(a, enabled)
+            "vpn_control" -> vpnControl(a, s, enabled)
+            "always_on" -> alwaysOn(a)
+            "appearance" -> appearance(a)
+            "newsletter" -> newsletter(a)
+            "widgets" -> widgets(a)
+            "diagnostics" -> diagnostics(a, enabled)
+            "updates" -> section(a, "Updates", null, rows(a, UpdatesView.rows(a)))
+            "about" -> about(a, s)
+            else -> error("Unknown settings section: $key")
+        }
         if (!a.wide) {
-            (side.take(1) + main.take(3) + side.drop(1).take(3) + main.drop(3) + side.drop(4)).forEach { page.addView(it, ui.fill()) }
+            sectionOrder(wide = false).forEach { page.addView(render(it), ui.fill()) }
             return page
         }
         page.addView(ui.row().apply {
             gravity = Gravity.TOP
-            addView(ui.col(gap = 19).apply { main.forEach { addView(it, ui.fill()) } }, ui.weighted())
-            addView(ui.col(gap = 19).apply { side.forEach { addView(it, ui.fill()) } },
+            addView(ui.col(gap = 19).apply { MAIN_SECTIONS.forEach { addView(render(it), ui.fill()) } }, ui.weighted())
+            addView(ui.col(gap = 19).apply { SIDE_SECTIONS.forEach { addView(render(it), ui.fill()) } },
                 LinearLayout.LayoutParams(ui.dp(304), ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = ui.dp(19) })
         }, ui.fill())
         return page
