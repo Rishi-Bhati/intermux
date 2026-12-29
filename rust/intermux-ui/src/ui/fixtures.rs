@@ -25,6 +25,7 @@ pub const SCENES: &[Scene] = &[
     ("route-through", route_through),
     ("settings", settings),
     ("settings-linux", super::settings::scene_linux),
+    ("settings-licences", super::settings::scene_licences),
     ("settings-empty", super::settings::scene_empty),
     ("settings-windows", super::settings::scene_windows),
     ("settings-loading", super::settings::scene_loading),
@@ -1102,15 +1103,23 @@ mod tests {
     #[test]
     fn demo_icons_are_drawn_in_code_with_no_third_party_png_assets() {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let banned_dir = concat!("demo", "-icons");
         assert!(
-            !manifest.join("assets/demo-icons").exists(),
-            "assets/demo-icons must not exist"
+            !manifest.join("assets").join(banned_dir).exists(),
+            "assets/{banned_dir} must not exist"
         );
-        fn scan_dir(dir: &std::path::Path) {
+        let banned_exts = [
+            concat!(".p", "ng\""),
+            concat!(".j", "pg\""),
+            concat!(".jp", "eg\""),
+            concat!(".we", "bp\""),
+            concat!(".g", "if\""),
+        ];
+        fn scan_dir(dir: &std::path::Path, banned_dir: &str, banned_exts: &[&str]) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    scan_dir(&path);
+                    scan_dir(&path, banned_dir, banned_exts);
                     continue;
                 }
                 if path.extension().and_then(|e| e.to_str()) != Some("rs") {
@@ -1118,11 +1127,11 @@ mod tests {
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
                 assert!(
-                    !text.contains("demo-icons"),
-                    "{} references demo-icons",
+                    !text.contains(banned_dir),
+                    "{} references {banned_dir}",
                     path.display()
                 );
-                for ext in [".png\"", ".jpg\"", ".jpeg\"", ".webp\"", ".gif\""] {
+                for ext in banned_exts {
                     assert!(
                         !(text.contains("include_bytes!") && text.contains(ext)),
                         "{} embeds a raster image ({ext})",
@@ -1131,10 +1140,10 @@ mod tests {
                 }
             }
         }
-        scan_dir(&manifest.join("src"));
+        scan_dir(&manifest.join("src"), banned_dir, &banned_exts);
 
         let mut state = State::default();
-        let cache = rune::ImageCache::new(rune::Waker::noop());
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
         load_demo_icons(&mut state, &cache);
         assert_eq!(state.icons.len(), DEMO_APPS.len());
         for &(_, path, _, _, _) in DEMO_APPS {

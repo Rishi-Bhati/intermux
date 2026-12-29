@@ -602,6 +602,12 @@ fn install(log: &Log) -> Result<(), String> {
     let engine = paths::installed_engine();
     replace_file(&engine, payload::ENGINE_EXE)?;
     replace_file(&dir.join("wintun.dll"), payload::WINTUN_DLL)?;
+    if crate::notices::is_embedded() {
+        replace_file(
+            &dir.join("THIRD_PARTY_NOTICES.md"),
+            crate::notices::text().as_bytes(),
+        )?;
+    }
     copy_self(&paths::installed_app())?;
     log.line(&format!("files written to {}", dir.display()));
 

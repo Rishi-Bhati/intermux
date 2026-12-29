@@ -15,6 +15,8 @@ intermux-common = { path = "../intermux-common" }
 
 # The zip writer for support reports checks entries with a CRC-32 (already in the dependency tree).
 crc32fast = "1"
+# Decompress the embedded third-party notices (already in the dependency tree).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 # Bydel's client: the newsletter sign-up's rules, storage and offline retry (src/newsletter.rs).
 bydel-client = { git = "https://github.com/Rishi-Bhati/bydel.git", rev = "8465899d11c59f4dbd6ea33eaff31bfee55561db", features = ["ureq"] }

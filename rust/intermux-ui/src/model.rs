@@ -548,6 +548,8 @@ pub enum Dialog {
     Import,
     /// How to get a newer InterMux.
     Update(Update),
+    /// Open-source licence notices bundled with this build.
+    Licences,
 }
 
 /// A change the status bar offers to undo.
