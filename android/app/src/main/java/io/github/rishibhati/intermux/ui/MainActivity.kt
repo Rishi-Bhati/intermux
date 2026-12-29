@@ -419,7 +419,7 @@ class MainActivity : Activity(), Newsletter.Screen {
         }
     }
 
-    override fun newsCancelled() = say(NewsRules.cancelled(core.news.stage))
+    override fun newsCancelled(cancelQueued: Boolean) = say(NewsRules.cancelled(core.news.stage, cancelQueued))
 
     /** "Maybe later" or "Don't ask again" on the newsletter card. */
     internal fun dismissNews(answer: Newsletter.() -> Unit) {

@@ -4,12 +4,16 @@ import com.bydel.client.BuildChannel
 import com.bydel.client.Bydel
 import com.bydel.client.BydelConfig
 import com.bydel.client.BydelHttpClient
+import com.bydel.client.BydelHttpException
+import com.bydel.client.BydelHttpRequest
 import com.bydel.client.BydelStorage
+import com.bydel.client.HttpMethod
 import com.bydel.client.PromptState
 import com.bydel.client.SubscribeParams
 import com.bydel.client.SubscribeResult
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 
 /** Where this phone's sign-up stands (desktop `newsletter.rs`). */
 enum class Stage {
@@ -28,7 +32,12 @@ enum class Stage {
 }
 
 /** What the screen needs to know; [error] is the answer to a refused sign-up. */
-data class NewsUpdate(val stage: Stage, val mayAsk: Boolean, val error: String? = null)
+data class NewsUpdate(
+    val stage: Stage,
+    val mayAsk: Boolean,
+    val error: String? = null,
+    val cancelQueued: Boolean = false,
+)
 
 /**
  * Bydel's client with the state it keeps, without Android so tests cover it. It blocks on the
@@ -48,8 +57,9 @@ class NewsletterDesk(
     private var interrupted = unfinished.get() as? Unfinished.SignUp
 
     init {
-        // Cancelled just before the app was closed: that comes before anything is sent.
-        if (unfinished.get() == Unfinished.Cancel) cancel()
+        // Cancelled just before the app was closed: handle offline cancels right away; a server
+        // unsubscribe runs from [start] so construction never touches the network.
+        if (unfinished.get() == Unfinished.Cancel && unsubscribeToken() == null) cancel()
         // Asked last time and left without an answer: that was a "Maybe later".
         if (client.state() == PromptState.NOT_ASKED && saved().optInt("ask_count") > 0) client.prompt.later()
     }
@@ -84,15 +94,26 @@ class NewsletterDesk(
         }
     }
 
-    fun update(error: String? = null): NewsUpdate =
+    fun update(error: String? = null, cancelQueued: Boolean = false): NewsUpdate =
         // Without the list's settings nobody knows whether sign-up is open, so don't ask.
-        NewsUpdate(stage(), client.config() != null && client.prompt.shouldAsk(true), error)
+        NewsUpdate(stage(), client.config() != null && client.prompt.shouldAsk(true), error, cancelQueued)
 
     /** The page that finishes a sign-up in the browser and links it to this phone. */
     fun signUpPage(): String = "$url/subscribe?from=app&install_id=${client.installId()}"
 
+    /** The server token for an active or pending sign-up that can be ended with `/v1/unsubscribe`. */
+    private fun unsubscribeToken(): String? {
+        val s = saved()
+        val active = client.state() == PromptState.PENDING || client.state() == PromptState.SUBSCRIBED ||
+            s.optBoolean("challenge_pending")
+        if (!active) return null
+        val token = s.optString("signup_token", "")
+        return token.takeIf { it.isNotEmpty() && !s.isNull("signup_token") }
+    }
+
     /** Once per start, after the saved state is on screen: whatever is still open with the server. */
     fun start(): NewsUpdate {
+        if (unfinished.get() == Unfinished.Cancel) return cancel()
         val wish = interrupted ?: return if (stage() == Stage.OFF) update() else refresh(force = false)
         // Cancelled in the meantime: [cancel] is next.
         if (unfinished.get() != wish) {
@@ -107,7 +128,10 @@ class NewsletterDesk(
     }
 
     fun refresh(force: Boolean): NewsUpdate {
-        if (unfinished.get() != Unfinished.Cancel && (force || !pointless())) client.sync(force)
+        if (unfinished.get() == Unfinished.Cancel) {
+            return if (unsubscribeToken() != null) cancel() else update()
+        }
+        if (force || !pointless()) client.sync(force)
         return update()
     }
 
@@ -135,10 +159,55 @@ class NewsletterDesk(
         unfinished.finish(wish)
     }
 
-    /** Ends a sign-up that is not complete, address included. One that is already out stays as it is. */
+    /**
+     * Sends `POST /v1/unsubscribe` with the sign-up token. Returns true when the server accepted it
+     * or rejected the token permanently, false when it should be retried later.
+     */
+    private fun sendUnsubscribe(token: String): Boolean {
+        val response = try {
+            http.execute(
+                BydelHttpRequest(
+                    method = HttpMethod.POST,
+                    url = "${url.trimEnd('/')}/v1/unsubscribe",
+                    headers = mapOf(
+                        "Content-Type" to "application/json",
+                        "Accept" to "application/json",
+                    ),
+                    body = JSONObject().put("signup_token", token).toString(),
+                ),
+            )
+        } catch (e: BydelHttpException) {
+            return false
+        } catch (e: IOException) {
+            return false
+        }
+        if (response.status in 200..299) return true
+        if (response.status == 429 || response.status >= 500) return false
+        val error = try { JSONObject(response.bodyText).optString("error") } catch (e: Exception) { "" }
+        return error == "invalid_token" || error == "invalid_body" || error == "unknown_project"
+    }
+
+    /**
+     * Ends a sign-up that is not complete, address included, and sends `POST /v1/unsubscribe` when
+     * a `signup_token` exists. If offline or the server asks to retry, the wish and token stay saved.
+     */
     fun cancel(): NewsUpdate {
         interrupted = null
-        dropWaiting()
+        dropWaiting(clearChallenge = false)
+        val token = unsubscribeToken()
+        if (token != null) {
+            if (!sendUnsubscribe(token)) return update(cancelQueued = true)
+            val s = saved()
+            s.put("signup_token", JSONObject.NULL)
+                .put("state", "not_asked")
+                .put("challenge_pending", false)
+            storage.set(s.toString())
+            client = client()
+            client.prompt.later()
+            unfinished.finish(Unfinished.Cancel)
+            return update()
+        }
+        dropWaiting(clearChallenge = true)
         // Whoever cancels has answered: don't bring the card back.
         if (stage() == Stage.OFF) client.prompt.later()
         unfinished.finish(Unfinished.Cancel)
@@ -146,7 +215,7 @@ class NewsletterDesk(
     }
 
     /** Takes a sign-up that waits for the server or for the browser check out of the saved state. */
-    private fun dropWaiting() {
+    private fun dropWaiting(clearChallenge: Boolean = true) {
         val saved = saved()
         val queue = saved.optJSONArray("queue") ?: JSONArray()
         val kept = JSONArray()
@@ -155,12 +224,14 @@ class NewsletterDesk(
             if (item?.optString("kind") != "subscribe") kept.put(item)
         }
         val queued = kept.length() < queue.length()
-        if (!queued && !saved.optBoolean("challenge_pending")) return
+        val challenge = clearChallenge && saved.optBoolean("challenge_pending")
+        if (!queued && !challenge) return
         if (queued) {
             val before = saved.optString("pre_subscribe_state").takeIf { !saved.isNull("pre_subscribe_state") && it.isNotEmpty() }
             saved.put("queue", kept).put("state", before ?: "not_asked").put("pre_subscribe_state", JSONObject.NULL)
         }
-        storage.set(saved.put("challenge_pending", false).toString())
+        if (clearChallenge) saved.put("challenge_pending", false)
+        storage.set(saved.toString())
         client = client()
     }
 }
@@ -273,10 +344,11 @@ object NewsRules {
     }
 
     /** What to say when Cancel has answered. */
-    fun cancelled(stage: Stage): String = when (stage) {
-        Stage.OFF -> "Sign-up cancelled."
-        Stage.QUEUED, Stage.BROWSER -> "Could not cancel. Try again."
-        Stage.SUBSCRIBED -> "It was already sent. To unsubscribe, use the link in any of our emails."
-        Stage.CONFIRM -> "It was already sent. Ignore the email and you won't be signed up."
+    fun cancelled(stage: Stage, cancelQueued: Boolean = false): String = when {
+        cancelQueued -> "Saved. InterMux will unsubscribe you when it can reach the server."
+        stage == Stage.OFF -> "Sign-up cancelled."
+        stage == Stage.QUEUED || stage == Stage.BROWSER -> "Could not cancel. Try again."
+        stage == Stage.SUBSCRIBED -> "It was already sent. To unsubscribe, use the link in any of our emails."
+        else -> "It was already sent. Ignore the email and you won't be signed up."
     }
 }

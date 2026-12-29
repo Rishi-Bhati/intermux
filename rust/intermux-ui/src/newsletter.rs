@@ -12,8 +12,8 @@
 use crate::model::{Page, RouteStatus, State};
 use crate::private_file::PrivateFile;
 use bydel_client::{
-    BuildChannel, Bydel, HttpClient, PromptState, Storage, SubscribeNext, SubscribeParams,
-    SubscribeResult,
+    BuildChannel, Bydel, HttpClient, HttpRequest, Method, PromptState, Storage, SubscribeNext,
+    SubscribeParams, SubscribeResult,
 };
 use rune::{AppHandle, TextEdit};
 use serde::{Deserialize, Serialize};
@@ -153,13 +153,18 @@ pub enum Answer {
     /// What to tell the user.
     Refused(String),
     Cancelled,
+    /// Saved here; InterMux will unsubscribe once the server can be reached.
+    UnsubscribeQueued,
     /// The sign-up had gone out before Cancel could stop it.
     AlreadySent,
 }
 
 impl Answer {
     fn to_cancel(&self) -> bool {
-        matches!(self, Self::Cancelled | Self::AlreadySent)
+        matches!(
+            self,
+            Self::Cancelled | Self::UnsubscribeQueued | Self::AlreadySent
+        )
     }
 }
 
@@ -256,11 +261,12 @@ impl Desk {
             check_page: None,
         };
         match desk.intents.waiting() {
-            // Left from the last run. It comes before anything is sent, and needs no network.
-            Some(Intent::Cancel) => {
+            // Left from the last run. When no token needs the server, finish it before anything
+            // else is sent; a pending server unsubscribe is sent by `serve`.
+            Some(Intent::Cancel) if desk.unsubscribe_token().is_none() => {
                 desk.act();
             }
-            Some(Intent::Subscribe { .. }) => {}
+            Some(Intent::Cancel) | Some(Intent::Subscribe { .. }) => {}
             None => {
                 // Asked last time and closed without an answer: that was a "Maybe later".
                 if desk.client.state() == PromptState::NotAsked
@@ -342,15 +348,33 @@ impl Desk {
         }
     }
 
+    /// The server token for an active or pending sign-up that can be ended with `/v1/unsubscribe`.
+    fn unsubscribe_token(&self) -> Option<String> {
+        let saved = self.saved();
+        let active = matches!(
+            self.client.state(),
+            PromptState::Pending | PromptState::Subscribed
+        ) || saved["challenge_pending"] == true;
+        if !active {
+            return None;
+        }
+        saved["signup_token"]
+            .as_str()
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned)
+    }
+
     /// Does what the user asked for last. It is forgotten once that is done, refused, or in the
-    /// client's own queue.
+    /// client's own queue (except an unsubscribe waiting for the server).
     fn act(&mut self) -> Option<Answer> {
         let intent = self.intents.waiting()?;
-        let answer = match &intent {
-            Intent::Subscribe { email, name } => self.subscribe(email, name),
+        let (answer, keep) = match &intent {
+            Intent::Subscribe { email, name } => (self.subscribe(email, name), false),
             Intent::Cancel => self.cancel(),
         };
-        self.intents.done(&intent);
+        if !keep {
+            self.intents.done(&intent);
+        }
         Some(answer)
     }
 
@@ -387,19 +411,65 @@ impl Desk {
         self.client = Self::client(&self.url, &self.storage, &self.http);
     }
 
-    /// Drops a sign-up that waits for a connection or for a check in the browser. Doing it twice,
-    /// after a crash in between, changes nothing more.
-    fn cancel(&mut self) -> Answer {
+    /// Sends `POST /v1/unsubscribe` with the sign-up token. Returns `true` when the server
+    /// confirmed the end or rejected the token permanently, `false` when it should be retried.
+    fn send_unsubscribe(&self, token: &str) -> bool {
+        let request = HttpRequest {
+            method: Method::Post,
+            url: page(&self.url, "v1/unsubscribe"),
+            headers: vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("Accept".into(), "application/json".into()),
+            ],
+            body: Some(serde_json::json!({ "signup_token": token }).to_string()),
+        };
+        let Ok(response) = self.http.execute(request) else {
+            return false;
+        };
+        if (200..300).contains(&response.status) {
+            return true;
+        }
+        if response.status == 429 || response.status >= 500 {
+            return false;
+        }
+        let error = response
+            .body
+            .as_deref()
+            .and_then(|body| serde_json::from_str::<Value>(body).ok())
+            .and_then(|json| json["error"].as_str().map(str::to_owned));
+        matches!(
+            error.as_deref(),
+            Some("invalid_token" | "invalid_body" | "unknown_project")
+        )
+    }
+
+    /// Drops a sign-up that waits for a connection or for a check in the browser, and sends
+    /// `POST /v1/unsubscribe` when a `signup_token` exists. If the server cannot be reached, the
+    /// cancel intent and token stay saved so it is retried later.
+    fn cancel(&mut self) -> (Answer, bool) {
+        self.edit(drop_queued);
+        if let Some(token) = self.unsubscribe_token() {
+            if self.send_unsubscribe(&token) {
+                self.edit(|saved| {
+                    saved["signup_token"] = Value::Null;
+                    saved["state"] = "not_asked".into();
+                    saved["challenge_pending"] = false.into();
+                });
+                self.client.prompt().later();
+                return (Answer::Cancelled, false);
+            }
+            return (Answer::UnsubscribeQueued, true);
+        }
         self.edit(|saved| {
-            drop_queued(saved);
             saved["challenge_pending"] = false.into();
         });
         // Whoever cancels has answered: don't bring the card back.
         self.client.prompt().later();
-        match self.client.state() {
+        let answer = match self.client.state() {
             PromptState::Pending | PromptState::Subscribed => Answer::AlreadySent,
             _ => Answer::Cancelled,
-        }
+        };
+        (answer, false)
     }
 
     fn run(&mut self, command: Command) -> Update {
@@ -521,7 +591,11 @@ fn serve(
     let first = desk.update(None);
     let mut stage = first.stage;
     report(first);
-    if stage != Stage::Off {
+    if desk.intents.waiting() == Some(Intent::Cancel) {
+        let update = desk.run(Command::Act);
+        stage = update.stage;
+        report(update);
+    } else if stage != Stage::Off {
         // Sends a sign-up left from the last run, or looks for news about an older one.
         let update = desk.run(Command::Refresh { force: false });
         // Nobody pressed anything just now: Settings shows the next step, and no page opens.
@@ -532,7 +606,9 @@ fn serve(
     loop {
         let command = match commands.recv_timeout(RETRY_TICK) {
             Ok(command) => command,
-            Err(RecvTimeoutError::Timeout) if stage == Stage::Queued => {
+            Err(RecvTimeoutError::Timeout)
+                if stage == Stage::Queued || desk.intents.waiting() == Some(Intent::Cancel) =>
+            {
                 Command::Refresh { force: false }
             }
             Err(RecvTimeoutError::Timeout) => continue,
@@ -858,6 +934,9 @@ impl State {
             (Answer::Accepted, Stage::Subscribed) => SUBSCRIBED.into(),
             (Answer::Accepted, _) => format!("Almost done. Confirm with the link we sent to {to}."),
             (Answer::Cancelled, _) => "Sign-up cancelled.".into(),
+            (Answer::UnsubscribeQueued, _) => {
+                "Saved. InterMux will unsubscribe you when it can reach the server.".into()
+            }
             (Answer::AlreadySent, Stage::Subscribed) => {
                 "It was already sent. To unsubscribe, use the link in any of our emails.".into()
             }
@@ -1859,6 +1938,146 @@ mod tests {
         );
     }
 
+    #[test]
+    fn signup_token_is_saved_reused_and_sent_on_unsubscribe() {
+        let storage = MemoryStorage::new();
+        let intents = Arc::<Intents>::default();
+        let (mut desk, server) = desk_with(&storage, &intents);
+        server.say(
+            200,
+            json!({"ok": true, "next": "check_email", "signup_token": "tok-1"}),
+        );
+        let first = act(&mut desk, &you());
+        assert_eq!(
+            (first.stage, first.answer),
+            (Stage::Confirm, Some(Answer::Accepted))
+        );
+        let stored: Value = serde_json::from_str(&storage.snapshot().unwrap()).unwrap();
+        assert_eq!(stored["signup_token"], "tok-1");
+        assert!(!storage.snapshot().unwrap().contains("example.com"));
+
+        // Second sign-up sends the stored signup_token and updates it.
+        server.say(
+            200,
+            json!({"ok": true, "next": "check_email", "signup_token": "tok-2"}),
+        );
+        let second = act(&mut desk, &you());
+        assert_eq!(second.stage, Stage::Confirm);
+        let second_body: Value =
+            serde_json::from_str(server.asked.lock().unwrap()[1].body.as_deref().unwrap()).unwrap();
+        assert_eq!(second_body["signup_token"], "tok-1");
+
+        // Cancelling sends POST /v1/unsubscribe with the latest token and clears it.
+        server.say(200, json!({"ok": true}));
+        let cancelled = act(&mut desk, &Intent::Cancel);
+        assert_eq!(
+            (cancelled.stage, cancelled.answer),
+            (Stage::Off, Some(Answer::Cancelled))
+        );
+        let last_req = server.asked.lock().unwrap().last().unwrap().clone();
+        assert_eq!(last_req.method, Method::Post);
+        assert!(last_req.url.ends_with("/v1/unsubscribe"));
+        let unsub_body: Value = serde_json::from_str(last_req.body.as_deref().unwrap()).unwrap();
+        assert_eq!(unsub_body["signup_token"], "tok-2");
+        let after: Value = serde_json::from_str(&storage.snapshot().unwrap()).unwrap();
+        assert!(after["signup_token"].is_null());
+        assert_eq!(intents.waiting(), None);
+    }
+
+    #[test]
+    fn unsubscribe_without_connection_or_500_is_retried_until_accepted() {
+        let storage = MemoryStorage::new();
+        let intents = Arc::<Intents>::default();
+        let (mut desk, server) = desk_with(&storage, &intents);
+        server.say(
+            200,
+            json!({"ok": true, "next": "done", "signup_token": "tok-retry"}),
+        );
+        assert_eq!(act(&mut desk, &you()).stage, Stage::Subscribed);
+
+        // First attempt offline: intent and token stay saved.
+        intents.save(&Intent::Cancel);
+        let offline = desk.run(Command::Act);
+        assert_eq!(
+            (offline.stage, offline.answer),
+            (Stage::Subscribed, Some(Answer::UnsubscribeQueued))
+        );
+        assert_eq!(intents.waiting(), Some(Intent::Cancel));
+        let kept: Value = serde_json::from_str(&storage.snapshot().unwrap()).unwrap();
+        assert_eq!(kept["signup_token"], "tok-retry");
+
+        // Retry gets 500: still kept.
+        server.say(500, json!({"ok": false, "error": "server_error"}));
+        let retry500 = desk.run(Command::Refresh { force: false });
+        assert_eq!(
+            (retry500.stage, retry500.answer),
+            (Stage::Subscribed, Some(Answer::UnsubscribeQueued))
+        );
+        assert_eq!(intents.waiting(), Some(Intent::Cancel));
+
+        // Retry after restart gets 429: still kept.
+        let (mut next, server) = desk_with(&storage, &intents);
+        server.say(429, json!({"ok": false, "error": "rate_limited"}));
+        let retry429 = next.run(Command::Act);
+        assert_eq!(retry429.answer, Some(Answer::UnsubscribeQueued));
+        assert_eq!(intents.waiting(), Some(Intent::Cancel));
+
+        // Server back: 200 clears token and intent.
+        server.say(200, json!({"ok": true}));
+        let done = next.run(Command::Refresh { force: false });
+        assert_eq!(
+            (done.stage, done.answer),
+            (Stage::Off, Some(Answer::Cancelled))
+        );
+        assert_eq!(intents.waiting(), None);
+        let cleared: Value = serde_json::from_str(&storage.snapshot().unwrap()).unwrap();
+        assert!(cleared["signup_token"].is_null());
+    }
+
+    #[test]
+    fn unsubscribe_invalid_token_clears_token_and_finishes_cancel() {
+        let storage = MemoryStorage::new();
+        let intents = Arc::<Intents>::default();
+        let (mut desk, server) = desk_with(&storage, &intents);
+        server.say(
+            200,
+            json!({"ok": true, "next": "check_email", "signup_token": "tok-old"}),
+        );
+        assert_eq!(act(&mut desk, &you()).stage, Stage::Confirm);
+        server.say(400, json!({"ok": false, "error": "invalid_token"}));
+        let update = act(&mut desk, &Intent::Cancel);
+        assert_eq!(
+            (update.stage, update.answer),
+            (Stage::Off, Some(Answer::Cancelled))
+        );
+        assert_eq!(intents.waiting(), None);
+        let cleared: Value = serde_json::from_str(&storage.snapshot().unwrap()).unwrap();
+        assert!(cleared["signup_token"].is_null());
+    }
+
+    #[test]
+    fn older_saved_state_without_signup_token_keeps_working() {
+        let storage = MemoryStorage::new();
+        storage.set(
+            &json!({
+                "schema_version": 1,
+                "install_id": "11111111-1111-4111-8111-111111111111",
+                "state": "subscribed"
+            })
+            .to_string(),
+        );
+        let intents = Arc::<Intents>::default();
+        let (mut desk, server) = desk_with(&storage, &intents);
+        assert_eq!(desk.stage(), Stage::Subscribed);
+        let update = act(&mut desk, &Intent::Cancel);
+        assert_eq!(
+            (update.stage, update.answer),
+            (Stage::Subscribed, Some(Answer::AlreadySent))
+        );
+        assert!(server.paths().is_empty());
+        assert_eq!(intents.waiting(), None);
+    }
+
     /// Against a running server, with the real network client and file:
     /// `INTERMUX_NEWSLETTER_URL=http://127.0.0.1:8795/p/intermux cargo test -- --ignored live_server`
     #[test]
@@ -1891,8 +2110,34 @@ mod tests {
             (Stage::Confirm, Some(Answer::Accepted))
         );
         assert!(!dir.join("newsletter-intent.json").exists());
-        // A restart remembers it.
-        assert_eq!(desk().update(None).stage, Stage::Confirm);
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let token = saved["signup_token"]
+            .as_str()
+            .expect("signup_token from server")
+            .to_owned();
+        assert!(!token.is_empty());
+
+        // Second sign-up reuses the token.
+        let second = act(&mut first, &intent);
+        assert_eq!(
+            (second.stage, second.answer),
+            (Stage::Confirm, Some(Answer::Accepted))
+        );
+
+        // A restart remembers it and checks status cleanly.
+        let mut restarted = desk();
+        assert_eq!(restarted.update(None).stage, Stage::Confirm);
+        assert_eq!(
+            restarted.run(Command::Refresh { force: true }).stage,
+            Stage::Confirm
+        );
+
+        // Cancel calls POST /v1/unsubscribe and clears the token.
+        let ended = act(&mut restarted, &Intent::Cancel);
+        assert_eq!(
+            (ended.stage, ended.answer),
+            (Stage::Off, Some(Answer::Cancelled))
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

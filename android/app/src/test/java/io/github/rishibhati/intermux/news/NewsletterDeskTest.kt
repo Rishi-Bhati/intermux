@@ -323,4 +323,93 @@ class NewsletterDeskTest {
             assertFalse(bad, NewsRules.plausibleEmail(bad))
         assertNull(desk().update().error)
     }
+
+    @Test
+    fun signupTokenIsStoredReusedAndSentOnUnsubscribe() {
+        val desk = desk()
+        say(200, """{"ok":true,"next":"check_email","signup_token":"tok-1"}""")
+        assertEquals(Stage.CONFIRM, desk.subscribe("you@example.com", "").stage)
+        assertEquals("tok-1", JSONObject(storage.snapshot()!!).getString("signup_token"))
+        assertFalse(kept().contains("example.com"))
+
+        // Second sign-up sends the stored signup_token and saves the new one.
+        say(200, """{"ok":true,"next":"check_email","signup_token":"tok-2"}""")
+        assertEquals(Stage.CONFIRM, desk.subscribe("you@example.com", "").stage)
+        assertEquals("tok-1", JSONObject(asked[1].body!!).getString("signup_token"))
+        assertEquals("tok-2", JSONObject(storage.snapshot()!!).getString("signup_token"))
+
+        // Cancel calls POST /v1/unsubscribe with the latest token and clears it.
+        say(200, """{"ok":true}""")
+        val ended = desk.cancel()
+        assertEquals(Stage.OFF, ended.stage)
+        assertFalse(ended.cancelQueued)
+        val unsub = asked.last()
+        assertEquals(com.bydel.client.HttpMethod.POST, unsub.method)
+        assertEquals("$url/v1/unsubscribe", unsub.url)
+        assertEquals("tok-2", JSONObject(unsub.body!!).getString("signup_token"))
+        assertTrue(JSONObject(storage.snapshot()!!).isNull("signup_token"))
+        assertNull(unfinished.get())
+    }
+
+    @Test
+    fun offlineAndRetryableUnsubscribeKeepIntentUntilAccepted() {
+        val desk = desk()
+        say(200, """{"ok":true,"next":"done","signup_token":"tok-retry"}""")
+        assertEquals(Stage.SUBSCRIBED, desk.subscribe("you@example.com", "").stage)
+
+        // Offline: keep Unfinished.Cancel and signup_token.
+        unfinished.save(Unfinished.Cancel)
+        val offline = desk.cancel()
+        assertEquals(Stage.SUBSCRIBED, offline.stage)
+        assertTrue(offline.cancelQueued)
+        assertEquals(Unfinished.Cancel, unfinished.get())
+        assertEquals("tok-retry", JSONObject(storage.snapshot()!!).getString("signup_token"))
+        assertTrue(NewsRules.cancelled(offline.stage, offline.cancelQueued).contains("unsubscribe you"))
+
+        // 500 on refresh retry: still kept.
+        say(500, """{"ok":false,"error":"server_error"}""")
+        val retry500 = desk.refresh(false)
+        assertTrue(retry500.cancelQueued)
+        assertEquals(Unfinished.Cancel, unfinished.get())
+
+        // 429 on restart: still kept.
+        say(429, """{"ok":false,"error":"rate_limited"}""")
+        val retry429 = desk().start()
+        assertTrue(retry429.cancelQueued)
+        assertEquals(Unfinished.Cancel, unfinished.get())
+
+        // Server back: 200 clears token and intent.
+        say(200, """{"ok":true}""")
+        val done = desk().refresh(false)
+        assertEquals(Stage.OFF, done.stage)
+        assertFalse(done.cancelQueued)
+        assertNull(unfinished.get())
+        assertTrue(JSONObject(storage.snapshot()!!).isNull("signup_token"))
+    }
+
+    @Test
+    fun invalidTokenOnUnsubscribeClearsTokenAndFinishesCancel() {
+        val desk = desk()
+        say(200, """{"ok":true,"next":"check_email","signup_token":"tok-old"}""")
+        assertEquals(Stage.CONFIRM, desk.subscribe("you@example.com", "").stage)
+        unfinished.save(Unfinished.Cancel)
+        say(400, """{"ok":false,"error":"invalid_token"}""")
+        val done = desk.cancel()
+        assertEquals(Stage.OFF, done.stage)
+        assertFalse(done.cancelQueued)
+        assertNull(unfinished.get())
+        assertTrue(JSONObject(storage.snapshot()!!).isNull("signup_token"))
+    }
+
+    @Test
+    fun olderBuildStateWithoutSignupTokenStillWorks() {
+        storage.set("""{"schema_version":1,"install_id":"11111111-1111-4111-8111-111111111111","state":"subscribed"}""")
+        val desk = desk()
+        assertEquals(Stage.SUBSCRIBED, desk.update().stage)
+        val ended = desk.cancel()
+        assertEquals(Stage.SUBSCRIBED, ended.stage)
+        assertFalse(ended.cancelQueued)
+        assertTrue(asked.isEmpty())
+        assertNull(unfinished.get())
+    }
 }
