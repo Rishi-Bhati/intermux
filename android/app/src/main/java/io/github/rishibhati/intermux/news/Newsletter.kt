@@ -27,8 +27,8 @@ class Newsletter(private val context: Context) {
         /** The saved state has been read, moments after the start and without the network. */
         fun newsReady()
 
-        /** The sign-up moved on from [before] by itself. */
-        fun newsChanged(before: Stage)
+        /** The sign-up moved on from [before] by itself, or a background unsubscribe stopped. */
+        fun newsChanged(before: Stage, cannotCancel: Boolean = false)
 
         /** The answer to [subscribe]; [problem] is null when it was accepted. */
         fun newsAnswered(email: String, problem: String?)
@@ -105,9 +105,10 @@ class Newsletter(private val context: Context) {
                 signUpPage = page
                 val before = stage
                 val answer = update ?: NewsUpdate(stage, false, NewsRules.explain(""))
-                val changed = board.take(answer, ofCancel)
+                val bgCannotCancel = !ofCancel && answer.cannotCancel
+                val changed = board.take(answer, ofCancel) || bgCannotCancel
                 done?.invoke(answer)
-                if (changed && !ofCancel) screen?.newsChanged(before)
+                if (changed && !ofCancel) screen?.newsChanged(before, bgCannotCancel)
             }
         }
     }

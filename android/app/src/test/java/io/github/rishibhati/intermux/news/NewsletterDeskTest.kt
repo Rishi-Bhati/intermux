@@ -522,7 +522,9 @@ class NewsletterDeskTest {
         say(200, """{"ok":true,"next":"check_email","signup_token":"tok-new-b"}""")
         val b = d2.subscribe("b@example.com", "")
         assertEquals(Stage.CONFIRM, b.stage)
-        assertTrue(b.unsubscribing)
+        assertFalse(b.unsubscribing)
+        assertTrue(b.hasToken)
+        assertFalse(JSONObject(meta.snapshot()!!).isNull("pending_unsubscribe"))
         assertTrue(asked[2].url.endsWith("/v1/unsubscribe"))
         assertTrue(asked[3].url.endsWith("/v1/subscribe"))
         assertFalse(JSONObject(asked[3].body!!).has("signup_token"))
@@ -533,6 +535,116 @@ class NewsletterDeskTest {
         assertEquals(Stage.CONFIRM, after.stage)
         assertFalse(after.unsubscribing)
         assertEquals("tok-new-b", JSONObject(storage.snapshot()!!).getString("signup_token"))
+    }
+
+    @Test
+    fun r1ExpiredCancelStillTriesOnceBeforeGivingUp() {
+        val d = desk()
+        say(200, """{"ok":true,"next":"done","signup_token":"tok-old-ok"}""")
+        assertEquals(Stage.SUBSCRIBED, d.subscribe("you@example.com", "").stage)
+        assertTrue(d.cancel().unsubscribing)
+        nowSecs += NewsletterDesk.UNSUB_MAX_AGE_SECS + 86_400L
+        say(200, """{"ok":true}""")
+        val res = d.refresh(false)
+        assertEquals(Stage.OFF, res.stage)
+        assertFalse(res.cannotCancel)
+        assertFalse(res.unsubscribing)
+    }
+
+    @Test
+    fun r3CancelWithPendingAAndActiveBCancelsBothAndShowsBActions() {
+        val d = desk()
+        say(200, """{"ok":true,"next":"done","signup_token":"tok-a"}""")
+        assertEquals(Stage.SUBSCRIBED, d.subscribe("a@example.com", "").stage)
+        assertTrue(d.cancel().unsubscribing)
+        say(503, """{"ok":false,"error":"project_paused"}""")
+        say(200, """{"ok":true,"next":"done","signup_token":"tok-b"}""")
+        val b = d.subscribe("b@example.com", "")
+        assertEquals(Stage.SUBSCRIBED, b.stage)
+        assertFalse(b.unsubscribing)
+        assertTrue(b.hasToken)
+
+        unfinished.save(Unfinished.Cancel)
+        say(503, """{"ok":false,"error":"project_paused"}""")
+        val c1 = d.cancel()
+        assertTrue(c1.cancelQueued)
+        assertEquals(Unfinished.Cancel, unfinished.get())
+
+        nowSecs += NewsletterDesk.UNSUB_MAX_DELAY_SECS
+        say(200, """{"ok":true}""")
+        say(200, """{"ok":true}""")
+        val c2 = d.refresh(false)
+        assertEquals(Stage.OFF, c2.stage)
+        assertFalse(c2.unsubscribing)
+        assertNull(unfinished.get())
+        val unsubs = asked.filter { it.url.endsWith("/v1/unsubscribe") }
+            .map { JSONObject(it.body!!).getString("signup_token") }
+        assertEquals(listOf("tok-a", "tok-a", "tok-a", "tok-a", "tok-b"), unsubs)
+    }
+
+    @Test
+    fun r4CancelAOfflineQueueBCancelBEndsOffWhenAConfirms() {
+        val d = desk()
+        say(200, """{"ok":true,"next":"done","signup_token":"tok-a"}""")
+        assertEquals(Stage.SUBSCRIBED, d.subscribe("a@example.com", "").stage)
+        assertTrue(d.cancel().unsubscribing)
+        assertEquals(Stage.QUEUED, d.subscribe("b@example.com", "").stage)
+        val cb = d.cancel()
+        assertEquals(Stage.OFF, cb.stage)
+        assertTrue(cb.cancelQueued)
+        nowSecs += NewsletterDesk.UNSUB_MAX_DELAY_SECS
+        say(200, """{"ok":true}""")
+        val done = d.refresh(false)
+        assertEquals(Stage.OFF, done.stage)
+        assertFalse(done.unsubscribing)
+    }
+
+    @Test
+    fun r5StartWithWaitingCancelAndInterruptedSignupSendsSignup() {
+        val d = desk()
+        say(200, """{"ok":true,"next":"done","signup_token":"tok-a"}""")
+        assertEquals(Stage.SUBSCRIBED, d.subscribe("a@example.com", "").stage)
+        assertTrue(d.cancel().unsubscribing)
+        // User pressed Subscribe B and app closed before it went out.
+        unfinished.save(Unfinished.SignUp("b@example.com", ""))
+        say(503, """{"ok":false,"error":"project_paused"}""")
+        say(200, """{"ok":true,"next":"check_email","signup_token":"tok-b"}""")
+        val res = desk().start()
+        assertEquals(Stage.CONFIRM, res.stage)
+        assertNull(unfinished.get())
+        assertEquals("tok-b", JSONObject(storage.snapshot()!!).getString("signup_token"))
+    }
+
+    @Test
+    fun r2BackgroundCannotCancelFromStartAndRefresh() {
+        // From start()
+        val d1 = desk()
+        say(200, """{"ok":true,"next":"done","signup_token":"tok-s"}""")
+        assertEquals(Stage.SUBSCRIBED, d1.subscribe("a@example.com", "").stage)
+        assertTrue(d1.cancel().unsubscribing)
+        nowSecs += NewsletterDesk.UNSUB_MAX_DELAY_SECS
+        say(400, """{"ok":false,"error":"invalid_token"}""")
+        val fromStart = desk().start()
+        assertTrue(fromStart.cannotCancel)
+        assertFalse(fromStart.unsubscribing)
+        assertEquals(Stage.SUBSCRIBED, fromStart.stage)
+
+        // From refresh()
+        storage.set("")
+        meta.set("")
+        wishes.set("")
+        asked.clear()
+        answers.clear()
+        val d2 = desk()
+        say(200, """{"ok":true,"next":"done","signup_token":"tok-r"}""")
+        assertEquals(Stage.SUBSCRIBED, d2.subscribe("a@example.com", "").stage)
+        assertTrue(d2.cancel().unsubscribing)
+        nowSecs += NewsletterDesk.UNSUB_MAX_DELAY_SECS
+        say(400, """{"ok":false,"error":"invalid_token"}""")
+        val fromRefresh = d2.refresh(false)
+        assertTrue(fromRefresh.cannotCancel)
+        assertFalse(fromRefresh.unsubscribing)
+        assertEquals(Stage.SUBSCRIBED, fromRefresh.stage)
     }
 
     @Test

@@ -258,8 +258,20 @@ class NewsletterDesk(
         }
     }
 
+    /**
+     * True only when a waiting `pending_unsubscribe` belongs to the active sign-up (not a newer
+     * sign-up B that has its own token or is queued/waiting for a browser check).
+     */
+    private fun pendingIsForActive(): Boolean {
+        val pending = pendingUnsubscribe() ?: return false
+        val s = saved()
+        if (hasQueuedSubscribe() || s.optBoolean("challenge_pending")) return false
+        val active = nonEmptyToken(s)
+        return active == null || active == pending.token
+    }
+
     fun update(error: String? = null, cancelQueued: Boolean = false, cannotCancel: Boolean = false): NewsUpdate {
-        val unsubscribing = pendingUnsubscribe() != null
+        val unsubscribing = pendingIsForActive()
         val hasToken = !unsubscribing && unsubscribeToken() != null
         // Without the list's settings nobody knows whether sign-up is open, so don't ask.
         return NewsUpdate(
@@ -291,11 +303,12 @@ class NewsletterDesk(
     /** Once per start, after the saved state is on screen: whatever is still open with the server. */
     fun start(): NewsUpdate {
         healFutureClocks()
-        if (pendingUnsubscribe() != null) {
+        val wish = interrupted
+        if (wish == null && pendingUnsubscribe() != null) {
             return flushUnsubscribe(force = false) ?: update()
         }
         if (unfinished.get() == Unfinished.Cancel) return cancel()
-        val wish = interrupted ?: return if (stage() == Stage.OFF) update() else refresh(force = false)
+        if (wish == null) return if (stage() == Stage.OFF) update() else refresh(force = false)
         // Cancelled in the meantime: [cancel] is next.
         if (unfinished.get() != wish) {
             interrupted = null
@@ -347,10 +360,14 @@ class NewsletterDesk(
                 flushUnsubscribe(force = true)
                 val still = pendingUnsubscribe()
                 if (still != null) {
-                    // Strip the old token from the active slot so the new subscribe never sends it.
+                    // Strip the old token and reset state so the new subscribe starts from not_asked
+                    // and never sends or restores A's state.
                     val s = saved()
                     if (nonEmptyToken(s) == still.token) {
                         s.put("signup_token", JSONObject.NULL)
+                            .put("state", "not_asked")
+                            .put("challenge_pending", false)
+                            .put("pre_subscribe_state", JSONObject.NULL)
                         storage.set(s.toString())
                         client = client()
                     }
@@ -432,40 +449,70 @@ class NewsletterDesk(
     }
 
     private fun flushUnsubscribe(force: Boolean): NewsUpdate? {
+        val result = flushOneUnsubscribe(force) ?: return null
+        if (pendingUnsubscribe() == null &&
+            unfinished.get() == Unfinished.Cancel &&
+            unsubscribeToken() != null
+        ) {
+            return queueAndFlushActiveUnsubscribe(force)
+        }
+        return result
+    }
+
+    private fun flushOneUnsubscribe(force: Boolean): NewsUpdate? {
         val now = clock()
         val pending = pendingUnsubscribe() ?: return null
         val firstAt = if (pending.firstAt > now) now else pending.firstAt
         val nextAt = if (pending.nextAt > now + UNSUB_MAX_DELAY_SECS) now else pending.nextAt
-        if (now - firstAt >= UNSUB_MAX_AGE_SECS) {
-            finishRejectedUnsubscribe(pending.token)
-            return update(cannotCancel = true)
-        }
-        if (!force && now < nextAt) return null
+        val expired = now - firstAt >= UNSUB_MAX_AGE_SECS
+        if (!force && !expired && now < nextAt) return null
+        val keepIntent = unfinished.get() == Unfinished.Cancel &&
+            unsubscribeToken()?.let { it != pending.token } == true
         return when (val outcome = sendUnsubscribe(pending.token)) {
             UnsubOutcome.Confirmed -> {
-                finishConfirmedUnsubscribe(pending.token)
+                finishConfirmedUnsubscribe(pending.token, keepIntent)
                 update()
             }
             UnsubOutcome.TokenRejected -> {
-                finishRejectedUnsubscribe(pending.token)
+                finishRejectedUnsubscribe(pending.token, keepIntent)
                 update(cannotCancel = true)
             }
             is UnsubOutcome.Retry -> {
-                val seed = firstAt xor pending.token.length.toLong()
-                val wait = outcome.retryAfterSecs ?: backoffDelay(pending.attempts, seed)
-                setPendingUnsubscribe(
-                    pending.copy(
-                        firstAt = firstAt,
-                        nextAt = now + wait,
-                        attempts = pending.attempts + 1,
-                    ),
-                )
-                update(cancelQueued = true)
+                if (expired) {
+                    finishRejectedUnsubscribe(pending.token, keepIntent)
+                    update(cannotCancel = true)
+                } else {
+                    val seed = firstAt xor pending.token.length.toLong()
+                    val wait = outcome.retryAfterSecs ?: backoffDelay(pending.attempts, seed)
+                    setPendingUnsubscribe(
+                        pending.copy(
+                            firstAt = firstAt,
+                            nextAt = now + wait,
+                            attempts = pending.attempts + 1,
+                        ),
+                    )
+                    update(cancelQueued = true)
+                }
             }
         }
     }
 
-    private fun finishConfirmedUnsubscribe(token: String) {
+    private fun queueAndFlushActiveUnsubscribe(force: Boolean): NewsUpdate? {
+        val token = unsubscribeToken() ?: return null
+        val now = clock()
+        setPendingUnsubscribe(
+            PendingUnsubscribe(
+                token = token,
+                emailTag = tokenTag(),
+                firstAt = now,
+                nextAt = now,
+                attempts = 0,
+            ),
+        )
+        return flushOneUnsubscribe(force)
+    }
+
+    private fun finishConfirmedUnsubscribe(token: String, keepIntent: Boolean) {
         setPendingUnsubscribe(null)
         val s = saved()
         if (nonEmptyToken(s) == token) {
@@ -477,10 +524,10 @@ class NewsletterDesk(
             client = client()
             client.prompt.later()
         }
-        unfinished.finish(Unfinished.Cancel)
+        if (!keepIntent) unfinished.finish(Unfinished.Cancel)
     }
 
-    private fun finishRejectedUnsubscribe(token: String) {
+    private fun finishRejectedUnsubscribe(token: String, keepIntent: Boolean) {
         setPendingUnsubscribe(null)
         val s = saved()
         if (nonEmptyToken(s) == token) {
@@ -490,7 +537,7 @@ class NewsletterDesk(
             storage.set(s.toString())
             client = client()
         }
-        unfinished.finish(Unfinished.Cancel)
+        if (!keepIntent) unfinished.finish(Unfinished.Cancel)
     }
 
     /**
@@ -505,8 +552,10 @@ class NewsletterDesk(
             if (hasQueuedSubscribe() || saved().optBoolean("challenge_pending")) {
                 dropWaiting(clearChallenge = true)
             }
+            val activeIsOther = unsubscribeToken()?.let { it != pending.token } == true
             val res = flushUnsubscribe(force = true) ?: update(cancelQueued = true)
-            if (pendingUnsubscribe()?.token != pending.token) unfinished.finish(Unfinished.Cancel)
+            val stillWaiting = pendingUnsubscribe() != null || (activeIsOther && unsubscribeToken() != null)
+            if (!stillWaiting) unfinished.finish(Unfinished.Cancel)
             return res
         }
         val newerAttempt = hasQueuedSubscribe() || saved().optBoolean("challenge_pending")

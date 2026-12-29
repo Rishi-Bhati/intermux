@@ -402,8 +402,12 @@ class MainActivity : Activity(), Newsletter.Screen {
         if (core.news.card) render()
     }
 
-    override fun newsChanged(before: Stage) {
-        if (status == null && offer == null) status = NewsRules.news(before, core.news.stage)
+    override fun newsChanged(before: Stage, cannotCancel: Boolean) {
+        if (cannotCancel) {
+            status = NewsRules.cancelled(core.news.stage, cannotCancel = true) to true
+        } else if (status == null && offer == null) {
+            status = NewsRules.news(before, core.news.stage)
+        }
         render()
     }
 
@@ -420,7 +424,7 @@ class MainActivity : Activity(), Newsletter.Screen {
     }
 
     override fun newsCancelled(cancelQueued: Boolean, cannotCancel: Boolean) =
-        say(NewsRules.cancelled(core.news.stage, cancelQueued, cannotCancel))
+        say(NewsRules.cancelled(core.news.stage, cancelQueued, cannotCancel), problem = cannotCancel)
 
     /** "Maybe later" or "Don't ask again" on the newsletter card. */
     internal fun dismissNews(answer: Newsletter.() -> Unit) {

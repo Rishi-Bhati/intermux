@@ -698,13 +698,29 @@ impl Desk {
             && (open != Some(true) || self.client.prompt().should_ask(true))
     }
 
+    /// True only when a waiting `pending_unsubscribe` belongs to the active sign-up (not a newer
+    /// sign-up B that has its own token or is queued/waiting for a browser check).
+    fn pending_is_for_active(&self) -> bool {
+        let Some(pending) = self.pending_unsubscribe() else {
+            return false;
+        };
+        let saved = self.saved();
+        if self.has_queued_subscribe() || saved["challenge_pending"] == true {
+            return false;
+        }
+        match non_empty_token(&saved) {
+            Some(active) => active == pending.token,
+            None => true,
+        }
+    }
+
     fn update(&mut self, answer: Option<Answer>) -> Update {
         let stage = self.stage();
         // Without the list's settings nobody knows whether sign-up is open, so don't ask.
         let may_ask = stage == Stage::Off
             && self.client.config().is_some()
             && self.client.prompt().should_ask(true);
-        let unsubscribing = self.pending_unsubscribe().is_some();
+        let unsubscribing = self.pending_is_for_active();
         let has_token = !unsubscribing && self.unsubscribe_token().is_some();
         Update {
             stage,
@@ -765,11 +781,14 @@ impl Desk {
                 // Different address (or untagged older build): try the old cancel first.
                 let _ = self.flush_unsubscribe(true);
                 if let Some(still) = self.pending_unsubscribe() {
-                    // Old cancel couldn't finish yet: strip its token from the active slot so the
-                    // new subscribe never sends the old token, while `pending_unsubscribe` keeps it.
+                    // Old cancel couldn't finish yet: strip its token and reset state so the
+                    // new subscribe starts from not_asked and never sends or restores A's state.
                     self.edit(|saved| {
                         if non_empty_token(saved).as_deref() == Some(still.token.as_str()) {
                             saved["signup_token"] = Value::Null;
+                            saved["state"] = "not_asked".into();
+                            saved["challenge_pending"] = false.into();
+                            saved["pre_subscribe_state"] = Value::Null;
                         }
                     });
                     let mut m = self.meta();
@@ -864,8 +883,20 @@ impl Desk {
     }
 
     /// Tries to send a saved `pending_unsubscribe`, honouring backoff, `Retry-After`, and the
-    /// 30-day retry limit. Returns `Some(answer)` when a decision/result happened on this call.
+    /// 30-day retry limit (still making one try after 30 days before giving up on `Retry`).
+    /// If the user also asked to cancel a newer active sign-up, moves on to it once the old one ends.
     fn flush_unsubscribe(&mut self, force: bool) -> Option<Answer> {
+        let answer = self.flush_one_unsubscribe(force)?;
+        if self.pending_unsubscribe().is_none()
+            && self.intents.waiting() == Some(Intent::Cancel)
+            && self.unsubscribe_token().is_some()
+        {
+            return self.queue_and_flush_active_unsubscribe(force);
+        }
+        Some(answer)
+    }
+
+    fn flush_one_unsubscribe(&mut self, force: bool) -> Option<Answer> {
         let now = (self.clock)();
         let mut pending = self.pending_unsubscribe()?;
         if pending.first_at > now {
@@ -874,20 +905,23 @@ impl Desk {
         if pending.next_at > now.saturating_add(UNSUB_MAX_DELAY) {
             pending.next_at = now;
         }
-        if now.saturating_sub(pending.first_at) >= UNSUB_MAX_AGE {
-            self.finish_rejected_unsubscribe(&pending.token);
-            return Some(Answer::CannotCancel);
-        }
-        if !force && now < pending.next_at {
+        let expired = now.saturating_sub(pending.first_at) >= UNSUB_MAX_AGE;
+        if !force && !expired && now < pending.next_at {
             return None;
         }
+        let keep_intent = self.intents.waiting() == Some(Intent::Cancel)
+            && self.unsubscribe_token().is_some_and(|t| t != pending.token);
         match self.send_unsubscribe(&pending.token) {
             UnsubOutcome::Confirmed => {
-                self.finish_confirmed_unsubscribe(&pending.token);
+                self.finish_confirmed_unsubscribe(&pending.token, keep_intent);
                 Some(Answer::Cancelled)
             }
             UnsubOutcome::TokenRejected => {
-                self.finish_rejected_unsubscribe(&pending.token);
+                self.finish_rejected_unsubscribe(&pending.token, keep_intent);
+                Some(Answer::CannotCancel)
+            }
+            UnsubOutcome::Retry(_) if expired => {
+                self.finish_rejected_unsubscribe(&pending.token, keep_intent);
                 Some(Answer::CannotCancel)
             }
             UnsubOutcome::Retry(retry_after) => {
@@ -903,7 +937,22 @@ impl Desk {
         }
     }
 
-    fn finish_confirmed_unsubscribe(&mut self, token: &str) {
+    fn queue_and_flush_active_unsubscribe(&mut self, force: bool) -> Option<Answer> {
+        let token = self.unsubscribe_token()?;
+        let now = (self.clock)();
+        let mut meta = self.meta();
+        meta.pending_unsubscribe = Some(PendingUnsubscribe {
+            token,
+            email_tag: meta.token_tag.clone(),
+            first_at: now,
+            next_at: now,
+            attempts: 0,
+        });
+        self.save_meta(&meta);
+        self.flush_one_unsubscribe(force)
+    }
+
+    fn finish_confirmed_unsubscribe(&mut self, token: &str, keep_intent: bool) {
         let mut meta = self.meta();
         meta.pending_unsubscribe = None;
         let same_active = non_empty_token(&self.saved()).as_deref() == Some(token);
@@ -919,10 +968,12 @@ impl Desk {
             });
             self.client.prompt().later();
         }
-        self.intents.done(&Intent::Cancel);
+        if !keep_intent {
+            self.intents.done(&Intent::Cancel);
+        }
     }
 
-    fn finish_rejected_unsubscribe(&mut self, token: &str) {
+    fn finish_rejected_unsubscribe(&mut self, token: &str, keep_intent: bool) {
         let mut meta = self.meta();
         meta.pending_unsubscribe = None;
         let same_active = non_empty_token(&self.saved()).as_deref() == Some(token);
@@ -936,7 +987,9 @@ impl Desk {
                 saved["signup_token"] = Value::Null;
             });
         }
-        self.intents.done(&Intent::Cancel);
+        if !keep_intent {
+            self.intents.done(&Intent::Cancel);
+        }
     }
 
     /// Drops a sign-up that waits for a connection or for a check in the browser, and sends
@@ -944,18 +997,20 @@ impl Desk {
     /// If the server cannot be reached, the pending unsubscribe and token stay saved for retry.
     fn cancel(&mut self) -> (Answer, bool) {
         if let Some(pending) = self.pending_unsubscribe() {
-            if self.has_queued_subscribe() || self.saved()["challenge_pending"] == true {
+            let dropped_newer =
+                self.has_queued_subscribe() || self.saved()["challenge_pending"] == true;
+            if dropped_newer {
                 self.edit(|saved| {
                     drop_queued(saved);
                     saved["challenge_pending"] = false.into();
                 });
             }
+            let active_is_other = self.unsubscribe_token().is_some_and(|t| t != pending.token);
             let answer = self
                 .flush_unsubscribe(true)
                 .unwrap_or(Answer::UnsubscribeQueued);
-            let keep = self
-                .pending_unsubscribe()
-                .is_some_and(|p| p.token == pending.token);
+            let keep = self.pending_unsubscribe().is_some()
+                || (active_is_other && self.unsubscribe_token().is_some());
             return (answer, keep);
         }
         let newer_attempt =
@@ -1167,6 +1222,8 @@ fn serve(
     report(first);
     if desk.intents.waiting() == Some(Intent::Cancel) || desk.pending_unsubscribe().is_some() {
         let update = desk.run(Command::Refresh { force: false });
+        // Nobody pressed anything just now: Settings shows the next step, and no page opens.
+        desk.check_page = None;
         stage = update.stage;
         report(update);
     } else if stage != Stage::Off {
@@ -1466,6 +1523,7 @@ impl State {
     pub fn newsletter_update(&mut self, update: Update, now: Instant) -> bool {
         let news = &mut self.newsletter;
         let first = !std::mem::replace(&mut news.loaded, true);
+        let bg_cannot_cancel = !news.waiting() && update.answer == Some(Answer::CannotCancel);
         let answer = match update.answer {
             Some(answer)
                 if news.sending && !answer.to_cancel() || news.cancelling && answer.to_cancel() =>
@@ -1484,9 +1542,11 @@ impl State {
         news.sign_up_page = update.sign_up_page;
         news.has_token = update.has_token;
         news.unsubscribing = update.unsubscribing;
-        let mut changed = before != update.stage || flags_changed || answer.is_some();
+        let mut changed =
+            before != update.stage || flags_changed || answer.is_some() || bg_cannot_cancel;
         match answer {
             Some(answer) => self.newsletter_answer(answer, now),
+            None if bg_cannot_cancel => self.status = Some((CANNOT_CANCEL.into(), true)),
             None => self.newsletter_moved(before),
         }
         // The saved state is read as the window opens and can miss the first snapshot by a moment.
@@ -1504,6 +1564,7 @@ impl State {
         news.sending = false;
         news.cancelling = false;
         let to = std::mem::take(&mut news.sent_to);
+        let problem = matches!(answer, Answer::CannotCancel);
         let words = match (answer, news.stage) {
             (Answer::Refused(message), _) => {
                 news.error = Some(message);
@@ -1533,7 +1594,7 @@ impl State {
         news.checked = Some(now);
         news.email = TextEdit::default();
         news.name = TextEdit::default();
-        self.status = Some((words, false));
+        self.status = Some((words, problem));
     }
 
     /// The sign-up went on while the window did other things.
@@ -2905,7 +2966,11 @@ mod tests {
             json!({"ok": true, "next": "check_email", "signup_token": "tok-new-b"}),
         );
         let b_res = act(&mut desk, &b);
-        assert_eq!((b_res.stage, b_res.unsubscribing), (Stage::Confirm, true));
+        assert_eq!(
+            (b_res.stage, b_res.unsubscribing, b_res.has_token),
+            (Stage::Confirm, false, true)
+        );
+        assert!(desk.pending_unsubscribe().is_some());
         let asked = server.asked.lock().unwrap();
         assert!(
             asked[2].url.ends_with("/v1/unsubscribe"),
@@ -2923,6 +2988,196 @@ mod tests {
         assert_eq!((done.stage, done.unsubscribing), (Stage::Confirm, false));
         let saved: Value = serde_json::from_str(&storage.snapshot().unwrap()).unwrap();
         assert_eq!(saved["signup_token"], "tok-new-b");
+    }
+
+    #[test]
+    fn r1_expired_cancel_still_tries_once_before_giving_up() {
+        let storage = MemoryStorage::new();
+        let meta = MemoryStorage::new();
+        let intents = Arc::<Intents>::default();
+        let clock = Arc::new(Mutex::new(1_700_000_000));
+        let (mut desk, server) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+        server.say(
+            200,
+            json!({"ok": true, "next": "done", "signup_token": "tok-old-ok"}),
+        );
+        assert_eq!(act(&mut desk, &you()).stage, Stage::Subscribed);
+        assert_eq!(
+            act(&mut desk, &Intent::Cancel).answer,
+            Some(Answer::UnsubscribeQueued)
+        );
+        // 31 days later, server answers 200 {"ok": true}: cancel succeeds instead of giving up.
+        *clock.lock().unwrap() += UNSUB_MAX_AGE + 86_400;
+        server.say(200, json!({"ok": true}));
+        let res = desk.run(Command::Refresh { force: false });
+        assert_eq!(
+            (res.stage, res.answer, res.unsubscribing),
+            (Stage::Off, Some(Answer::Cancelled), false)
+        );
+        assert!(desk.pending_unsubscribe().is_none());
+    }
+
+    #[test]
+    fn r2_background_cannot_cancel_is_shown_as_problem() {
+        let (mut state, _) = useful();
+        state.newsletter_update(moved(Stage::Subscribed), Instant::now());
+        state.newsletter.unsubscribing = true;
+        let changed = state.newsletter_update(
+            Update {
+                stage: Stage::Subscribed,
+                answer: Some(Answer::CannotCancel),
+                has_token: false,
+                unsubscribing: false,
+                ..Update::default()
+            },
+            Instant::now(),
+        );
+        assert!(changed);
+        assert_eq!(state.status, Some((CANNOT_CANCEL.into(), true)));
+        assert!(!state.newsletter.unsubscribing);
+    }
+
+    #[test]
+    fn r3_cancel_with_pending_a_and_active_b_cancels_both_and_shows_b_actions() {
+        let storage = MemoryStorage::new();
+        let meta = MemoryStorage::new();
+        let intents = Arc::<Intents>::default();
+        let clock = Arc::new(Mutex::new(1_700_000_000));
+        let (mut desk, server) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+        server.say(
+            200,
+            json!({"ok": true, "next": "done", "signup_token": "tok-a"}),
+        );
+        assert_eq!(act(&mut desk, &you()).stage, Stage::Subscribed);
+        assert_eq!(
+            act(&mut desk, &Intent::Cancel).answer,
+            Some(Answer::UnsubscribeQueued)
+        );
+        let b = Intent::Subscribe {
+            email: "b@example.com".into(),
+            name: String::new(),
+        };
+        server.say(503, json!({"ok": false, "error": "project_paused"}));
+        server.say(
+            200,
+            json!({"ok": true, "next": "done", "signup_token": "tok-b"}),
+        );
+        let b_res = act(&mut desk, &b);
+        // Screen must describe B (active), not A: unsubscribing=false, has_token=true.
+        assert_eq!(
+            (b_res.stage, b_res.unsubscribing, b_res.has_token),
+            (Stage::Subscribed, false, true)
+        );
+        // Pressing Cancel while A is still offline keeps Intent::Cancel so B follows.
+        server.say(503, json!({"ok": false, "error": "project_paused"}));
+        let c1 = act(&mut desk, &Intent::Cancel);
+        assert_eq!(c1.answer, Some(Answer::UnsubscribeQueued));
+        assert_eq!(intents.waiting(), Some(Intent::Cancel));
+        // Server comes back: A confirms, then B is immediately unsubscribed too.
+        *clock.lock().unwrap() += UNSUB_MAX_DELAY;
+        server.say(200, json!({"ok": true}));
+        server.say(200, json!({"ok": true}));
+        let c2 = desk.run(Command::Refresh { force: false });
+        assert_eq!(
+            (c2.stage, c2.answer, c2.unsubscribing),
+            (Stage::Off, Some(Answer::Cancelled), false)
+        );
+        assert!(desk.pending_unsubscribe().is_none());
+        assert_eq!(intents.waiting(), None);
+        let asked = server.asked.lock().unwrap();
+        let unsubs: Vec<String> = asked
+            .iter()
+            .filter(|r| r.url.ends_with("/v1/unsubscribe"))
+            .map(|r| {
+                serde_json::from_str::<Value>(r.body.as_deref().unwrap()).unwrap()["signup_token"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(unsubs, ["tok-a", "tok-a", "tok-a", "tok-a", "tok-b"]);
+    }
+
+    #[test]
+    fn r4_cancel_a_offline_queue_b_cancel_b_ends_off_when_a_confirms() {
+        let storage = MemoryStorage::new();
+        let meta = MemoryStorage::new();
+        let intents = Arc::<Intents>::default();
+        let clock = Arc::new(Mutex::new(1_700_000_000));
+        let (mut desk, server) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+        server.say(
+            200,
+            json!({"ok": true, "next": "done", "signup_token": "tok-a"}),
+        );
+        assert_eq!(act(&mut desk, &you()).stage, Stage::Subscribed);
+        assert_eq!(
+            act(&mut desk, &Intent::Cancel).answer,
+            Some(Answer::UnsubscribeQueued)
+        );
+        // Queue B offline (A fails with no reply -> stripped from active slot + state reset).
+        let b = Intent::Subscribe {
+            email: "b@example.com".into(),
+            name: String::new(),
+        };
+        assert_eq!(act(&mut desk, &b).stage, Stage::Queued);
+        // Cancel B while still offline: A stays pending, state is Off (not Subscribed).
+        let cb = act(&mut desk, &Intent::Cancel);
+        assert_eq!(
+            (cb.stage, cb.answer),
+            (Stage::Off, Some(Answer::UnsubscribeQueued))
+        );
+        // Server comes back and confirms A: final stage must stay Off.
+        *clock.lock().unwrap() += UNSUB_MAX_DELAY;
+        server.say(200, json!({"ok": true}));
+        let done = desk.run(Command::Refresh { force: false });
+        assert_eq!(
+            (done.stage, done.answer, done.unsubscribing),
+            (Stage::Off, Some(Answer::Cancelled), false)
+        );
+    }
+
+    #[test]
+    fn r6_serve_first_branch_never_opens_browser_later() {
+        let storage = MemoryStorage::new();
+        let meta = MemoryStorage::new();
+        let intents = Arc::<Intents>::default();
+        let clock = Arc::new(Mutex::new(1_700_000_000));
+        let (mut desk, server) = desk_full(&storage, &intents, &meta, clock);
+        server.say(
+            200,
+            json!({"ok": true, "next": "done", "signup_token": "tok-a"}),
+        );
+        assert_eq!(act(&mut desk, &you()).stage, Stage::Subscribed);
+        assert_eq!(
+            act(&mut desk, &Intent::Cancel).answer,
+            Some(Answer::UnsubscribeQueued)
+        );
+        // Pending unsubscribe exists AND a saved Subscribe waits; server returns challenge.
+        intents.save(&Intent::Subscribe {
+            email: "b@example.com".into(),
+            name: String::new(),
+        });
+        server.say(
+            403,
+            json!({
+                "ok": false,
+                "error": "challenge_required",
+                "challenge_url": format!("{PROJECT_URL}/subscribe")
+            }),
+        );
+        let (tx, commands) = mpsc::channel();
+        let (_stop, stopped) = mpsc::channel();
+        tx.send(Command::Later).unwrap();
+        drop(tx);
+        let opened = Mutex::new(Vec::new());
+        serve(
+            desk,
+            &commands,
+            &stopped,
+            |_| {},
+            |u| opened.lock().unwrap().push(u.to_owned()),
+        );
+        assert!(opened.into_inner().unwrap().is_empty());
     }
 
     #[test]
