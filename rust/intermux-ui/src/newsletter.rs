@@ -431,7 +431,9 @@ impl HttpClient for SafeHttp {
         } else if path.ends_with("/v1/status") || path.ends_with("/v1/config") {
             let json = response.json();
             let valid = match response.status {
-                200 => json.as_ref().is_some_and(|v| v["ok"].as_bool() == Some(true)),
+                200 => json
+                    .as_ref()
+                    .is_some_and(|v| v["ok"].as_bool() == Some(true)),
                 429 | 500..=599 => true,
                 400..=499 => json.as_ref().is_some_and(|v| {
                     v["ok"].as_bool() == Some(false)
@@ -829,7 +831,10 @@ impl Desk {
         };
         let json = response.json();
         if response.status == 200 {
-            return if json.as_ref().is_some_and(|v| v["ok"].as_bool() == Some(true)) {
+            return if json
+                .as_ref()
+                .is_some_and(|v| v["ok"].as_bool() == Some(true))
+            {
                 UnsubOutcome::Confirmed
             } else {
                 UnsubOutcome::Retry(None)
@@ -943,7 +948,9 @@ impl Desk {
             let answer = self
                 .flush_unsubscribe(true)
                 .unwrap_or(Answer::UnsubscribeQueued);
-            let keep = self.pending_unsubscribe().is_some_and(|p| p.token == pending.token);
+            let keep = self
+                .pending_unsubscribe()
+                .is_some_and(|p| p.token == pending.token);
             return (answer, keep);
         }
         let newer_attempt =
@@ -2735,7 +2742,12 @@ mod tests {
         server.say(400, json!({"ok": false, "error": "invalid_token"}));
         let update = act(&mut desk, &Intent::Cancel);
         assert_eq!(
-            (update.stage, update.answer, update.has_token, update.unsubscribing),
+            (
+                update.stage,
+                update.answer,
+                update.has_token,
+                update.unsubscribing
+            ),
             (Stage::Confirm, Some(Answer::CannotCancel), false, false)
         );
         assert_eq!(intents.waiting(), None);
@@ -2746,7 +2758,10 @@ mod tests {
         let (mut state, _) = useful();
         state.newsletter_update(moved(Stage::Confirm), Instant::now());
         state.newsletter.cancelling = true;
-        state.newsletter_update(answered(Stage::Confirm, Answer::CannotCancel), Instant::now());
+        state.newsletter_update(
+            answered(Stage::Confirm, Answer::CannotCancel),
+            Instant::now(),
+        );
         assert_eq!(state.status.unwrap().0, CANNOT_CANCEL);
     }
 
@@ -2832,10 +2847,21 @@ mod tests {
             json!({"ok": true, "next": "done", "signup_token": "tok-same"}),
         );
         let resub = act(&mut desk, &you());
-        assert_eq!((resub.stage, resub.unsubscribing), (Stage::Subscribed, false));
+        assert_eq!(
+            (resub.stage, resub.unsubscribing),
+            (Stage::Subscribed, false)
+        );
         assert!(desk.pending_unsubscribe().is_none());
         let sub_body: Value = serde_json::from_str(
-            server.asked.lock().unwrap().last().unwrap().body.as_deref().unwrap(),
+            server
+                .asked
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .body
+                .as_deref()
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(sub_body["signup_token"], "tok-same");
@@ -2867,7 +2893,10 @@ mod tests {
         let b_res = act(&mut desk, &b);
         assert_eq!((b_res.stage, b_res.unsubscribing), (Stage::Confirm, true));
         let asked = server.asked.lock().unwrap();
-        assert!(asked[2].url.ends_with("/v1/unsubscribe"), "old cancel runs first");
+        assert!(
+            asked[2].url.ends_with("/v1/unsubscribe"),
+            "old cancel runs first"
+        );
         assert!(asked[3].url.ends_with("/v1/subscribe"));
         let b_body: Value = serde_json::from_str(asked[3].body.as_deref().unwrap()).unwrap();
         assert!(b_body.get("signup_token").is_none() || b_body["signup_token"].is_null());
@@ -2901,7 +2930,12 @@ mod tests {
         *clock.lock().unwrap() += UNSUB_MAX_AGE;
         let expired = desk.run(Command::Refresh { force: false });
         assert_eq!(
-            (expired.stage, expired.answer, expired.has_token, expired.unsubscribing),
+            (
+                expired.stage,
+                expired.answer,
+                expired.has_token,
+                expired.unsubscribing
+            ),
             (Stage::Subscribed, Some(Answer::CannotCancel), false, false)
         );
         assert!(desk.pending_unsubscribe().is_none());
@@ -3131,7 +3165,9 @@ mod tests {
             Desk::with_meta(
                 &portal_url,
                 Arc::new(storage.clone()),
-                Arc::new(bydel_client::UreqClient::with_timeout(Duration::from_secs(5))),
+                Arc::new(bydel_client::UreqClient::with_timeout(Duration::from_secs(
+                    5,
+                ))),
                 Arc::clone(&intents),
                 Arc::new(meta.clone()),
                 Arc::new(now_unix),
@@ -3139,7 +3175,10 @@ mod tests {
         };
         let mut desk = make();
         let sub = act(&mut desk, &you());
-        assert_eq!((sub.stage, sub.answer), (Stage::Queued, Some(Answer::Accepted)));
+        assert_eq!(
+            (sub.stage, sub.answer),
+            (Stage::Queued, Some(Answer::Accepted))
+        );
 
         // Captive portal on unsubscribe keeps token and marks unsubscribing.
         storage.set(

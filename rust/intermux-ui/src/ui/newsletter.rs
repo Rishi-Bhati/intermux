@@ -260,11 +260,7 @@ pub(super) fn settings_card(state: &State) -> El {
             .flex_wrap()
             .child(button(
                 "newsletter-retry",
-                if cancelling {
-                    "Trying…"
-                } else {
-                    "Try again"
-                },
+                if cancelling { "Trying…" } else { "Try again" },
                 Button::Quiet,
                 !cancelling,
                 State::newsletter_cancel,
@@ -490,8 +486,9 @@ mod tests {
         }
         // Subscribed with a token offers Unsubscribe behind the confirmation dialog.
         {
-            let (mut runtime, sent) =
-                runtime_with("newsletter-subscribed", 1240.0, |s| s.newsletter.has_token = true);
+            let (mut runtime, sent) = runtime_with("newsletter-subscribed", 1240.0, |s| {
+                s.newsletter.has_token = true
+            });
             assert!(runtime.find("newsletter-unsubscribe").is_some());
             assert!(runtime.find("newsletter-manage").is_none());
             click(&mut runtime, "newsletter-unsubscribe");
