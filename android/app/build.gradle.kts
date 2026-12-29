@@ -11,12 +11,12 @@ plugins {
 val sharedVersion: String = run {
     val manifest = rootDir.resolve("../rust/intermux-ui/Cargo.toml")
     val line = manifest.takeIf { it.isFile }?.readLines()?.firstOrNull { it.trim().startsWith("version") }
-    Regex("\"([^\"]+)\"").find(line ?: "")?.groupValues?.get(1) ?: "3.0.0-rc.1"
+    Regex("\"([^\"]+)\"").find(line ?: "")?.groupValues?.get(1) ?: "3.0.0"
 }
 
 // Android test builds of one shared version: raise it for every APK that leaves this machine.
 // It becomes the version code (30000 + it) and the "+a<n>" suffix of the version name.
-val androidBuild = 4
+val androidBuild = 5
 
 // The Go engine is optional at build time: with libs/engine.aar the app uses GoEngine, without it
 // (or with -Pintermux.noEngine=true) it builds against the stub in src/engineNone.

@@ -1344,7 +1344,7 @@ dependencies = [
 
 [[package]]
 name = "intermux-common"
-version = "3.0.0-rc.1"
+version = "3.0.0"
 dependencies = [
  "log",
  "serde",
@@ -1353,7 +1353,7 @@ dependencies = [
 
 [[package]]
 name = "intermux-ui"
-version = "3.0.0-rc.1"
+version = "3.0.0"
 dependencies = [
  "bydel-client",
  "crc32fast",

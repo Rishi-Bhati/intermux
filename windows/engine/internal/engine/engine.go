@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	Version             = "3.0.0-rc.1"
+	Version             = "3.0.0"
 	MaxAdoptionsPerUser = 20
 	// MaxBindingsPerUser is far above real use.
 	MaxBindingsPerUser = 256

@@ -4,7 +4,7 @@ export const GUIDES_URL = "/guides";
 export const RELEASES_URL = `${GITHUB_URL}/releases`;
 export const LATEST_RELEASE_URL = `${GITHUB_URL}/releases/latest`;
 export const WINDOWS_URL = `${GITHUB_URL}/blob/main/windows/README.md`;
-export const VERSION = "3.0.0-rc.1";
+export const VERSION = "3.0.0";
 
 /** The asset every Linux release carries. `releases/latest/download/<name>` always points at the newest one. */
 export const TARBALL = "intermux-linux-x86_64.tar.gz";

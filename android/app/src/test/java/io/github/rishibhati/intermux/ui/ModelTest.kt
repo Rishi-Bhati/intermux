@@ -109,7 +109,7 @@ class ModelTest {
         assertTrue(snap.liveMove)
         assertEquals("android", snap.platform)
         assertFalse(snap.engine.needsSetup)
-        assertEquals("3.0.0-rc.1", snap.engine.version)
+        assertEquals("3.0.0", snap.engine.version)
         assertEquals(1, snap.removed.size)
         assertEquals("Chat", snap.removed[0].name)
         assertEquals(1, snap.notices.size)
