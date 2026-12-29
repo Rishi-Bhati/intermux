@@ -159,7 +159,8 @@
   "android": {"schema": 1, "channels": {"stable": {"version": "3.0.0", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/v3.0.0", "platforms": {"android": {"build": 5}}}, "beta": {"version": "3.0.0", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/v3.0.0", "platforms": {"android": {"build": 7}}}}},
   "android newer system": {"schema": 1, "channels": {"stable": {"version": "3.0.0", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/v3.0.0", "platforms": {"android": {"build": 5}}}, "beta": {"version": "3.1.0", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/v3.1.0", "platforms": {"android": {"build": 8, "min_sdk": 35}}}}},
   "windows only": {"schema": 1, "channels": {"stable": {"version": "4.0.0", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/v4.0.0", "platforms": {"windows": {}}}}},
-  "rc1": {"schema": 1, "channels": {"stable": {"version": "2.2.1", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v2.2.1", "platforms": {"linux": {}}}, "beta": {"version": "3.0.0-rc.1", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/v3.0.0-rc.1", "summary": "Release candidate 1", "platforms": {"linux": {}, "windows": {}, "android": {"build": 4, "min_sdk": 29}}}}}
+  "rc1": {"schema": 1, "channels": {"stable": {"version": "2.2.1", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v2.2.1", "platforms": {"linux": {}}}, "beta": {"version": "3.0.0-rc.1", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/v3.0.0-rc.1", "summary": "Release candidate 1", "platforms": {"linux": {}, "windows": {}, "android": {"build": 4, "min_sdk": 29}}}}},
+  "release300": {"schema": 1, "channels": {"stable": {"version": "3.0.0", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0", "summary": "InterMux 3.0.0 for Linux, Windows and Android.", "platforms": {"linux": {}, "windows": {}, "android": {"build": 5, "min_sdk": 29}}}, "beta": {"version": "3.0.0-beta.2.1", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0-beta.2.1", "summary": "Older beta", "platforms": {"linux": {}, "windows": {}}}}}
  },
  "picks": [
   {"name": "December 2026, on the current beta", "manifest": "2026-12", "platform": "linux", "current": "3.0.0-beta.2.1", "include_beta": null, "sdk": 34, "offer": null},
@@ -189,6 +190,14 @@
   {"name": "beta.2.1+a3 is offered rc.1+a4 on Android", "manifest": "rc1", "platform": "android", "current": "3.0.0-beta.2.1+a3", "include_beta": null, "sdk": 34, "offer": "3.0.0-rc.1+a4"},
   {"name": "rc.1 is not re-offered rc.1", "manifest": "rc1", "platform": "linux", "current": "3.0.0-rc.1", "include_beta": null, "sdk": 34, "offer": null},
   {"name": "rc.1 stays on the beta channel and hears about newer betas", "manifest": "both", "platform": "linux", "current": "3.0.0-rc.1", "include_beta": null, "sdk": 34, "offer": "3.1.0-beta.1"},
+  {"name": "2.2.1 is offered 3.0.0 stable on Linux", "manifest": "release300", "platform": "linux", "current": "2.2.1", "include_beta": null, "sdk": 34, "offer": "3.0.0"},
+  {"name": "beta.2 is offered 3.0.0 on Linux", "manifest": "release300", "platform": "linux", "current": "3.0.0-beta.2", "include_beta": null, "sdk": 34, "offer": "3.0.0"},
+  {"name": "beta.2.1 is offered 3.0.0 on Linux", "manifest": "release300", "platform": "linux", "current": "3.0.0-beta.2.1", "include_beta": null, "sdk": 34, "offer": "3.0.0"},
+  {"name": "beta.2.1 is offered 3.0.0 on Windows", "manifest": "release300", "platform": "windows", "current": "3.0.0-beta.2.1", "include_beta": null, "sdk": 34, "offer": "3.0.0"},
+  {"name": "beta.2.1+a3 is offered 3.0.0+a5 on Android", "manifest": "release300", "platform": "android", "current": "3.0.0-beta.2.1+a3", "include_beta": null, "sdk": 34, "offer": "3.0.0+a5"},
+  {"name": "3.0.0 is not offered itself or older beta on Linux", "manifest": "release300", "platform": "linux", "current": "3.0.0", "include_beta": true, "sdk": 34, "offer": null},
+  {"name": "3.0.0 is not offered itself or older beta on Windows", "manifest": "release300", "platform": "windows", "current": "3.0.0", "include_beta": true, "sdk": 34, "offer": null},
+  {"name": "3.0.0+a5 is not offered itself or older beta on Android", "manifest": "release300", "platform": "android", "current": "3.0.0+a5", "include_beta": true, "sdk": 34, "offer": null},
   {"name": "a running version nobody understands", "manifest": "both", "platform": "linux", "current": "custom", "include_beta": null, "sdk": 34, "offer": null}
  ],
  "due": [
