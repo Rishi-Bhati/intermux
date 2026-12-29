@@ -28,8 +28,14 @@ pub(super) enum Section {
 }
 
 /// Which sections a platform shows. Passwordless routing is a Linux (polkit) setting only.
+/// Newsletter sits right after RecentlyRemoved so it stays at the top of the side column on wide
+/// windows (never pushed off-screen by long route lists) and in the upper half on narrow ones.
 pub(super) fn sections(windows: bool) -> Vec<Section> {
-    let mut list = vec![Section::SavedRoutes, Section::RecentlyRemoved];
+    let mut list = vec![
+        Section::SavedRoutes,
+        Section::RecentlyRemoved,
+        Section::Newsletter,
+    ];
     if !windows {
         list.push(Section::Authorization);
     }
@@ -37,7 +43,6 @@ pub(super) fn sections(windows: bool) -> Vec<Section> {
         Section::Recovery,
         Section::Diagnostics,
         Section::Updates,
-        Section::Newsletter,
         Section::About,
     ]);
     list
@@ -888,6 +893,24 @@ pub(super) fn scene_windows(s: &mut State) {
     s.snapshot = Some(snapshot);
 }
 
+pub(super) fn scene_linux_six_routes(s: &mut State) {
+    scene_linux(s);
+    if let Some(snap) = s.snapshot.as_mut() {
+        snap.bindings = (0..6)
+            .map(|i| demo_route("enp3s0", &format!("/usr/bin/app-{i}"), &format!("App {i}")))
+            .collect();
+        snap.recently_removed = (0..6)
+            .map(|i| Removed {
+                iface: "wlan0".into(),
+                app: format!("/usr/bin/old-{i}"),
+                name: format!("Old {i}"),
+                network: Some("Wi-Fi".into()),
+                removed_at: unix_now() - (i as f64 + 1.0) * 60.0,
+            })
+            .collect();
+    }
+}
+
 /// Before the first snapshot: every control disabled.
 pub(super) fn scene_loading(s: &mut State) {
     s.page = Page::Settings;
@@ -939,6 +962,59 @@ mod tests {
         }
         assert_eq!(linux.first(), Some(&Section::SavedRoutes));
         assert_eq!(linux.last(), Some(&Section::About));
+        // Newsletter is near the top in narrow single-column order and first in the wide side column.
+        assert_eq!(linux.get(2), Some(&Section::Newsletter));
+        assert_eq!(windows.get(2), Some(&Section::Newsletter));
+    }
+
+    #[test]
+    fn newsletter_is_visible_without_scrolling_at_default_size() {
+        for (windows, saved_count) in [
+            (false, 0usize),
+            (false, 6usize),
+            (true, 0usize),
+            (true, 6usize),
+        ] {
+            let mut state = State::default();
+            if windows {
+                scene_windows(&mut state);
+            } else {
+                scene_linux(&mut state);
+            }
+            if let Some(snap) = state.snapshot.as_mut() {
+                snap.bindings = (0..saved_count)
+                    .map(|i| {
+                        demo_route("enp3s0", &format!("/usr/bin/app-{i}"), &format!("App {i}"))
+                    })
+                    .collect();
+                if saved_count == 6 {
+                    snap.recently_removed = (0..6)
+                        .map(|i| Removed {
+                            iface: "wlan0".into(),
+                            app: format!("/usr/bin/old-{i}"),
+                            name: format!("Old {i}"),
+                            network: Some("Wi-Fi".into()),
+                            removed_at: unix_now() - (i as f64 + 1.0) * 60.0,
+                        })
+                        .collect();
+                }
+            }
+            let env = Env {
+                system_dark: true,
+                ..Env::default()
+            };
+            let mut rt = Runtime::new(state, view, (1240.0, 775.0), env);
+            rt.frame(1.0 / 60.0);
+            rt.frame(1.0 / 60.0);
+            let (_, btn_y) = rt
+                .find("newsletter-subscribe")
+                .expect("newsletter-subscribe visible");
+            let (_, head_y) = rt.find("newsletter").expect("newsletter section");
+            assert!(
+                head_y < 775.0 && btn_y < 740.0,
+                "windows={windows} saved={saved_count}: newsletter head_y={head_y}, btn_y={btn_y}"
+            );
+        }
     }
 
     #[test]

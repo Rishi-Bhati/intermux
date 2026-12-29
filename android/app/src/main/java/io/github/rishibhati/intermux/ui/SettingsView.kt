@@ -14,9 +14,25 @@ import org.json.JSONObject
 
 /**
  * The Settings page (desktop `settings.rs`): Saved routes, Recently removed, Networks (DNS and speed
- * limit per network), Always-on VPN, Recovery, Diagnostics, Updates, Newsletter, About. Two columns on tablets.
+ * limit per network), Always-on VPN, Appearance, Newsletter, Recovery, Widgets, Diagnostics, Updates,
+ * About. Two columns on tablets.
  */
 object SettingsView {
+    /** Section order in pure strings so JVM unit tests verify placement without Android views. */
+    fun sectionOrder(wide: Boolean): List<String> = if (wide) {
+        listOf(
+            "saved_routes", "recently_removed", "networks", "recovery",
+            "vpn_control", "always_on", "appearance", "newsletter",
+            "widgets", "diagnostics", "updates", "about",
+        )
+    } else {
+        listOf(
+            "vpn_control", "saved_routes", "recently_removed", "networks",
+            "always_on", "appearance", "newsletter", "recovery",
+            "widgets", "diagnostics", "updates", "about",
+        )
+    }
+
     fun build(a: MainActivity): View {
         val ui = a.ui
         val s = a.snap
@@ -30,10 +46,10 @@ object SettingsView {
             }, ui.fill())
         }
         val main = listOf(savedRoutes(a, s, enabled), recentlyRemoved(a, s, enabled), networks(a, s, enabled), recovery(a, enabled))
-        val side = listOf(vpnControl(a, s, enabled), alwaysOn(a), appearance(a), widgets(a), diagnostics(a, enabled),
-            section(a, "Updates", null, rows(a, UpdatesView.rows(a))), newsletter(a), about(a, s))
+        val side = listOf(vpnControl(a, s, enabled), alwaysOn(a), appearance(a), newsletter(a), widgets(a), diagnostics(a, enabled),
+            section(a, "Updates", null, rows(a, UpdatesView.rows(a))), about(a, s))
         if (!a.wide) {
-            (side.take(1) + main.take(3) + side.drop(1).take(2) + main.drop(3) + side.drop(3)).forEach { page.addView(it, ui.fill()) }
+            (side.take(1) + main.take(3) + side.drop(1).take(3) + main.drop(3) + side.drop(4)).forEach { page.addView(it, ui.fill()) }
             return page
         }
         page.addView(ui.row().apply {
@@ -310,7 +326,7 @@ object SettingsView {
     private fun newsletter(a: MainActivity): View {
         val ui = a.ui
         val stage = a.core.news.stage
-        val (word, tone, detail) = NewsletterView.words(stage, a.core.news.unsubscribing)
+        val (word, tone, detail) = NewsletterView.words(stage, a.core.news.unsubscribing, a.core.news.hasToken)
         val card = padded(a).apply {
             addView(ui.row(gap = 9).apply {
                 addView(ui.copy("News by email", 14f, 630, Tone.TEXT), ui.weighted())

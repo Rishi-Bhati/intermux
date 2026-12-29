@@ -37,6 +37,26 @@ pub const SCENES: &[Scene] = &[
     ("newsletter-browser", super::newsletter::scene_browser),
     ("newsletter-queued", super::newsletter::scene_queued),
     ("newsletter-subscribed", super::newsletter::scene_subscribed),
+    (
+        "newsletter-settings-six",
+        super::newsletter::scene_settings_six,
+    ),
+    (
+        "newsletter-linux-subscribed-token",
+        super::newsletter::scene_linux_subscribed_token,
+    ),
+    (
+        "newsletter-linux-subscribed-notoken",
+        super::newsletter::scene_linux_subscribed_notoken,
+    ),
+    (
+        "newsletter-windows-settings",
+        super::newsletter::scene_windows_settings,
+    ),
+    (
+        "newsletter-windows-subscribed-token",
+        super::newsletter::scene_windows_subscribed_token,
+    ),
     ("update-notice", super::updates::scene_notice),
     ("update-dialog", super::updates::scene_dialog),
     (

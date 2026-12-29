@@ -182,6 +182,11 @@ pub(super) fn settings_card(state: &State) -> El {
                 AMBER,
                 "Open the email we sent you and confirm. If you don't, you won't be signed up.",
             ),
+            Stage::Subscribed if state.newsletter.has_token => (
+                "On",
+                GREEN,
+                "You get InterMux news by email. You can unsubscribe here any time.",
+            ),
             Stage::Subscribed => (
                 "On",
                 GREEN,
@@ -339,6 +344,32 @@ pub(super) fn scene_subscribed(s: &mut State) {
     s.newsletter.stage = Stage::Subscribed;
 }
 
+pub(super) fn scene_settings_six(s: &mut State) {
+    settings::scene_linux_six_routes(s);
+}
+
+pub(super) fn scene_linux_subscribed_token(s: &mut State) {
+    settings::scene_linux(s);
+    s.newsletter.stage = Stage::Subscribed;
+    s.newsletter.has_token = true;
+}
+
+pub(super) fn scene_linux_subscribed_notoken(s: &mut State) {
+    settings::scene_linux(s);
+    s.newsletter.stage = Stage::Subscribed;
+    s.newsletter.has_token = false;
+}
+
+pub(super) fn scene_windows_settings(s: &mut State) {
+    settings::scene_windows(s);
+}
+
+pub(super) fn scene_windows_subscribed_token(s: &mut State) {
+    settings::scene_windows(s);
+    s.newsletter.stage = Stage::Subscribed;
+    s.newsletter.has_token = true;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,11 +522,25 @@ mod tests {
             });
             assert!(runtime.find("newsletter-unsubscribe").is_some());
             assert!(runtime.find("newsletter-manage").is_none());
+            let a11y = runtime.a11y_json();
+            assert!(
+                a11y.contains("You get InterMux news by email. You can unsubscribe here any time.")
+            );
+            assert!(!a11y.contains("link in any of our emails"));
             click(&mut runtime, "newsletter-unsubscribe");
             assert!(runtime.state.dialog.is_some(), "asks for confirmation");
             assert_eq!(sent.try_iter().count(), 0);
             runtime.state.newsletter_cancel();
             assert_eq!(sent.try_iter().collect::<Vec<_>>(), [Command::Act]);
+        }
+        // Subscribed without a token keeps the email-link guidance and How to unsubscribe.
+        {
+            let (runtime, _sent) = runtime_with("newsletter-subscribed", 1240.0, |s| {
+                s.newsletter.has_token = false
+            });
+            let a11y = runtime.a11y_json();
+            assert!(a11y.contains("use the link in any of our emails"));
+            assert!(runtime.find("newsletter-manage").is_some());
         }
         // Pending unsubscribe survives restart and shows Unsubscribing with Try again.
         {

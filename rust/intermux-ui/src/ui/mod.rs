@@ -268,7 +268,7 @@ fn page_title(page: Page) -> (&'static str, &'static str) {
         ),
         Page::Settings => (
             "Settings",
-            "Manage authorization, recovery, and diagnostics.",
+            "Manage routes, the newsletter, updates, and diagnostics.",
         ),
         Page::Queue => (
             "Launch queue",

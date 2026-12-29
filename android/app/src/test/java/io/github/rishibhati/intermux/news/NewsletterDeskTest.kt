@@ -5,6 +5,8 @@ import com.bydel.client.BydelHttpException
 import com.bydel.client.BydelHttpRequest
 import com.bydel.client.BydelHttpResponse
 import com.bydel.client.MemoryStorage
+import io.github.rishibhati.intermux.ui.NewsletterView
+import io.github.rishibhati.intermux.ui.SettingsView
 import io.github.rishibhati.intermux.update.UpdateState
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -745,5 +747,35 @@ class NewsletterDeskTest {
         askedRelease = NewsRules.release("3.0.0-beta.2.1")
         desk.shown()
         assertEquals(1, JSONObject(storage.snapshot()!!).getInt("ask_count"))
+    }
+
+    @Test
+    fun settingsPlacesNewsletterRightAfterAppearanceWithoutMovingCoreSections() {
+        val phone = SettingsView.sectionOrder(wide = false)
+        assertEquals(listOf("vpn_control", "saved_routes", "recently_removed", "networks"), phone.take(4))
+        assertEquals(phone.indexOf("appearance") + 1, phone.indexOf("newsletter"))
+        assertTrue(phone.indexOf("newsletter") < phone.indexOf("recovery"))
+        assertTrue(phone.indexOf("newsletter") < phone.indexOf("updates"))
+
+        val tablet = SettingsView.sectionOrder(wide = true)
+        assertEquals(tablet.indexOf("appearance") + 1, tablet.indexOf("newsletter"))
+        assertTrue(tablet.indexOf("newsletter") < tablet.indexOf("diagnostics"))
+    }
+
+    @Test
+    fun newsletterWordsMatchDesktopForEveryState() {
+        assertEquals("Off", NewsletterView.words(Stage.OFF).first)
+        assertEquals("Waiting", NewsletterView.words(Stage.QUEUED).first)
+        assertEquals("One more step", NewsletterView.words(Stage.BROWSER).first)
+        assertEquals("Confirm by email", NewsletterView.words(Stage.CONFIRM).first)
+        assertEquals("Unsubscribing", NewsletterView.words(Stage.SUBSCRIBED, unsubscribing = true).first)
+
+        val withToken = NewsletterView.words(Stage.SUBSCRIBED, unsubscribing = false, hasToken = true)
+        assertEquals("On", withToken.first)
+        assertEquals("You get InterMux news by email. You can unsubscribe here any time.", withToken.third)
+
+        val withoutToken = NewsletterView.words(Stage.SUBSCRIBED, unsubscribing = false, hasToken = false)
+        assertEquals("On", withoutToken.first)
+        assertEquals("To change what you get or to unsubscribe, use the link in any of our emails.", withoutToken.third)
     }
 }
