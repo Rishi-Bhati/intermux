@@ -56,6 +56,15 @@ class NewsletterDeskTest {
     }
 
     @Test
+    fun prereleaseVersionsUseBetaChannel() {
+        assertEquals(com.bydel.client.BuildChannel.BETA, NewsletterDesk.buildChannel("3.0.0-beta.2.1"))
+        assertEquals(com.bydel.client.BuildChannel.BETA, NewsletterDesk.buildChannel("3.0.0-rc.1"))
+        assertEquals(com.bydel.client.BuildChannel.BETA, NewsletterDesk.buildChannel("3.0.0-alpha.1"))
+        assertEquals(com.bydel.client.BuildChannel.STABLE, NewsletterDesk.buildChannel("3.0.0"))
+        assertEquals(com.bydel.client.BuildChannel.STABLE, NewsletterDesk.buildChannel("3.0.0+a4"))
+    }
+
+    @Test
     fun sendsOnlyWhatItNeedsAndWaitsForTheEmail() {
         val desk = desk()
         say(200, """{"ok":true,"next":"check_email"}""")

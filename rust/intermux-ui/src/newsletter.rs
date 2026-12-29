@@ -198,7 +198,10 @@ pub fn release(version: &str) -> String {
 }
 
 fn build_channel(version: &str) -> BuildChannel {
-    if version.contains("-beta") {
+    if ["-beta", "-rc", "-alpha"]
+        .iter()
+        .any(|pre| version.contains(pre))
+    {
         BuildChannel::Beta
     } else {
         BuildChannel::Stable
@@ -1694,6 +1697,15 @@ mod tests {
         assert_eq!(release("3.0.0-beta.2.1"), "3.0");
         assert_eq!(release("3.1"), "3.1");
         assert_eq!(release("4.0.2+a3"), "4.0");
+    }
+
+    #[test]
+    fn prerelease_versions_use_beta_channel() {
+        assert_eq!(build_channel("3.0.0-beta.2.1"), BuildChannel::Beta);
+        assert_eq!(build_channel("3.0.0-rc.1"), BuildChannel::Beta);
+        assert_eq!(build_channel("3.0.0-alpha.1"), BuildChannel::Beta);
+        assert_eq!(build_channel("3.0.0"), BuildChannel::Stable);
+        assert_eq!(build_channel("3.0.0+build.1"), BuildChannel::Stable);
     }
 
     #[test]

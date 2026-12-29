@@ -151,7 +151,7 @@ class NewsletterDesk(
             projectUrl = url,
             platform = "android",
             version = version,
-            buildChannel = if (version.contains("-beta")) BuildChannel.BETA else BuildChannel.STABLE,
+            buildChannel = buildChannel(version),
             storage = storage,
             // No usage events: the server hears from this phone only about a sign-up.
             events = false,
@@ -564,6 +564,13 @@ class NewsletterDesk(
         const val UNSUB_MIN_DELAY_SECS = 60L
         const val UNSUB_MAX_DELAY_SECS = 24L * 60L * 60L
         const val UNSUB_MAX_AGE_SECS = 30L * 24L * 60L * 60L
+
+        fun buildChannel(version: String): BuildChannel =
+            if (version.contains("-beta") || version.contains("-rc") || version.contains("-alpha")) {
+                BuildChannel.BETA
+            } else {
+                BuildChannel.STABLE
+            }
     }
 }
 
