@@ -416,6 +416,49 @@ def parse_android_deps(json_path: str) -> Tuple[List[Component], List[str]]:
     return comps, errors
 
 
+def _is_python_bundle_file(rel_path: str) -> bool:
+    """True for files that belong to Python itself and are covered by Python's licence."""
+    norm = rel_path.replace("\\", "/")
+    base = os.path.basename(norm)
+    return (
+        base.startswith("libpython")
+        or base == "base_library.zip"
+        or "/lib-dynload/" in f"/{norm}"
+        or bool(re.search(r"(^|/)python3(\.\d+)?(/|$)", norm))
+    )
+
+
+def _find_python_licence() -> Optional[str]:
+    import sysconfig
+
+    candidates: List[str] = []
+    stdlib = sysconfig.get_path("stdlib") or ""
+    if stdlib:
+        candidates.append(os.path.join(stdlib, "LICENSE.txt"))
+        candidates.append(os.path.join(stdlib, "LICENSE"))
+        parent = os.path.dirname(stdlib)
+        if parent:
+            candidates.append(os.path.join(parent, "LICENSE.txt"))
+            candidates.append(os.path.join(parent, "LICENSE"))
+    for base in (sys.prefix, sys.base_prefix):
+        if base:
+            candidates.append(os.path.join(base, "LICENSE.txt"))
+            candidates.append(os.path.join(base, "LICENSE"))
+            candidates.append(
+                os.path.join(
+                    base,
+                    "lib",
+                    f"python{sys.version_info.major}.{sys.version_info.minor}",
+                    "LICENSE.txt",
+                )
+            )
+    candidates.append("/usr/share/doc/python3/copyright")
+    for cand in candidates:
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
 def collect_linux_bundle_licences(bundle_dir: str) -> Tuple[List[Component], List[str]]:
     """Collect PyInstaller, Python, Tcl/Tk, and bundled system .so copyright files on Linux."""
     comps: List[Component] = []
@@ -424,10 +467,30 @@ def collect_linux_bundle_licences(bundle_dir: str) -> Tuple[List[Component], Lis
         errors.append(f"linux/bundle: directory does not exist: {bundle_dir}")
         return comps, errors
 
-    # Check PyInstaller's own licence from the installed Python environment
+    # (a) Python's own licence (setup-python has no Debian package copyright file).
+    py_lic = _find_python_licence()
+    if py_lic:
+        txt = read_text(py_lic)
+        comps.append(
+            Component(
+                "linux",
+                "Python",
+                sys.version.split()[0],
+                "PSF-2.0",
+                extract_copyright([txt]),
+                "runtime",
+                py_lic,
+                txt,
+            )
+        )
+    else:
+        errors.append("linux/bundle: Python licence file (LICENSE.txt) not found")
+
+    # (b) PyInstaller's own licence from the installed Python environment.
     pyi_lic = None
     try:
         import importlib.metadata
+
         dist = importlib.metadata.distribution("pyinstaller")
         for f in dist.files or []:
             if re.search(r"copying|license", str(f), re.IGNORECASE):
@@ -439,34 +502,84 @@ def collect_linux_bundle_licences(bundle_dir: str) -> Tuple[List[Component], Lis
         pass
     if pyi_lic:
         txt = read_text(pyi_lic)
-        comps.append(Component("linux", "PyInstaller bootloader", "bundled", "GPL-2.0-or-later WITH Bootloader-exception", extract_copyright([txt]), "bundler", pyi_lic, txt))
+        comps.append(
+            Component(
+                "linux",
+                "PyInstaller bootloader",
+                "bundled",
+                "GPL-2.0-or-later WITH Bootloader-exception",
+                extract_copyright([txt]),
+                "bundler",
+                pyi_lic,
+                txt,
+            )
+        )
+    else:
+        errors.append("linux/bundle: PyInstaller licence file not found")
 
-    # Map bundled .so / Tcl / Tk / Python files to OS packages via dpkg-query when on Debian/Ubuntu
-    files_to_query = []
+    # (c) Map bundled .so / Tcl / Tk files to OS packages via dpkg-query when on Debian/Ubuntu.
+    files_to_query: List[str] = []
     for root, _, files in os.walk(bundle_dir):
         for f in files:
             if f in ("intermuxd", "intermux-tray", "intermux-ui", "intermux"):
                 continue
-            if ".so" in f or f.startswith(("libpython", "libtcl", "libtk")) or root.endswith(("tcl", "tk")):
-                files_to_query.append(os.path.join(root, f))
-
-    seen_pkgs = set()
-    if shutil.which("dpkg-query") and files_to_query:
-        for fp in sorted(set(files_to_query)):
-            # Resolve basename in system library dirs (PyInstaller copies .so files out of /lib /usr/lib)
-            base = os.path.basename(fp)
-            proc = subprocess.run(["dpkg-query", "-S", f"*/{base}"], capture_output=True, text=True)
-            if proc.returncode != 0:
+            full = os.path.join(root, f)
+            rel = os.path.relpath(full, bundle_dir)
+            if _is_python_bundle_file(rel):
                 continue
+            if ".so" in f or f.startswith(("libtcl", "libtk")) or root.endswith(("tcl", "tk")):
+                files_to_query.append(full)
+
+    files_to_query = sorted(set(files_to_query))
+    seen_pkgs = set()
+    dpkg_query = shutil.which("dpkg-query")
+    if dpkg_query and files_to_query:
+        unowned: List[str] = []
+        for fp in files_to_query:
+            base = os.path.basename(fp)
+            rel = os.path.relpath(fp, bundle_dir)
+            proc = subprocess.run([dpkg_query, "-S", f"*/{base}"], capture_output=True, text=True)
+            if proc.returncode != 0:
+                unowned.append(rel)
+                continue
+            found_copyright = False
             for line in proc.stdout.splitlines():
                 pkg = line.split(":", 1)[0].strip()
-                if not pkg or pkg in seen_pkgs:
+                if not pkg:
                     continue
-                seen_pkgs.add(pkg)
                 cpath = os.path.join("/usr/share/doc", pkg, "copyright")
-                if os.path.isfile(cpath):
+                if not os.path.isfile(cpath):
+                    continue
+                found_copyright = True
+                if pkg not in seen_pkgs:
+                    seen_pkgs.add(pkg)
                     txt = read_text(cpath)
-                    comps.append(Component("linux", f"system:{pkg}", "build-host", "Debian-copyright", extract_copyright([txt]), "linux-bundle-lib", cpath, txt))
+                    comps.append(
+                        Component(
+                            "linux",
+                            f"system:{pkg}",
+                            "build-host",
+                            "Debian-copyright",
+                            extract_copyright([txt]),
+                            "linux-bundle-lib",
+                            cpath,
+                            txt,
+                        )
+                    )
+            if not found_copyright:
+                unowned.append(rel)
+        for rel in unowned:
+            errors.append(
+                f"linux/bundle: unowned bundled library (no Debian package copyright found): {rel}"
+            )
+    elif files_to_query:
+        names = ", ".join(os.path.relpath(fp, bundle_dir) for fp in files_to_query)
+        print(
+            f"WARNING: dpkg-query not found; cannot verify Debian package copyrights for "
+            f"{len(files_to_query)} bundled file(s) ({names}). "
+            f"This package is for private tests only.",
+            file=sys.stderr,
+        )
     return comps, errors
 
 

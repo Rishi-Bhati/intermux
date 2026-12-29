@@ -1,13 +1,27 @@
 import gzip
+import importlib.metadata
+import importlib.util
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "scripts", "make-notices.py")
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location("make_notices", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    sys.modules["make_notices"] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 MIT_TEXT = """MIT License
 
@@ -187,6 +201,76 @@ class MakeNoticesTest(unittest.TestCase):
             self.assertIn("androidx.core:core 1.16.0", text)
             self.assertIn("androidx.activity:activity 1.8.0", text)
             self.assertIn("bydel-client (kotlin)", text)
+
+    def test_linux_bundle_includes_python_licence_and_fails_when_missing(self):
+        mod = load_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = os.path.join(tmp, "bundle")
+            os.makedirs(bundle)
+            write_file(os.path.join(bundle, "libpython3.11.so.1.0"), "")
+            py_lic = write_file(os.path.join(tmp, "py-LICENSE.txt"), "PSF LICENSE AGREEMENT\nCopyright (c) 2001 Python Software Foundation\n")
+            pyi_lic = write_file(os.path.join(tmp, "COPYING.txt"), "GPL-2.0-or-later WITH Bootloader-exception\n")
+
+            fake_dist = mock.Mock(files=["COPYING.txt"])
+            fake_dist.locate_file.return_value = pyi_lic
+
+            # (a) Found Python + PyInstaller licence; libpython skipped from dpkg-query.
+            with mock.patch.object(mod, "_find_python_licence", return_value=py_lic), \
+                 mock.patch.object(importlib.metadata, "distribution", return_value=fake_dist), \
+                 mock.patch.object(mod.shutil, "which", return_value="/usr/bin/dpkg-query"):
+                comps, errs = mod.collect_linux_bundle_licences(bundle)
+            self.assertEqual(errs, [])
+            names = [c.name for c in comps]
+            self.assertIn("Python", names)
+            self.assertIn("PyInstaller bootloader", names)
+
+            # (a) Missing Python licence -> error.
+            with mock.patch.object(mod, "_find_python_licence", return_value=None), \
+                 mock.patch.object(importlib.metadata, "distribution", return_value=fake_dist), \
+                 mock.patch.object(mod.shutil, "which", return_value=None):
+                _, errs = mod.collect_linux_bundle_licences(bundle)
+            self.assertTrue(any("Python licence" in e for e in errs), errs)
+
+            # (b) Missing PyInstaller licence -> error.
+            with mock.patch.object(mod, "_find_python_licence", return_value=py_lic), \
+                 mock.patch.object(importlib.metadata, "distribution", side_effect=importlib.metadata.PackageNotFoundError("pyinstaller")), \
+                 mock.patch.object(mod.shutil, "which", return_value=None):
+                _, errs = mod.collect_linux_bundle_licences(bundle)
+            self.assertTrue(any("PyInstaller licence" in e for e in errs), errs)
+
+    def test_linux_bundle_unowned_so_errors_with_dpkg_and_warns_without(self):
+        mod = load_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = os.path.join(tmp, "bundle")
+            write_file(os.path.join(bundle, "_internal", "libpython3.11.so.1.0"), "")
+            write_file(os.path.join(bundle, "_internal", "libmystery.so.1"), "")
+            py_lic = write_file(os.path.join(tmp, "py-LICENSE.txt"), "PSF LICENSE AGREEMENT\n")
+            pyi_lic = write_file(os.path.join(tmp, "COPYING.txt"), "Bootloader-exception\n")
+            fake_dist = mock.Mock(files=["COPYING.txt"])
+            fake_dist.locate_file.return_value = pyi_lic
+
+            # With dpkg-query present: unowned non-Python .so is an error.
+            fake_proc = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="no path found")
+            with mock.patch.object(mod, "_find_python_licence", return_value=py_lic), \
+                 mock.patch.object(importlib.metadata, "distribution", return_value=fake_dist), \
+                 mock.patch.object(mod.shutil, "which", return_value="/usr/bin/dpkg-query"), \
+                 mock.patch.object(mod.subprocess, "run", return_value=fake_proc):
+                _, errs = mod.collect_linux_bundle_licences(bundle)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("libmystery.so.1", errs[0])
+
+            # Without dpkg-query: warning naming the file and "private tests only", no error.
+            err_buf = io.StringIO()
+            with mock.patch.object(mod, "_find_python_licence", return_value=py_lic), \
+                 mock.patch.object(importlib.metadata, "distribution", return_value=fake_dist), \
+                 mock.patch.object(mod.shutil, "which", return_value=None), \
+                 redirect_stderr(err_buf):
+                _, errs = mod.collect_linux_bundle_licences(bundle)
+            self.assertEqual(errs, [])
+            warn = err_buf.getvalue()
+            self.assertIn("WARNING", warn)
+            self.assertIn("libmystery.so.1", warn)
+            self.assertIn("private tests only", warn)
 
 
 if __name__ == "__main__":
