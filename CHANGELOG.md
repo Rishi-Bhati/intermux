@@ -26,7 +26,7 @@ First stable 3.0 release for Linux, Windows and Android. Includes everything fro
 - **Update notices (Linux, Windows and Android).** When a newer InterMux is published, the window and the Android app say so, with "What's new", how to update this kind of install, and "Skip this version". InterMux never downloads or installs an update itself. The check runs when InterMux opens, at most once a day. It reads one public file on GitHub and sends nothing about you or your computer. Settings → Updates has "Check now" and switches for the check and for beta versions. Stable versions hear only of stable versions. On Linux, `intermux update --check` prints the same answer, and the Tk window shows it on one line.
 - **Open reporting portal (Android).** Settings → Diagnostics has the same button as on Linux.
 - **Email about new versions (optional).** Settings has a Newsletter section on Linux, Windows and Android. InterMux also offers it on the routes page, from the third opening on and only after a route has worked: at most once per release line (such as 3.0), and twice in all. "Maybe later" and "Don't ask again" are one press. Before you sign up, InterMux only asks the mailing-list server whether sign-up is open. When you sign up, it sends the address and name you typed, plus its version, platform and a random number. While you are signed up, it checks about once a day whether you still are. You can cancel a pending sign-up or unsubscribe right in Settings; if you are offline, InterMux remembers and tries again later. The website has the same form, and `intermux newsletter` prints the page.
-- **Open-source licences (Linux, Windows and Android).** Settings → About opens the third-party notices for all bundled libraries and fonts. Release builds include Python's and PyInstaller's licences on Linux, Wintun's licence on Windows, and the vendored Bydel client licence on Android.
+- **Open-source licences (Linux, Windows and Android).** Settings → About opens the third-party notices for all bundled libraries, fonts, and components.
 
 ### Changed
 
@@ -47,9 +47,8 @@ First stable 3.0 release for Linux, Windows and Android. Includes everything fro
 - **Routes through a VPN come back after a reconnect (Windows).** When a VPN's adapter went away and came back, Windows had dropped the route InterMux had added for it, and routed apps stayed without a connection. InterMux now adds the route again.
 - **The engine log can be opened (Windows).** Administrators can read `engine.log`.
 - **Network cards inside a Hyper-V virtual machine (Windows).** InterMux took them for virtual adapters. They are now treated as real networks.
-- **Newsletter offer timing and cancellation (Linux, Windows and Android).** The newsletter offer waits until any update notice is dismissed. Version comparison handles numeric pre-release parts properly (such as `beta.10` after `beta.2`). Sign-up and unsubscribe verify the server's JSON response, retry offline or paused requests with backoff and a 30-day final try, keep pending cancels visible across restarts, and never touch an earlier sign-up when cancelling a newer queued or browser-check attempt.
+- **Newsletter offer timing and cancellation (Linux, Windows and Android).** The newsletter offer waits until any update notice is dismissed, and pending cancellations remain visible across restarts until finished. Cancelling a queued or browser-check attempt leaves any earlier sign-up untouched.
 - **Dialog positioning on Android 10.** Dialogs stay steady when the keyboard grows a line.
-- **Windows release tags.** Pre-release tags such as `rc` or `alpha` are marked as pre-releases; `3.0.0` publishes as a normal latest release.
 
 ## [3.0.0-beta.2.1] — 2026-12-06
 
