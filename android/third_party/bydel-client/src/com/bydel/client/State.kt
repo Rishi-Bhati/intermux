@@ -135,6 +135,7 @@ internal class PersistedState(
     var lastSyncAt: String?,
     var configEtag: String?,
     var config: ProjectConfig?,
+    var signupToken: String?,
     val queue: MutableList<QueueItem>,
     private val futureExtraFields: Map<String, JsonValue> = emptyMap(),
 ) {
@@ -158,6 +159,7 @@ internal class PersistedState(
         map["last_sync_at"] = jsonStringOrNull(lastSyncAt)
         map["config_etag"] = jsonStringOrNull(configEtag)
         map["config"] = config?.toJson() ?: JsonValue.Null
+        map["signup_token"] = jsonStringOrNull(signupToken)
         map["queue"] = JsonValue.Arr(queue.map { it.toJson() })
         return JsonValue.Obj(map).toJsonString()
     }
@@ -179,6 +181,7 @@ internal class PersistedState(
             lastSyncAt = null,
             configEtag = null,
             config = null,
+            signupToken = null,
             queue = ArrayList(),
         )
 
@@ -242,6 +245,7 @@ internal class PersistedState(
                 lastSyncAt = validIso(parsed.stringOrNull("last_sync_at")),
                 configEtag = parsed.stringOrNull("config_etag"),
                 config = parsed.objectOrNull("config")?.let { ProjectConfig.fromJson(it) },
+                signupToken = parsed.stringOrNull("signup_token"),
                 queue = queue,
                 futureExtraFields = futureExtra,
             )
@@ -274,6 +278,7 @@ internal class PersistedState(
             "last_sync_at",
             "config_etag",
             "config",
+            "signup_token",
             "queue",
         )
     }

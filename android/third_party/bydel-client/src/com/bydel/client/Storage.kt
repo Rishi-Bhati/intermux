@@ -30,7 +30,8 @@ class MemoryStorage(initial: String? = null) : BydelStorage {
 
 /**
  * File-backed storage adapter that writes atomically via a temporary file in
- * the same directory and an atomic rename.
+ * the same directory and an atomic rename. Only the user running the app can
+ * read the file (on Windows, whoever may read the directory).
  *
  * Uses only `java.io.File` APIs so it remains compatible with Android API 21+
  * as well as standard JVM runtimes.
@@ -51,13 +52,13 @@ class FileStorage(private val file: File) : BydelStorage {
             }
             val tmp = File(parent, ".${file.name}.${System.nanoTime()}.tmp")
             try {
-                tmp.writeText(value, Charsets.UTF_8)
+                writeForOwner(tmp, value)
                 if (!tmp.renameTo(file)) {
                     if (file.exists()) {
                         file.delete()
                     }
                     if (!tmp.renameTo(file)) {
-                        file.writeText(value, Charsets.UTF_8)
+                        writeForOwner(file, value)
                     }
                 }
             } finally {
@@ -66,5 +67,13 @@ class FileStorage(private val file: File) : BydelStorage {
                 }
             }
         }
+    }
+
+    /** The state holds the `signup_token`, and at times an email address: not for other users of the machine. */
+    private fun writeForOwner(target: File, value: String) {
+        target.createNewFile()
+        target.setReadable(false, false)
+        target.setReadable(true, true)
+        target.writeText(value, Charsets.UTF_8)
     }
 }

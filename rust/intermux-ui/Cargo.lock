@@ -461,7 +461,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 [[package]]
 name = "bydel-client"
 version = "0.1.0"
-source = "git+https://github.com/Rishi-Bhati/bydel.git?rev=0601d128f7be85b329c5b982d5014a27024a35a4#0601d128f7be85b329c5b982d5014a27024a35a4"
+source = "git+https://github.com/Rishi-Bhati/bydel.git?rev=8465899d11c59f4dbd6ea33eaff31bfee55561db#8465899d11c59f4dbd6ea33eaff31bfee55561db"
 dependencies = [
  "serde",
  "serde_json",
@@ -3307,7 +3307,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",

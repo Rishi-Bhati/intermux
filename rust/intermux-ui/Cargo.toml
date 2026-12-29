@@ -17,7 +17,7 @@ intermux-common = { path = "../intermux-common" }
 crc32fast = "1"
 
 # Bydel's client: the newsletter sign-up's rules, storage and offline retry (src/newsletter.rs).
-bydel-client = { git = "https://github.com/Rishi-Bhati/bydel.git", rev = "0601d128f7be85b329c5b982d5014a27024a35a4", features = ["ureq"] }
+bydel-client = { git = "https://github.com/Rishi-Bhati/bydel.git", rev = "8465899d11c59f4dbd6ea33eaff31bfee55561db", features = ["ureq"] }
 # The update check: one small GET over TLS.
 ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
 

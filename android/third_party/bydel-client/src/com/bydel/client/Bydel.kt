@@ -55,6 +55,10 @@ class Bydel(private val config: BydelConfig) {
 
     private val normalizedProjectUrl: String = config.projectUrl.trim().trimEnd('/')
     private val stateLock = Any()
+
+    /**
+     * Held for a whole [sync] or subscribe, so a status reply can never be older than the latest sign-up.
+     */
     private val networkLock = Any()
     private var data: PersistedState
     private var queueSeq: Long = 0L
@@ -102,6 +106,8 @@ class Bydel(private val config: BydelConfig) {
         val now = config.clock()
         var flushed = 0
         var mutated = false
+        // From before the flush: a sign-up sent there leaves its first status check to the next sync.
+        val lastSyncMs = synchronized(stateLock) { Time.parseIso(data.lastSyncAt) }
 
         // 1. Flush eligible queued items in FIFO order.
         val snapshotIds = synchronized(stateLock) { data.queue.map { it.id } }
@@ -116,7 +122,12 @@ class Bydel(private val config: BydelConfig) {
             } ?: continue
 
             val endpoint = if (itemSnapshot.kind == QueueKind.SUBSCRIBE) "/v1/subscribe" else "/v1/events"
-            val result = postJson(endpoint, itemSnapshot.payload)
+            val payload = if (itemSnapshot.kind == QueueKind.SUBSCRIBE) {
+                withSignupToken(itemSnapshot.payload)
+            } else {
+                itemSnapshot.payload
+            }
+            val result = postJson(endpoint, payload)
             val attemptNow = config.clock()
 
             synchronized(stateLock) {
@@ -124,19 +135,21 @@ class Bydel(private val config: BydelConfig) {
                 if (idx == -1) return@synchronized
                 val liveItem = data.queue[idx]
 
-                if (!result.networkError && result.status in 200..299) {
-                    if (liveItem.kind == QueueKind.SUBSCRIBE) {
-                        val nextWire = result.body?.stringOrNull("next")
-                        if (result.body?.boolOrNull("ok") == false || (nextWire != "check_email" && nextWire != "done")) {
-                            data.queue.removeAt(idx)
-                            revertOptimisticSubscribeLocked()
-                            mutated = true
-                            return@synchronized
-                        }
+                val refused = result.body?.boolOrNull("ok") == false
+                val isSubscribe = liveItem.kind == QueueKind.SUBSCRIBE
+                // Not Bydel's reply, such as a network's login page: the sign-up has not arrived.
+                val notBydel = isSubscribe && !result.networkError && result.status < 400 && !refused &&
+                    (result.status !in 200..299 || SubscribeNext.fromWire(result.body?.stringOrNull("next")) == null)
+
+                if (!result.networkError && result.status in 200..299 && !notBydel && !(isSubscribe && refused)) {
+                    if (isSubscribe) {
                         data.queue.removeAt(idx)
                         flushed += 1
                         mutated = true
-                        applySubscribeSuccessLocked(nextWire, liveItem.payload.stringOrNull("channel"))
+                        applySubscribeSuccessLocked(result.body, liveItem.payload.stringOrNull("channel"))
+                        // Now, not after the refresh below: if the app is killed before that ends,
+                        // the token is lost and the sign-up goes out a second time without it.
+                        persistLocked()
                     } else {
                         data.queue.removeAt(idx)
                         flushed += 1
@@ -145,7 +158,7 @@ class Bydel(private val config: BydelConfig) {
                     return@synchronized
                 }
 
-                if (result.networkError || isRetryableStatus(result.status, result.body)) {
+                if (result.networkError || notBydel || isRetryableStatus(result.status, result.body)) {
                     liveItem.attempts += 1
                     mutated = true
                     if (liveItem.attempts >= MAX_ATTEMPTS) {
@@ -164,7 +177,7 @@ class Bydel(private val config: BydelConfig) {
                     return@synchronized
                 }
 
-                // Permanent 4xx (including challenge_required on queued subscribe): drop & revert.
+                // Refused, or a permanent 4xx (including challenge_required on queued subscribe): drop & revert.
                 data.queue.removeAt(idx)
                 mutated = true
                 if (liveItem.kind == QueueKind.SUBSCRIBE) {
@@ -177,11 +190,8 @@ class Bydel(private val config: BydelConfig) {
         }
 
         // 2. Daily refresh (config + conditional status).
-        val refreshDue = synchronized(stateLock) {
-            if (force) return@synchronized true
-            val lastSyncMs = Time.parseIso(data.lastSyncAt) ?: return@synchronized true
-            (now - lastSyncMs >= SYNC_INTERVAL_MS) || (lastSyncMs - now > SYNC_INTERVAL_MS)
-        }
+        val refreshDue = force || lastSyncMs == null ||
+            now - lastSyncMs >= SYNC_INTERVAL_MS || lastSyncMs - now > SYNC_INTERVAL_MS
 
         var synced = false
         var ok = true
@@ -390,7 +400,7 @@ class Bydel(private val config: BydelConfig) {
         }
         val payload = JsonValue.Obj(fields)
 
-        val res = postJson("/v1/subscribe", payload)
+        val res = postJson("/v1/subscribe", withSignupToken(payload))
         val now = config.clock()
 
         if (res.networkError || isRetryableStatus(res.status, res.body)) {
@@ -416,7 +426,7 @@ class Bydel(private val config: BydelConfig) {
                 ?: return SubscribeResult.Error(error = "invalid_response")
             synchronized(stateLock) {
                 removeQueuedSubscribeLocked()
-                applySubscribeSuccessLocked(nextWire, params.channel)
+                applySubscribeSuccessLocked(res.body, params.channel)
                 persistLocked()
             }
             return SubscribeResult.Success(next)
@@ -440,10 +450,24 @@ class Bydel(private val config: BydelConfig) {
         return SubscribeResult.Error(error = errCode, retryAfter = retryAfter)
     }
 
-    private fun applySubscribeSuccessLocked(nextWire: String?, channel: String?) {
-        data.state = if (nextWire == "done") PromptState.SUBSCRIBED else PromptState.PENDING
+    /**
+     * Show the server the sign-up this install made before, so that signing up the same address again
+     * keeps an existing subscription as it is. Added at the last moment: a queued sign-up may wait long.
+     */
+    private fun withSignupToken(payload: JsonValue.Obj): JsonValue.Obj {
+        val token = synchronized(stateLock) { data.signupToken }
+        if (token.isNullOrEmpty()) return payload
+        return JsonValue.Obj(payload.fields + ("signup_token" to JsonValue.Str(token)))
+    }
+
+    private fun applySubscribeSuccessLocked(body: JsonValue.Obj?, channel: String?) {
+        data.state = if (body?.stringOrNull("next") == "done") PromptState.SUBSCRIBED else PromptState.PENDING
+        data.signupToken = body?.stringOrNull("signup_token")
         data.challengePending = false
         data.preSubscribeState = null
+        // The server answers `check_email` for every address, also one that stays subscribed: the next
+        // sync asks for the status instead of waiting a day.
+        data.lastSyncAt = null
         if (channel != null) {
             data.channel = channel
         }
@@ -458,6 +482,14 @@ class Bydel(private val config: BydelConfig) {
         val serverState = body.stringOrNull("state")
         val hasChannel = body.fields.containsKey("channel")
         val serverChannel = body.stringOrNull("channel")
+
+        // The stored token ended with its sign-up, or was replaced by one finished in the browser.
+        if (serverState == "unsubscribed" ||
+            serverState == "not_asked" ||
+            (data.challengePending && (serverState == "pending" || serverState == "subscribed"))
+        ) {
+            data.signupToken = null
+        }
 
         when (serverState) {
             "subscribed" -> {
@@ -479,9 +511,9 @@ class Bydel(private val config: BydelConfig) {
                 data.preSubscribeState = null
             }
             "not_asked" -> {
+                // An open browser check outlives the earlier sign-up: keep asking until it is finished.
                 if (data.state == PromptState.PENDING && !data.hasQueuedSubscribe()) {
                     data.state = PromptState.NOT_ASKED
-                    data.challengePending = false
                 }
             }
         }
@@ -592,7 +624,8 @@ class Bydel(private val config: BydelConfig) {
         return (effectiveBase.toDouble() * jitterFactor).roundToLong()
     }
 
-    private data class PostOutcome(
+    /** Not a data class: its `toString()` would show the `signup_token` in [body]. */
+    private class PostOutcome(
         val networkError: Boolean,
         val status: Int = 0,
         val headers: Map<String, String> = emptyMap(),
@@ -632,8 +665,16 @@ class Bydel(private val config: BydelConfig) {
         }
     }
 
+    /**
+     * A storage that fails (a full disk, say) must not turn a sign-up the server accepted into an error:
+     * the state stays in memory and the next change tries again.
+     */
     private fun persistLocked() {
-        config.storage.set(data.toJsonString())
+        try {
+            config.storage.set(data.toJsonString())
+        } catch (_: Exception) {
+            // See above.
+        }
     }
 
     /** Fluent builder for Java and Kotlin callers. */
