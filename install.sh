@@ -117,7 +117,7 @@ have_tool() {
 check_tools() {
     local tool
     local missing=()
-    for tool in ip iptables sysctl runuser pkexec; do
+    for tool in ip iptables nft sysctl runuser pkexec; do
         have_tool "$tool" || missing+=("$tool")
     done
     if [ "${#missing[@]}" -eq 0 ]; then

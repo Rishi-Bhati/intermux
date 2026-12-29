@@ -83,6 +83,16 @@ class InstallScriptTests(unittest.TestCase):
         # Ensure systemctl --global enable is only within that conditional block
         self.assertEqual(text.count("systemctl --global enable intermuxd.socket"), 1)
 
+    def test_install_script_checks_nft_runtime_tool(self) -> None:
+        text = (ROOT / "install.sh").read_text()
+        match = re.search(r"check_tools\(\)\s*\{(.*?)\n\}", text, re.DOTALL)
+        self.assertIsNotNone(match, "install.sh must define check_tools()")
+        loop = re.search(r"for tool in ([^;]+); do", match.group(1))
+        self.assertIsNotNone(loop, "check_tools() must iterate over runtime tools")
+        tools = loop.group(1).split()
+        for required in ("ip", "iptables", "nft", "sysctl", "runuser", "pkexec"):
+            self.assertIn(required, tools, f"check_tools() missing {required}")
+
 
 class GetInstallScriptTests(unittest.TestCase):
     def test_get_install_accepts_and_forwards_both_flags(self) -> None:
