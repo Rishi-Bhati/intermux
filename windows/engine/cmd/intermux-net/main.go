@@ -1,11 +1,12 @@
 // intermux-net is the InterMux engine for Windows. InterMux.exe installs it
 // into Program Files and registers it as the InterMuxEngine service; the
-// service serves \\.\pipe\InterMux\engine for every signed-in user.
+// service serves one named pipe for every signed-in user.
 package main
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -20,6 +21,7 @@ import (
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/ipc"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/journal"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/nics"
+	"github.com/Rishi-Bhati/intermux/windows/engine/internal/safedir"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/service"
 	"github.com/Rishi-Bhati/intermux/windows/engine/internal/tun"
 )
@@ -65,8 +67,9 @@ func run(args []string) int {
 	}
 }
 
-// serveEngine runs the engine and the all-users pipe until ctx ends.
-func serveEngine(ctx context.Context, mtu uint32) (err error) {
+// serveEngine runs the engine and the all-users pipe until ctx ends. oldFolder is where the engine's
+// folder was moved to, or "".
+func serveEngine(ctx context.Context, mtu uint32, oldFolder string) (err error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("cannot determine executable path: %w", err)
@@ -81,13 +84,16 @@ func serveEngine(ctx context.Context, mtu uint32) (err error) {
 	}
 	log.Printf("engine %s starting (%s/%s, pid %d)", engine.Version, runtime.GOOS, runtime.GOARCH, os.Getpid())
 
-	eng := engine.New(engine.Config{Mode: "wintun", EnforceSID: true})
+	eng := engine.New(engine.Config{Mode: "wintun", EnforceSID: true, LogDir: safedir.MachineDir()})
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic in engine: %v", r)
 		}
 		_ = eng.Close()
 	}()
+	if oldFolder != "" {
+		eng.FolderReplaced(oldFolder)
+	}
 	// Capture is lazy: the adapter comes up with the first binding.
 	if err := eng.StartWintun(mtu); err != nil {
 		return fmt.Errorf("Wintun initialization failed: %w", err)
@@ -99,10 +105,12 @@ func serveEngine(ctx context.Context, mtu uint32) (err error) {
 }
 
 func runService() int {
-	closeLog := redirectToLog()
-	defer closeLog()
 	err := service.Run(func(ctx context.Context) error {
-		return serveEngine(ctx, tun.DefaultMTU)
+		oldFolder, err := openLog()
+		if err != nil {
+			return fmt.Errorf("refusing to start: %w", err)
+		}
+		return serveEngine(ctx, tun.DefaultMTU, oldFolder)
 	})
 	if err != nil {
 		log.Printf("service: %v", err)
@@ -119,9 +127,14 @@ func runDaemon(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	dir, replaced, err := secureMachineDir()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := serveEngine(ctx, uint32(*mtu)); err != nil {
+	if err := serveEngine(ctx, uint32(*mtu), safedir.OldFolder(dir, replaced)); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -129,6 +142,10 @@ func runDaemon(args []string) int {
 }
 
 func runRecover() int {
+	if _, _, err := secureMachineDir(); err != nil {
+		fmt.Fprintf(os.Stderr, "recover failed: %v\n", err)
+		return 1
+	}
 	path := journal.DefaultPath()
 	if err := journal.Recover(path); err != nil {
 		fmt.Fprintf(os.Stderr, "recover failed: %v\n", err)
@@ -138,26 +155,25 @@ func runRecover() int {
 	return 0
 }
 
-// redirectToLog sends stderr, stdout, the log package and crash output to %ProgramData%\InterMux\logs\engine.log,
-// keeping one previous file once it passes 5 MiB.
-func redirectToLog() func() {
-	base := os.Getenv("ProgramData")
-	if base == "" {
-		return func() {}
+// openLog secures the engine's folder and sends stderr, stdout, the log package and crash output to
+// logs\engine.log in it, keeping one previous file once it passes 5 MiB. Without a safe folder
+// the engine does not start. oldFolder is where a folder that was moved aside is now, or "".
+func openLog() (oldFolder string, err error) {
+	base, replaced, err := secureMachineDir()
+	if err != nil {
+		return "", err
 	}
-	// First, because it also gives access back to a log that an older engine locked everyone out of.
-	_ = journal.SecureDir(filepath.Join(base, "InterMux"))
-	dir := filepath.Join(base, "InterMux", "logs")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return func() {}
+	dir := filepath.Join(base, "logs")
+	if err := safedir.Ensure(dir); err != nil {
+		return "", err
 	}
 	path := filepath.Join(dir, "engine.log")
-	if fi, err := os.Stat(path); err == nil && fi.Size() > 5<<20 {
+	if fi, err := os.Lstat(path); err == nil && fi.Size() > 5<<20 {
 		_ = os.Rename(path, path+".1")
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := safedir.OpenAppend(path)
 	if err != nil {
-		return func() {}
+		return "", err
 	}
 	os.Stderr = f
 	os.Stdout = f
@@ -167,7 +183,20 @@ func redirectToLog() func() {
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	// Panics and fatal runtime errors also land in the file instead of vanishing.
 	_ = debug.SetCrashOutput(f, debug.CrashOptions{})
-	return func() { _ = f.Close() }
+	if replaced != "" {
+		log.Printf("the old folder was not InterMux's own: %s", replaced)
+	}
+	return safedir.OldFolder(base, replaced), nil
+}
+
+// secureMachineDir comes before anything in %ProgramData%\InterMux is read or written.
+func secureMachineDir() (dir, replaced string, err error) {
+	dir = safedir.MachineDir()
+	if dir == "" {
+		return "", "", errors.New("Windows does not say where its ProgramData folder is")
+	}
+	replaced, err = safedir.Secure(dir)
+	return dir, replaced, err
 }
 
 func runCheck() int {

@@ -57,6 +57,7 @@ func IsDNSClientService(exePath string) bool {
 type PolicyInput struct {
 	Bound         bool
 	BoundIface    string
+	BoundPolicy   string // the name the servers were stored under; "" for BoundIface
 	BoundTarget   nics.PinnedTarget
 	BoundNICDNS   []string
 	DefaultIface  string
@@ -221,7 +222,7 @@ func NewManager(dialer Dialer) *Manager {
 	}
 }
 
-// SetPolicy stores DNS configuration for iface.
+// SetPolicy stores DNS configuration for iface and flushes the system's DNS cache.
 func (m *Manager) SetPolicy(iface string, servers []string, automatic bool) {
 	cp := append([]string(nil), servers...)
 	m.mu.Lock()
@@ -281,7 +282,11 @@ func (m *Manager) ResolvePolicy(in PolicyInput) PolicyDecision {
 		}
 	}
 
-	if configured, ok := m.HasPolicy(in.BoundIface); ok {
+	policy := in.BoundPolicy
+	if policy == "" {
+		policy = in.BoundIface
+	}
+	if configured, ok := m.HasPolicy(policy); ok {
 		return PolicyDecision{
 			Iface:   in.BoundIface,
 			Target:  in.BoundTarget,

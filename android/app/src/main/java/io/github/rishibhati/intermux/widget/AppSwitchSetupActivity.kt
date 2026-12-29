@@ -2,6 +2,7 @@ package io.github.rishibhati.intermux.widget
 
 import android.app.Activity
 import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -26,9 +27,11 @@ class AppSwitchSetupActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        widgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+        widgetId = Links.widgetId(intent)
         setResult(RESULT_CANCELED, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId))
-        if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return finish()
+        // Any app may start this activity: only a widget that is on the home screen and ours has a setup.
+        val provider = AppWidgetManager.getInstance(this).getAppWidgetInfo(widgetId)?.provider
+        if (provider != ComponentName(this, AppSwitchWidget::class.java)) return finish()
         ui = Ui(this, Palette.of(this))
         window.decorView.setBackgroundColor(ui.p.bg)
         val catalog = Core.peek()?.catalog ?: AppCatalog(this)

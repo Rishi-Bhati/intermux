@@ -16,3 +16,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "intermux"
 include(":app")
+// An ordinary app for scripts/e2e-android.sh, never shipped.
+include(":testcaller")

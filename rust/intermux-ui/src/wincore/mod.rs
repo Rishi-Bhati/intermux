@@ -3,6 +3,7 @@
 // Some helpers are only exercised by tests or by one platform.
 #![allow(dead_code)]
 
+pub mod clean;
 pub mod engine_api;
 pub mod history;
 pub mod launch;
@@ -13,3 +14,4 @@ pub mod routes;
 pub mod snapshot;
 pub mod text;
 pub mod tray;
+pub mod trust;

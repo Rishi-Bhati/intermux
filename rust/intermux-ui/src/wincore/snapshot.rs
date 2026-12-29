@@ -482,6 +482,16 @@ fn route_row(
     })
 }
 
+/// The user's settings, with "reconnect on move" as the engine has it: it counts for every user of
+/// the computer, so another user or an administrator may have set it.
+fn settings_json(store: &Store, status: &EngineStatus) -> Value {
+    let mut settings = store.settings_json();
+    if let Some(engine) = status.settings {
+        settings["reconnect_on_move"] = json!(engine.reconnect_on_move);
+    }
+    settings
+}
+
 /// Everything a snapshot needs, gathered by the bridge.
 pub struct Inputs<'a> {
     pub nics: &'a [EngineNic],
@@ -500,7 +510,7 @@ pub fn assemble(inputs: &Inputs) -> Value {
     json!({
         "interfaces": adapter_rows(inputs.nics, inputs.status, inputs.store, inputs.rates, inputs.user_sid),
         "bindings": binding_rows(inputs.status, inputs.store, inputs.user_sid, inputs.procs, inputs.names, inputs.starting),
-        "settings": inputs.store.settings_json(),
+        "settings": settings_json(inputs.store, inputs.status),
         "recently_removed": inputs.store.recently_removed_json(),
         "notices": inputs.store.notices_json(),
         "daemon_connected": inputs.daemon_connected,
@@ -515,7 +525,7 @@ pub fn assemble(inputs: &Inputs) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wincore::engine_api::{DirectionStats, EngineLimit};
+    use crate::wincore::engine_api::{DirectionStats, EngineLimit, EngineSettings};
 
     fn nic(name: &str, kind: &str, up: bool, bindable: bool) -> EngineNic {
         EngineNic {
@@ -1094,6 +1104,19 @@ mod tests {
         );
         assert!(!list[2].bindable);
         assert_eq!(nics(Some(vec![nic("X", "vpn", true, true)]), &os).len(), 1);
+    }
+
+    #[test]
+    fn a_shared_setting_is_shown_as_the_engine_has_it() {
+        let store = Store::default();
+        let mut status = EngineStatus::default();
+        assert_eq!(settings_json(&store, &status)["reconnect_on_move"], true);
+        status.settings = Some(EngineSettings {
+            reconnect_on_move: false,
+        });
+        let shown = settings_json(&store, &status);
+        assert_eq!(shown["reconnect_on_move"], false);
+        assert_eq!(shown["auto_restore"], true);
     }
 
     #[test]

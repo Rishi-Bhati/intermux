@@ -207,10 +207,10 @@ func (e *Engine) MoveRoute(id, iface string, pids []uint32, callerSID string, re
 	}
 	if len(pids) > 0 {
 		if b := e.bindings[id]; b != nil {
-			b.PIDs = liveMembers(b.PIDs, pids)
+			b.PIDs = liveMembers(e.pidLookup.LivePIDs(b.PIDs), pids)
 		}
 		if a := e.adoptions[id]; a != nil {
-			a.PIDs = liveMembers(a.PIDs, pids)
+			a.PIDs = liveMembers(e.pidLookup.LivePIDs(a.PIDs), pids)
 		}
 	}
 	movedPIDs := append([]uint32(nil), pids...)
@@ -251,7 +251,7 @@ func (e *Engine) MoveRoute(id, iface string, pids []uint32, callerSID string, re
 		return nil, fmt.Errorf("capture adapter startup failed: %w", err)
 	}
 	if e.Mode() == "socks" {
-		if _, _, serr := e.ensureSocksForIface(nic, id); serr != nil {
+		if _, _, serr := e.ensureSocksForIface(nic, id, ruleOwner); serr != nil {
 			return nil, serr
 		}
 	}
@@ -319,7 +319,9 @@ func (e *Engine) PinExe(app, iface, callerSID string, flags RouteFlags) (map[str
 	e.mu.Unlock()
 
 	e.rules.RegisterExe(app, pidmap.RouteRule{BindingID: view.ID, Iface: iface, AppPath: app, OwnerSID: callerSID, IsPin: true})
-	e.counters.EnsureInterface(iface)
+	if nerr == nil {
+		e.counters.EnsureInterface(iface) // only adapters that are there are counted
+	}
 	e.counters.EnsureBinding(view.ID)
 
 	if usable {
@@ -422,6 +424,11 @@ func (e *Engine) addEvent(kind WatchActionKind, ref routeRef, network *string, i
 	})
 }
 
+// FolderReplaced tells every user that the engine began with a new folder and where the old one is.
+func (e *Engine) FolderReplaced(old string) {
+	e.events.Add(Event{Time: e.now().Unix(), Kind: folderReplaced, Folder: old})
+}
+
 func (e *Engine) networkWatchLoop() {
 	e.WatchNetworks()
 	ticker := time.NewTicker(WatchInterval)
@@ -513,6 +520,7 @@ func (e *Engine) applyWatchAction(act WatchAction, byName map[string]nics.NICInf
 		ref.flags.Waiting = false
 		iface := *ref.iface
 		e.mu.Unlock()
+		e.counters.EnsureInterface(iface)
 		e.addEvent(ActResume, ref, network, iface, "")
 
 	case ActMove:

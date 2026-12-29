@@ -56,8 +56,15 @@ object AppLog {
         val f = file ?: return ByteArray(0)
         synchronized(this) {
             val parts = listOf(File(f.path + ".1"), f).filter { it.isFile }.map { it.readBytes() }
-            val all = parts.fold(ByteArray(0)) { a, b -> a + b }
-            return if (all.size > maxBytes) all.copyOfRange(all.size - maxBytes, all.size) else all
+            return lastLines(parts.fold(ByteArray(0)) { a, b -> a + b }, maxBytes)
         }
+    }
+
+    /** The whole lines in the last [maxBytes]: half an address at the cut would not be recognised as one. */
+    fun lastLines(all: ByteArray, maxBytes: Int): ByteArray {
+        if (all.size <= maxBytes) return all
+        val from = all.size - maxBytes
+        val line = (from until all.size).firstOrNull { all[it] == '\n'.code.toByte() } ?: (from - 1)
+        return all.copyOfRange(line + 1, all.size)
     }
 }

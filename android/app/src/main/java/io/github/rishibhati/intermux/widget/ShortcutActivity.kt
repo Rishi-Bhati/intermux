@@ -4,15 +4,17 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.ShortcutManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.widget.Toast
 import io.github.rishibhati.intermux.Core
-import io.github.rishibhati.intermux.ui.MainActivity
+import io.github.rishibhati.intermux.VpnState
 import io.github.rishibhati.intermux.vpn.VpnConsent
 import org.json.JSONObject
 
 /**
  * Runs a shortcut without showing anything: open an app through a lane, Turn on, Turn off. It is an
- * activity, so Android lets it start the VPN. It stays (invisible) until the op is done.
+ * activity, so Android lets it start the VPN. It stays (invisible) until the op is done. It is
+ * not exported: a shortcut that InterMux published starts it.
  */
 class ShortcutActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -29,7 +31,7 @@ class ShortcutActivity : Activity() {
     }
 
     private fun openMain(lane: String? = null, app: String? = null, action: String? = null) {
-        val i = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val i = Links.main(this).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         lane?.let { i.putExtra(Links.EXTRA_LANE, it) }
         app?.let { i.putExtra(Links.EXTRA_APP, it) }
         action?.let { i.putExtra(Links.EXTRA_ACTION, it) }
@@ -82,7 +84,12 @@ class ShortcutActivity : Activity() {
                 }
                 return@Thread
             }
-            val error = if (model.app(pkg)?.lane == lane.name) {
+            // The app opens only once InterMux's VPN is up: before that it would use the default network.
+            val routed = model.app(pkg)?.lane == lane.name
+            if (routed && !VpnState.active) runCatching { core.vpn.restoreAll() }
+            val error = if (routed && !vpnComesUp()) {
+                VPN_OFF
+            } else if (routed) {
                 val reply = runCatching {
                     JSONObject(core.bridge.callBlocking("start_app", JSONObject().put("iface", lane.name).put("app", pkg)))
                 }.getOrNull()
@@ -91,7 +98,10 @@ class ShortcutActivity : Activity() {
                 if (err == null && reply?.optJSONObject("result")?.optBoolean("launch") != true) core.catalog.launch(pkg)
                 err
             } else {
-                WidgetOps.switchNow(core, pkg, name, lane.name).also { if (it == null) core.catalog.launch(pkg) }
+                val why = WidgetOps.switchNow(core, pkg, name, lane.name)
+                // A move leaves the VPN's app list as it was, so by itself it does not start the VPN.
+                if (why == null && !VpnState.active) core.vpn.retryAsync()
+                (why ?: if (vpnComesUp()) null else VPN_OFF).also { if (it == null) core.catalog.launch(pkg) }
             }
             runOnUiThread {
                 if (error != null) {
@@ -101,5 +111,17 @@ class ShortcutActivity : Activity() {
                 finish()
             }
         }, "intermux-shortcut").start()
+    }
+
+    /** Waits for the VPN, which may be starting. Never on the main thread. */
+    private fun vpnComesUp(): Boolean {
+        val end = SystemClock.elapsedRealtime() + VPN_WAIT_MS
+        while (!VpnState.active && SystemClock.elapsedRealtime() < end) Thread.sleep(100)
+        return VpnState.active
+    }
+
+    private companion object {
+        const val VPN_OFF = "InterMux's VPN did not start."
+        const val VPN_WAIT_MS = 12_000L
     }
 }

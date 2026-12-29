@@ -2,18 +2,23 @@
 //! the service and edits the registry. Both run elevated; without elevation they ask for it first.
 
 use super::log::Log;
+use super::security::{Descriptor, RealDisk};
 use super::{autostart, paths, payload, pipe, service, shell, token, tray, wide};
 use crate::wincore::engine_api::{SERVICE_NAME, ping_version};
+use crate::wincore::text::{result_sddl, setup_failure};
+use crate::wincore::trust::{self, FILE_SDDL};
 use serde_json::json;
 use std::ffi::c_void;
+use std::io::Write;
+use std::os::windows::io::{FromRawHandle, RawHandle};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{ERROR_SERVICE_DOES_NOT_EXIST, HLOCAL, LocalFree, WIN32_ERROR};
-use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+use std::time::{Duration, Instant, SystemTime};
+use windows::Win32::Foundation::{ERROR_SERVICE_DOES_NOT_EXIST, WIN32_ERROR};
+use windows::Win32::Security::DACL_SECURITY_INFORMATION;
+use windows::Win32::Storage::FileSystem::{
+    CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE, FILE_SHARE_READ,
 };
-use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoUninitialize, IPersistFile,
@@ -40,6 +45,9 @@ const DESCRIPTION: &str = "Routes the apps you choose through the network adapte
 const SERVICE_SDDL: &str = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)(A;;CCLCSWRPLORC;;;AU)";
 /// Exit status when the process lacks an administrator token.
 const NOT_ELEVATED: u8 = 5;
+/// Exit status when the engine's folder in ProgramData cannot be made safe. There is no file for
+/// the reason then: it would be in that folder.
+const FOLDER_NOT_SAFE: u8 = 6;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 const STOP_WAIT: Duration = Duration::from_secs(20);
@@ -92,8 +100,36 @@ pub fn describe_exit(code: u32) -> &'static str {
         0 => "success",
         1 => "an error (details below)",
         5 => "missing administrator permission",
+        6 => {
+            "an unsafe InterMux folder in ProgramData that could not be moved away; restart the PC and try again"
+        }
         _ => "an unexpected status",
     }
+}
+
+/// Makes the engine's folder safe before anything in it is read or written, and opens the log there.
+fn open_folder() -> Result<Log, String> {
+    let folder = paths::machine_dir();
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let replaced = trust::secure(&RealDisk, &folder, now).or_else(|_| {
+        // A folder with open files cannot be moved, and a running engine keeps its log open.
+        if let Some(engine) = open_service(&open_manager()?)? {
+            stop_service(&engine)?;
+        }
+        trust::secure(&RealDisk, &folder, now)
+    })?;
+    let log = Log::in_engine_folder(&paths::setup_log());
+    if let Some(reason) = replaced {
+        log.line(&format!("the old folder was not InterMux's own: {reason}"));
+        if let Some(old) = trust::old_folder(&reason)
+            && let Err(error) = write_new_with(&paths::replaced_note(), FILE_SDDL, old.as_bytes())
+        {
+            log.line(&format!("the window will not say so: {error}"));
+        }
+    }
+    Ok(log)
 }
 
 pub fn run_setup() -> u8 {
@@ -108,7 +144,15 @@ pub fn run_setup() -> u8 {
         }
         return code;
     }
-    let log = Log::new(paths::setup_log());
+    let log = match open_folder() {
+        Ok(log) => log,
+        Err(error) => {
+            eprintln!("{error}");
+            return FOLDER_NOT_SAFE;
+        }
+    };
+    let _ = std::fs::remove_file(paths::setup_result());
+    let started = SystemTime::now();
     log.line(&format!(
         "setup of InterMux {} with engine {}",
         env!("CARGO_PKG_VERSION"),
@@ -121,24 +165,75 @@ pub fn run_setup() -> u8 {
         }
         Err(message) => {
             log.line(&format!("error: {message}"));
+            if let Err(error) = tell_starter(&message, started) {
+                log.line(&format!("could not pass the error on: {error}"));
+            }
             1
         }
     }
+}
+
+/// Leaves the error for the window that started this setup (`--for SID`). `setup.log` and
+/// `engine.log` are for administrators only, and the window is not one.
+fn tell_starter(message: &str, started: SystemTime) -> Result<(), String> {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(sid) = args.iter().skip_while(|arg| *arg != "--for").nth(1) else {
+        return Ok(());
+    };
+    let sddl = result_sddl(sid).ok_or("not a user's SID")?;
+    let engine_log = std::fs::metadata(paths::engine_log())
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| at >= started)
+        .then(|| std::fs::read(paths::engine_log()).unwrap_or_default())
+        .unwrap_or_default();
+    let text = setup_failure(message, &String::from_utf8_lossy(&engine_log));
+    write_new_with(&paths::setup_result(), &sddl, text.as_bytes())
+}
+
+/// Creates `path` with the permissions of `sddl`; it must not exist yet.
+fn write_new_with(path: &Path, sddl: &str, data: &[u8]) -> Result<(), String> {
+    let name = wide(path.as_os_str());
+    let descriptor = api(
+        Descriptor::from_sddl(sddl),
+        "reading the permissions of the file",
+    )?;
+    let attributes = descriptor.attributes();
+    // SAFETY: the name, the attributes and the descriptor live through the call.
+    let opened = unsafe {
+        CreateFileW(
+            PCWSTR(name.as_ptr()),
+            FILE_GENERIC_WRITE.0,
+            FILE_SHARE_READ,
+            Some(&attributes),
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    };
+    let handle = api(opened, "creating the file")?;
+    // SAFETY: the handle is new, owned here and handed to the File.
+    let mut file = unsafe { std::fs::File::from_raw_handle(handle.0 as RawHandle) };
+    file.write_all(data)
+        .map_err(|e| format!("could not write the file: {e}"))
 }
 
 pub fn run_uninstall() -> u8 {
     if !token::is_elevated() {
         return relaunch_elevated("--uninstall");
     }
-    let log = Log::new(paths::setup_log());
+    // InterMux goes away even when the folder is somebody else's; then there is no log.
+    let log = open_folder().unwrap_or_else(|_| Log::none());
     log.line("uninstall");
     match uninstall(&log) {
-        Ok(()) if is_quiet() => 0,
         Ok(()) => {
-            shell::message(
-                "InterMux",
-                "InterMux was removed. Your own data in %LOCALAPPDATA%\\InterMux (history, browser profiles, reports) was left in place; delete that folder if you do not need it.",
-            );
+            drop(log); // it is open, and in the folder that goes now
+            let _ = std::fs::remove_dir_all(paths::machine_dir());
+            if !is_quiet() {
+                shell::message(
+                    "InterMux",
+                    "InterMux was removed. Your own data in %LOCALAPPDATA%\\InterMux (history, browser profiles, reports) was left in place; delete that folder if you do not need it.",
+                );
+            }
             0
         }
         Err(message) => {
@@ -223,27 +318,14 @@ fn stop_service(handle: &service::Scm) -> Result<(), String> {
 }
 
 fn secure_service(handle: &service::Scm) -> Result<(), String> {
-    let sddl = wide(SERVICE_SDDL);
-    let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: `sddl` is NUL terminated; the descriptor is freed with LocalFree below.
-    api(
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                PCWSTR(sddl.as_ptr()),
-                SDDL_REVISION_1,
-                &mut descriptor,
-                None,
-            )
-        },
+    let descriptor = api(
+        Descriptor::from_sddl(SERVICE_SDDL),
         "reading the service permissions",
     )?;
     // SAFETY: the handle has WRITE_DAC rights (SERVICE_ALL_ACCESS) and the descriptor is valid.
-    let result =
-        unsafe { SetServiceObjectSecurity(handle.0, DACL_SECURITY_INFORMATION, descriptor) };
-    // SAFETY: the descriptor was allocated by the conversion above.
-    unsafe {
-        let _ = LocalFree(Some(HLOCAL(descriptor.0)));
-    }
+    let result = unsafe {
+        SetServiceObjectSecurity(handle.0, DACL_SECURITY_INFORMATION, descriptor.pointer())
+    };
     api(result, "setting the service permissions")
 }
 
@@ -569,9 +651,7 @@ fn uninstall(log: &Log) -> Result<(), String> {
     let _ = std::fs::remove_file(paths::tray_shortcut());
     remove_uninstaller();
     log.line("service, shortcut and registry entry removed");
-    remove_folder(&paths::install_dir())?;
-    let _ = std::fs::remove_dir_all(paths::machine_dir());
-    Ok(())
+    remove_folder(&paths::install_dir())
 }
 
 /// Deletes a folder; when this exe runs from inside it, a helper finishes the job after we exit.

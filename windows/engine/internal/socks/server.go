@@ -63,6 +63,7 @@ func GenerateCredential() (Credential, error) {
 // Server is a loopback-only RFC 1928 + RFC 1929 (mandatory auth) SOCKS5 proxy for one interface.
 type Server struct {
 	iface     string
+	limitKey  string // the name of the speed limits that hold here
 	ifIndex   uint32
 	bindingID string
 	cred      Credential
@@ -81,7 +82,7 @@ type Server struct {
 func StartServer(
 	parent context.Context,
 	listenAddr string,
-	iface string,
+	iface, limitKey string,
 	ifIndex uint32,
 	bindingID string,
 	cred Credential,
@@ -110,6 +111,7 @@ func StartServer(
 	ctx, cancel := context.WithCancel(parent)
 	s := &Server{
 		iface:     iface,
+		limitKey:  limitKey,
 		ifIndex:   ifIndex,
 		bindingID: bindingID,
 		cred:      cred,
@@ -321,7 +323,7 @@ func (s *Server) handleConnect(client net.Conn, atyp byte, host string, port uin
 
 	flow := s.counters.FlowStart(s.iface, s.bindingID, 0)
 	defer flow.Close()
-	lim := s.shaping.GetOrCreate(s.iface)
+	lim := s.shaping.GetOrCreate(s.limitKey)
 
 	done := make(chan struct{}, 2)
 	go func() {
@@ -364,7 +366,7 @@ func (s *Server) handleUDPAssociate(ctrl net.Conn) {
 
 	flow := s.counters.FlowStart(s.iface, s.bindingID, 0)
 	defer flow.Close()
-	lim := s.shaping.GetOrCreate(s.iface)
+	lim := s.shaping.GetOrCreate(s.limitKey)
 
 	assocCtx, assocCancel := context.WithCancel(s.ctx)
 	defer assocCancel()

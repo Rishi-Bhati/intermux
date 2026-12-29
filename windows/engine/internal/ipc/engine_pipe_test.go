@@ -15,8 +15,11 @@ func TestEnginePipeACLDeniesInstanceCreationToUsers(t *testing.T) {
 			t.Fatalf("SDDL %q contains %q", EnginePipeSDDL, bad)
 		}
 	}
-	if !strings.HasPrefix(EnginePipeSDDL, "D:P") {
-		t.Fatal("DACL must be protected")
+	if !strings.HasPrefix(EnginePipeSDDL, "O:BAD:P(") {
+		t.Fatal("the owner must be Administrators and the DACL protected")
+	}
+	if !strings.HasPrefix(EnginePipeName, `\\.\pipe\ProtectedPrefix\Administrators\`) {
+		t.Fatal("the name must be under the protected prefix")
 	}
 	if !strings.Contains(EnginePipeSDDL, "(A;;0x12018b;;;AU)") {
 		t.Fatal("authenticated users need read/write data access")

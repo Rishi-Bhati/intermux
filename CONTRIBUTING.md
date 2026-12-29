@@ -4,7 +4,7 @@ Thanks for helping out. This guide covers the development setup, the tests and t
 
 ## Development Setup
 
-The Python CLI and bridge use Python 3.9+ and the standard library. You need the system tools listed in the README (`iproute2`, `iptables`, `procps`, `util-linux`, `polkit`) to try things end to end.
+The Python CLI and bridge use Python 3.9+ and the standard library. You need the system tools listed in the README (`iproute2`, `iptables`, `nftables`, `procps`, `util-linux`, `polkit`) to try things end to end.
 
 ```bash
 git clone https://github.com/Rishi-Bhati/intermux.git
@@ -101,7 +101,7 @@ One wrong field makes copies ignore the whole file, and they keep the last good 
 5. Make sure `compileall` and the unit tests pass before opening a pull request.
 6. Describe what changed and how you tested it. For changes that touch networking, say which distribution and session type you used.
 
-Changes to the Windows edition live under `windows/` and follow that directory's own README.
+The Windows engine is in `windows/engine` (Go); its window and tray are in `rust/intermux-ui`. See [windows/README.md](windows/README.md). The Android app is in `android/` and uses the same Go engine. See [android/README.md](android/README.md).
 
 ## Reporting Security Issues
 

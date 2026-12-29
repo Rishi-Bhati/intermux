@@ -7,27 +7,19 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/Rishi-Bhati/intermux/windows/engine/internal/safedir"
 )
 
-var sidPattern = regexp.MustCompile(`^S-1-(?:0|1|2|3|5|16)(?:-\d+)+$`)
+// S-1-12-1-... is an account of a work or school (Microsoft Entra ID).
+var sidPattern = regexp.MustCompile(`^S-1-(?:0|1|2|3|5|12|16)(?:-\d+)+$`)
 
 const (
 	// Well-known admin/system SIDs allowed to hold write permissions on %ProgramFiles%\InterMux.
-	SIDSystem           = "S-1-5-18"
-	SIDAdministrators   = "S-1-5-32-544"
+	SIDSystem           = safedir.System
+	SIDAdministrators   = safedir.Administrators
 	SIDTrustedInstaller = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
 	SIDCreatorOwner     = "S-1-3-0"
-
-	// Win32 access mask bits representing write/modify/ownership powers on a file or directory.
-	WriteAccessMask uint32 = 0x0002 | // FILE_WRITE_DATA / FILE_ADD_FILE
-		0x0004 | // FILE_APPEND_DATA / FILE_ADD_SUBDIRECTORY
-		0x0010 | // FILE_WRITE_EA
-		0x0100 | // FILE_WRITE_ATTRIBUTES
-		0x00010000 | // DELETE
-		0x00040000 | // WRITE_DAC
-		0x00080000 | // WRITE_OWNER
-		0x10000000 | // GENERIC_ALL
-		0x40000000 // GENERIC_WRITE
 )
 
 // ACLEntry represents an Access Control Entry inspected from a file or directory DACL.
@@ -52,24 +44,9 @@ func ShortSID(sid string) string {
 	return hex.EncodeToString(sum[:6])
 }
 
-// PipeNameForSID returns the user-scoped Named Pipe path for sid.
-func PipeNameForSID(sid string) string {
-	return `\\.\pipe\intermux-net-` + ShortSID(sid)
-}
-
 // TaskNameForSID returns the Scheduled Task path for passwordless mode.
 func TaskNameForSID(sid string) string {
 	return `\InterMux\Helper-` + ShortSID(sid)
-}
-
-// BuildPipeSDDL constructs a Protected DACL granting Generic All only to SYSTEM, Administrators, and callerSID.
-// Strictly excludes Everyone (WD), Authenticated Users (AU), Interactive (IU), and Network (NU).
-func BuildPipeSDDL(callerSID string) (string, error) {
-	sid, err := ValidateSID(callerSID)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;%s)", sid), nil
 }
 
 // BuildTokenFileSDDL constructs a Protected DACL granting Full Access to SYSTEM, Administrators, and userSID.
@@ -90,7 +67,7 @@ func CheckDACLSafety(target string, entries []ACLEntry) error {
 		if !e.IsAllow {
 			continue
 		}
-		if (e.AccessMask & WriteAccessMask) == 0 {
+		if (e.AccessMask & safedir.WriteAccess) == 0 {
 			continue
 		}
 		switch strings.ToUpper(e.SID) {

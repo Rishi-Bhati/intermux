@@ -137,17 +137,64 @@ class ScrubTests(unittest.TestCase):
 
     def test_ipv4(self) -> None:
         self.assertEqual(bugreport.scrub_text("ip 192.168.1.20 and 10.0.0.1.", "", None),
-                         "ip x.x.x.x and x.x.x.x.")
+                         "ip IPv4-1 and IPv4-2.")
         self.assertEqual(bugreport.scrub_text("999.1.1.1", "", None), "999.1.1.1")
 
     def test_ipv6(self) -> None:
-        self.assertEqual(bugreport.scrub_text("a fe80::1 b", "", None), "a x:x:x b")
-        self.assertEqual(bugreport.scrub_text("2001:db8:1:2:3:4:5:6", "", None), "x:x:x")
+        self.assertEqual(bugreport.scrub_text("a fe80::1 b", "", None), "a IPv6-1 b")
+        self.assertEqual(bugreport.scrub_text("2001:db8:1:2:3:4:5:6", "", None), "IPv6-1")
         self.assertEqual(bugreport.scrub_text("time 12:34:56", "", None), "time 12:34:56")
 
     def test_mac(self) -> None:
-        self.assertEqual(bugreport.scrub_text("aa:bb:cc:dd:ee:ff", "", None), "xx:xx:xx:xx:xx:xx")
-        self.assertEqual(bugreport.scrub_text("AA-BB-CC-DD-EE-FF", "", None), "xx:xx:xx:xx:xx:xx")
+        self.assertEqual(bugreport.scrub_text("aa:bb:cc:dd:ee:ff", "", None), "MAC-1")
+        self.assertEqual(bugreport.scrub_text("AA-BB-CC-DD-EE-FF", "", None), "MAC-1")
+
+
+class CleanZipTests(unittest.TestCase):
+    """Made-up details in every part of the zip: nothing of them may be left."""
+
+    def _zip(self, bindings=(), files=None, config=None):
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as out:
+            log_dir = Path(home) / bugreport.LOG_DIR_REL
+            log_dir.mkdir(parents=True)
+            for name, text in (files or {}).items():
+                (log_dir / name).write_text(text.replace("HOME", home), encoding="utf-8")
+            if config is not None:
+                (Path(home) / ".config/intermux").mkdir(parents=True)
+                (Path(home) / ".config/intermux/routes.json").write_text(config, encoding="utf-8")
+            with mock.patch.object(bugreport, "_interfaces", return_value=[]), \
+                 mock.patch.object(bugreport, "_bindings", return_value=list(bindings)), \
+                 mock.patch.object(bugreport, "_tools", return_value=[]), \
+                 mock.patch.object(bugreport, "_user_names", return_value=["mira", "Mira Muster"]), \
+                 mock.patch.object(bugreport.socket, "gethostname", return_value="desk-7.example.org"), \
+                 mock.patch("intermux.system.wifi.ssids", return_value={"wlan0": "Blaue Tuer"}):
+                path = bugreport.write_bug_zip(directory=Path(out), home=home)
+            with zipfile.ZipFile(path) as archive:
+                return {name: archive.read(name).decode("utf-8") for name in archive.namelist()}
+
+    def test_nothing_personal_is_left(self) -> None:
+        entries = self._zip(
+            bindings=[{"iface": "wlan0", "app": "mira-app", "profile_mode": "default", "namespace": "ns_1"}],
+            files={
+                "mira-wlan0.log": "Mira Muster on desk-7 opens HOME/x\n192.0.2.10 via 02:00:5e:00:53:01\n",
+                "b.log": "fe80::1 192.0.2.10 https://example.com/a?key=1 token=abc me@example.org\n"
+                         "left Blaue Tuer for Alte Muehle\n",
+            },
+            config='{"routes": [{"app": "/usr/bin/x", "name": "x", "iface": "wlan0", "network": "Alte Muehle"}]}')
+        everything = "\n".join([*entries, *entries.values()])
+        for secret in ("mira", "Muster", "desk-7", "192.0.2", "fe80", "5e:00", "key=1", "abc", "me@", "Blaue", "Muehle"):
+            self.assertNotIn(secret.lower(), everything.lower(), secret)
+        self.assertIn("logs/USER-wlan0.log", entries)
+        self.assertIn("| wlan0 | USER-app |", entries["system-report.md"])
+        # The same address in two files is the same placeholder.
+        self.assertIn("IPv4-1 via MAC-1", entries["logs/USER-wlan0.log"])
+        self.assertIn("IPv6-1 IPv4-1 ", entries["logs/b.log"])
+
+    def test_two_logs_with_the_same_clean_name_are_both_kept(self) -> None:
+        entries = self._zip(files={"mira.log": "one\n", "MIRA.log": "two\n"})
+        self.assertEqual({entries["logs/USER.log"], entries["logs/USER-2.log"]}, {"one\n", "two\n"})
 
 
 class UniqueZipTests(unittest.TestCase):
@@ -203,6 +250,9 @@ class LogTailTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.home = self._tmp.name
+        wifi = mock.patch("intermux.system.wifi.ssids", return_value={})
+        wifi.start()
+        self.addCleanup(wifi.stop)
         self.log_dir = Path(self.home) / bugreport.LOG_DIR_REL
         self.log_dir.mkdir(parents=True)
 
@@ -259,4 +309,7 @@ class LogTailTests(unittest.TestCase):
             path = bugreport.write_bug_zip(directory=out, home=self.home)
         with zipfile.ZipFile(path) as z:
             names = [n for n in z.namelist() if n.startswith("logs/")]
+            summary = z.read("system-report.md").decode("utf-8")
         self.assertEqual(names, ["logs/ok.log"])
+        self.assertIn("logs/pipe.log: not a normal file", summary)
+        self.assertIn("logs/link.log: not a normal file", summary)

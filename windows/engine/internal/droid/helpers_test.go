@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -132,11 +133,12 @@ type testEnv struct {
 	clk  *clock
 	core *Core
 	boot int64
+	dns  *dnsNet
 }
 
 func newEnv(t *testing.T) *testEnv {
 	t.Helper()
-	e := &testEnv{t: t, dir: t.TempDir(), plat: newFakePlatform(), clk: newClock(), boot: 1764990000}
+	e := &testEnv{t: t, dir: t.TempDir(), plat: newFakePlatform(), clk: newClock(), boot: 1764990000, dns: &dnsNet{}}
 	e.open()
 	return e
 }
@@ -148,6 +150,7 @@ func (e *testEnv) open() {
 		AfterFunc: e.clk.AfterFunc,
 		BootEpoch: func() int64 { return e.boot },
 		Pin:       func(uint64, uintptr) error { return nil },
+		Dialer:    e.dns,
 	})
 	if err != nil {
 		e.t.Fatal(err)
@@ -244,6 +247,38 @@ func eqList(t *testing.T, what string, got, want []string) {
 		t.Fatalf("%s:\n got  %q\n want %q", what, got, want)
 	}
 }
+
+// dnsNet is a network without a way out, so no test depends on the internet: only the DNS
+// servers in answers reply, at once, and every other server fails at once.
+type dnsNet struct{ answers []string }
+
+func (d *dnsNet) DialTCP(context.Context, uint32, string, string) (net.Conn, error) {
+	return nil, ErrNoNetwork
+}
+
+func (d *dnsNet) ListenUDP(context.Context, uint32, string) (net.PacketConn, error) {
+	return &dnsNetConn{answers: d.answers}, nil
+}
+
+type dnsNetConn struct {
+	net.PacketConn // nil: a test that needs more than a probe must bring its own dialer
+	answers        []string
+	reply          []byte
+}
+
+func (c *dnsNetConn) Close() error                { return nil }
+func (c *dnsNetConn) SetDeadline(time.Time) error { return nil }
+
+func (c *dnsNetConn) WriteTo(b []byte, to net.Addr) (int, error) {
+	if !slices.Contains(c.answers, to.(*net.UDPAddr).IP.String()) {
+		return 0, ErrNoNetwork
+	}
+	c.reply = append([]byte(nil), b...)
+	c.reply[2] |= 0x80 // the question back, marked as an answer
+	return len(b), nil
+}
+
+func (c *dnsNetConn) ReadFrom(b []byte) (int, net.Addr, error) { return copy(b, c.reply), nil, nil }
 
 // loopDialer sends every flow to a local server instead of the real destination and records
 // which network (dialer index) each socket was opened on.

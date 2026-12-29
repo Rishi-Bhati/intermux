@@ -52,11 +52,16 @@ func boolParam(params map[string]any, key string) bool {
 	return v
 }
 
-// Handle processes a raw JSON request line in the security context of callerSID.
-func (h *Handler) Handle(raw []byte, callerSID string) Response {
+// Handle processes a raw JSON request line for caller, who comes from the pipe client's token and
+// never from the request. The table in windows/README.md says who may use which action.
+func (h *Handler) Handle(raw []byte, caller engine.Caller) Response {
 	req, err := ParseRequest(raw)
 	if err != nil {
 		return ErrorResponse("invalid_request", err.Error(), nil)
+	}
+	callerSID := caller.SID
+	if h.eng.EnforcesSID() && callerSID == "" && req.Action != "ping" {
+		return ErrorResponse("permission_denied", "caller SID unavailable", nil)
 	}
 
 	switch req.Action {
@@ -77,16 +82,16 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 		return OkResponse(map[string]any{"interfaces": list})
 
 	case "status":
-		return OkResponse(h.eng.Status())
+		return OkResponse(h.eng.StatusFor(caller))
 
 	case "bind_register":
 		iface, err := ValidateIfaceName(strParam(req.Params, "iface"))
 		if err != nil {
 			return ErrorResponse("invalid_request", err.Error(), nil)
 		}
-		app := strParam(req.Params, "app")
-		if app == "" {
-			return ErrorResponse("invalid_request", "app is required", nil)
+		app, err := appParam(req.Params)
+		if err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
 		}
 		pids, err := getUint32Slice(req.Params, "pids")
 		if err != nil {
@@ -111,12 +116,18 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 		if err != nil {
 			return ErrorResponse("invalid_request", err.Error(), nil)
 		}
+		id := strParam(req.Params, "id")
+		if id != "" {
+			if err := validateRouteID(id); err != nil {
+				return ErrorResponse("invalid_request", err.Error(), nil)
+			}
+		}
 		res, err := h.eng.BindRegisterFlags(
-			strParam(req.Params, "id"),
+			id,
 			iface,
 			app,
 			pids,
-			callerSID,
+			caller,
 			dnsSpec,
 			downLim,
 			upLim,
@@ -146,9 +157,9 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 		if err != nil {
 			return ErrorResponse("invalid_request", err.Error(), nil)
 		}
-		app := strParam(req.Params, "app")
-		if app == "" {
-			return ErrorResponse("invalid_request", "app is required", nil)
+		app, err := appParam(req.Params)
+		if err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
 		}
 		id := strParam(req.Params, "id")
 		if id != "" && !adoptIDRe.MatchString(id) {
@@ -234,9 +245,6 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 		return OkResponse(res)
 
 	case "set_settings":
-		if h.eng.EnforcesSID() && callerSID == "" {
-			return ErrorResponse("permission_denied", "caller SID unavailable", nil)
-		}
 		reconnect, hasReconnect, err := parseOptBoolParam(req.Params, "reconnect_on_move", false)
 		if err != nil {
 			return ErrorResponse("invalid_request", err.Error(), nil)
@@ -245,7 +253,11 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 		if hasReconnect {
 			reconnectPtr = &reconnect
 		}
-		return OkResponse(h.eng.SetSettings(reconnectPtr))
+		res, err := h.eng.SetSettings(reconnectPtr, caller)
+		if err != nil {
+			return mapEngineErr(err)
+		}
+		return OkResponse(res)
 
 	case "remove_route":
 		id := strParam(req.Params, "id")
@@ -259,16 +271,13 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 		return OkResponse(res)
 
 	case "pin_exe":
-		if h.eng.EnforcesSID() && callerSID == "" {
-			return ErrorResponse("permission_denied", "caller SID unavailable", nil)
-		}
 		iface, err := ValidateIfaceName(strParam(req.Params, "iface"))
 		if err != nil {
 			return ErrorResponse("invalid_request", err.Error(), nil)
 		}
-		app := strParam(req.Params, "app")
-		if app == "" {
-			return ErrorResponse("invalid_request", "app is required", nil)
+		app, err := appParam(req.Params)
+		if err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
 		}
 		flags, err := parseRouteFlags(req.Params)
 		if err != nil {
@@ -281,12 +290,9 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 		return OkResponse(res)
 
 	case "unpin_exe":
-		if h.eng.EnforcesSID() && callerSID == "" {
-			return ErrorResponse("permission_denied", "caller SID unavailable", nil)
-		}
-		app := strParam(req.Params, "app")
-		if app == "" {
-			return ErrorResponse("invalid_request", "app is required", nil)
+		app, err := appParam(req.Params)
+		if err != nil {
+			return ErrorResponse("invalid_request", err.Error(), nil)
 		}
 		res, err := h.eng.UnpinExe(app, callerSID)
 		if err != nil {
@@ -301,6 +307,13 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 		}
 		return OkResponse(h.eng.Events(since, callerSID))
 
+	case "log_tail":
+		res, err := h.eng.LogTail(strParam(req.Params, "log"), caller)
+		if err != nil {
+			return mapEngineErr(err)
+		}
+		return OkResponse(res)
+
 	case "set_dns":
 		iface, err := ValidateIfaceName(strParam(req.Params, "iface"))
 		if err != nil {
@@ -310,7 +323,7 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 		if err != nil {
 			return ErrorResponse("invalid_request", err.Error(), nil)
 		}
-		res, err := h.eng.SetDNS(iface, dnsSpec)
+		res, err := h.eng.SetDNS(iface, dnsSpec, caller)
 		if err != nil {
 			return mapEngineErr(err)
 		}
@@ -329,7 +342,7 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 		if err != nil {
 			return ErrorResponse("invalid_request", err.Error(), nil)
 		}
-		res, err := h.eng.SetLimit(iface, down, up)
+		res, err := h.eng.SetLimit(iface, down, up, caller)
 		if err != nil {
 			return mapEngineErr(err)
 		}
@@ -342,7 +355,7 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 		if err != nil {
 			return ErrorResponse("invalid_request", err.Error(), nil)
 		}
-		return OkResponse(h.eng.Counters(ifaces, bindings, pids))
+		return OkResponse(h.eng.CountersFor(ifaces, bindings, pids, caller))
 
 	case "verify":
 		iface, err := ValidateIfaceName(strParam(req.Params, "iface"))
@@ -363,10 +376,10 @@ func (h *Handler) Handle(raw []byte, callerSID string) Response {
 		return OkResponse(res)
 
 	case "teardown_idle":
-		return OkResponse(h.eng.TeardownIdle())
+		return OkResponse(h.eng.TeardownIdle(caller))
 
 	case "reset":
-		return OkResponse(h.eng.Reset(boolParam(req.Params, "kill_apps"), callerSID))
+		return OkResponse(h.eng.Reset(boolParam(req.Params, "kill_apps"), caller))
 
 	case "passwordless_enable":
 		if h.serviceMode {

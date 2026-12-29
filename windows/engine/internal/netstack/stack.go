@@ -51,6 +51,7 @@ type Decision struct {
 	HasGlobalV6 bool
 	BindingID   string
 	IsBound     bool
+	LimitKey    string // whose speed limits hold for the flow; "" for those of IfaceName
 	IsDNS       bool
 	DNSServers  []string
 }
@@ -386,14 +387,22 @@ func (s *Stack) handleTCPRequest(req *tcp.ForwarderRequest) {
 		defer flow.Close()
 	}
 
-	var downLim, upLim *shaping.DynamicLimiter
-	if dec.IsBound && s.cfg.Shaping != nil {
-		grp := s.cfg.Shaping.GetOrCreate(dec.IfaceName)
-		downLim = grp.Down
-		upLim = grp.Up
-	}
+	downLim, upLim := s.limits(dec)
 
 	_ = relayTCPWithAccounting(s.ctx, client, remote, downLim, upLim, flow)
+}
+
+// limits are the speed limits of a flow, nil without any.
+func (s *Stack) limits(dec Decision) (down, up *shaping.DynamicLimiter) {
+	if !dec.IsBound || s.cfg.Shaping == nil {
+		return nil, nil
+	}
+	key := dec.LimitKey
+	if key == "" {
+		key = dec.IfaceName
+	}
+	grp := s.cfg.Shaping.GetOrCreate(key)
+	return grp.Down, grp.Up
 }
 
 func configureTCPEndpoint(ep tcpip.Endpoint) {
@@ -598,12 +607,7 @@ func (s *Stack) initUDPSession(key NATKey, entry *NATEntry, invokingV6 []byte) {
 		return
 	}
 
-	var downLim, upLim *shaping.DynamicLimiter
-	if dec.IsBound && s.cfg.Shaping != nil {
-		grp := s.cfg.Shaping.GetOrCreate(dec.IfaceName)
-		downLim = grp.Down
-		upLim = grp.Up
-	}
+	downLim, upLim := s.limits(dec)
 
 	dstAddr := &net.UDPAddr{IP: key.Dst.Addr().AsSlice(), Port: int(key.Dst.Port())}
 

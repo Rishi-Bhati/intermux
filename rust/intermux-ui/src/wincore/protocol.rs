@@ -43,6 +43,9 @@ pub const EMPTY_OPS: &[&str] = &["apps", "vpn_list", "save_report", "open_report
 /// Operations that change nothing; they run on the read queue.
 pub const READ_OPS: &[&str] = &["apps", "resolve_app", "running_apps", "vpn_list"];
 
+/// The engine's error code when another user's routes, or missing rights, forbid a request.
+pub const PERMISSION_DENIED: &str = "permission_denied";
+
 /// An error as the window sees it: `{"code", "message"}` plus optional data.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BridgeError {

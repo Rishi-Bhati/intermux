@@ -27,7 +27,7 @@ $script:nets = @{}
 function Send-Engine([string]$Action, [hashtable]$Params = @{}) {
     # FILE_GENERIC_READ | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES: the pipe refuses GENERIC_WRITE.
     $rights = [System.IO.Pipes.PipeAccessRights]0x0012018B
-    $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(".", "InterMux\engine", $rights,
+    $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(".", "ProtectedPrefix\Administrators\InterMux\engine", $rights,
         [System.IO.Pipes.PipeOptions]::None,
         [System.Security.Principal.TokenImpersonationLevel]::Identification,
         [System.IO.HandleInheritability]::None)
@@ -132,6 +132,9 @@ try {
     New-Service -Name InterMuxEngine -BinaryPathName "`"$installDir\intermux-net.exe`" service run" -StartupType Manual | Out-Null
     Start-Service InterMuxEngine
     Check "the engine answers" (Wait-Until { try { (Send-Engine "ping").pong } catch { $false } } 20)
+
+    $tail = Send-Engine "log_tail" @{ log = "engine" }
+    Check "the engine sends the end of its own log" ($tail.text -like "*engine ready*") "$($tail.text)"
 
     $nics = (Send-Engine "interfaces" @{ include_all = $true }).interfaces
     $nics | Format-Table name, description, kind, up, bindable, default_route -AutoSize | Out-String -Width 200 | Write-Host

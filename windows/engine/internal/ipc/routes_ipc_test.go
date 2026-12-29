@@ -15,7 +15,7 @@ func TestRouteActions(t *testing.T) {
 
 	ok := func(payload, sid string) map[string]any {
 		t.Helper()
-		r := h.Handle([]byte(payload), sid)
+		r := h.Handle([]byte(payload), engine.Caller{SID: sid})
 		if !r.OK {
 			t.Fatalf("%s failed: %+v", payload, r.Error)
 		}
@@ -26,7 +26,7 @@ func TestRouteActions(t *testing.T) {
 	}
 	fail := func(payload, sid, code string) {
 		t.Helper()
-		r := h.Handle([]byte(payload), sid)
+		r := h.Handle([]byte(payload), engine.Caller{SID: sid})
 		if r.OK || r.Error.Code != code {
 			t.Fatalf("%s: want %s, got %+v", payload, code, r)
 		}

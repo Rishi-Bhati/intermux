@@ -49,7 +49,7 @@ func TestSocks5RejectsNoAuthAndRequiresRandomCreds(t *testing.T) {
 	shp := shaping.NewManager()
 	// A plain dialer: the system dialer pins sockets to adapter index 1, which a CI runner lacks.
 	dialer := loopbackDialer{}
-	srv, err := StartServer(context.Background(), "127.0.0.1:0", "Wi-Fi", 1, "b1", cred, dialer, cnt, shp, dns.NewManager(dialer))
+	srv, err := StartServer(context.Background(), "127.0.0.1:0", "Wi-Fi", "Wi-Fi", 1, "b1", cred, dialer, cnt, shp, dns.NewManager(dialer))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestSocks5RejectsNoAuthAndRequiresRandomCreds(t *testing.T) {
 	conn.Close()
 
 	// Binding non-loopback must fail.
-	if _, err := StartServer(context.Background(), "0.0.0.0:0", "Wi-Fi", 1, "b1", cred, dialer, cnt, shp, dns.NewManager(dialer)); err == nil {
+	if _, err := StartServer(context.Background(), "0.0.0.0:0", "Wi-Fi", "Wi-Fi", 1, "b1", cred, dialer, cnt, shp, dns.NewManager(dialer)); err == nil {
 		t.Fatal("expected non-127.0.0.1 bind to be rejected")
 	}
 }
@@ -114,7 +114,7 @@ func TestSocks5ConnectAndUDPAssociate(t *testing.T) {
 	cnt := counters.NewRegistry()
 	shp := shaping.NewManager()
 	dialer := loopbackDialer{}
-	srv, err := StartServer(context.Background(), "127.0.0.1:0", "Wi-Fi", 1, "b1", cred, dialer, cnt, shp, dns.NewManager(dialer))
+	srv, err := StartServer(context.Background(), "127.0.0.1:0", "Wi-Fi", "Wi-Fi", 1, "b1", cred, dialer, cnt, shp, dns.NewManager(dialer))
 	if err != nil {
 		t.Fatal(err)
 	}

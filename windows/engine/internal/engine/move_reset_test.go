@@ -410,7 +410,7 @@ func TestWatchRetargetResetsFlowsWhenEnabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	flags := RouteFlags{Restore: true, Network: sp("mist")}
-	if _, err := eng.BindRegisterFlags("b1", "Wi-Fi", `C:\Apps\browser.exe`, []uint32{1000}, sidA, "keep", nil, nil, false, flags); err != nil {
+	if _, err := eng.BindRegisterFlags("b1", "Wi-Fi", `C:\Apps\browser.exe`, []uint32{1000}, Caller{SID: sidA}, "keep", nil, nil, false, flags); err != nil {
 		t.Fatal(err)
 	}
 
@@ -686,7 +686,10 @@ func TestReconnectOnMovePersistenceWaitRemoveAndRuntimeToggle(t *testing.T) {
 		t.Fatalf("default reconnect_on_move = %v, want true", s)
 	}
 	off := false
-	res := eng1.SetSettings(&off)
+	res, err := eng1.SetSettings(&off, Caller{SID: sidA})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if res["settings"].(map[string]any)["reconnect_on_move"] != false {
 		t.Fatalf("SetSettings(false) = %+v", res)
 	}
@@ -745,7 +748,9 @@ func TestReconnectOnMovePersistenceWaitRemoveAndRuntimeToggle(t *testing.T) {
 
 	// Toggle reconnect_on_move ON at runtime while Wintun is already up (TrackFlows was on).
 	on := true
-	eng2.SetSettings(&on)
+	if _, err := eng2.SetSettings(&on, Caller{SID: sidA}); err != nil {
+		t.Fatal(err)
+	}
 	sendUDP(40702, "c")
 	if got := waitUDPEcho(40702); got != "if=30:c" {
 		t.Fatalf("new flow on Cellular = %q", got)

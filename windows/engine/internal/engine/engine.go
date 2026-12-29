@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -31,6 +32,10 @@ import (
 const (
 	Version             = "3.0.0-beta.2.1"
 	MaxAdoptionsPerUser = 20
+	// MaxBindingsPerUser is far above real use.
+	MaxBindingsPerUser = 256
+	// MaxAbsentLimitsPerUser is how many adapters that are not there now a user may keep a limit for.
+	MaxAbsentLimitsPerUser = 64
 	DefaultVerifyURL    = "https://api.ipify.org"
 )
 
@@ -136,10 +141,13 @@ type Engine struct {
 	tunOpener   func(tun.Config) (tun.Device, error)
 	journalPath string
 	journal     *journal.Journal
+	logDir      string
+	localUsers  func() ([]LocalUser, error)
 
 	rules    *pidmap.RuleTable
 	counters *counters.Registry
 	shaping  *shaping.Manager
+	limitMu  sync.Mutex // held while a limit is counted and set
 	dnsMgr   *dns.Manager
 
 	wintunEnabled   bool
@@ -154,7 +162,7 @@ type Engine struct {
 	adoptions  map[string]*AdoptionRecord
 	pins       map[string]*PinRecord
 	vpnRoutes  map[string][]nics.VPNRouteHandle
-	socksSrvs  map[string]*socks.Server
+	socksSrvs  map[string]*socks.Server // by settingsKey, like DNS servers and limits
 	socksCreds map[string]socks.Credential
 
 	now       func() time.Time
@@ -186,6 +194,10 @@ type Config struct {
 	// ReconnectOnMove overrides the default reconnect_on_move setting (true) before any
 	// persisted state is loaded. Used by tests.
 	ReconnectOnMove *bool
+	// LogDir is the folder that holds setup.log and logs\engine.log; "" when there are no logs.
+	LogDir string
+	// Users lists the accounts of this computer; the default asks Windows.
+	Users func() ([]LocalUser, error)
 	// Now is the clock (tests use a fake one).
 	Now func() time.Time
 }
@@ -218,6 +230,9 @@ func New(cfg Config) *Engine {
 	if cfg.StatePath == "" {
 		cfg.StatePath = filepath.Join(filepath.Dir(cfg.JournalPath), StateFileName)
 	}
+	if cfg.Users == nil {
+		cfg.Users = systemUsers
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -238,6 +253,8 @@ func New(cfg Config) *Engine {
 		vpnRouter:       cfg.VPNRouter,
 		tunOpener:       cfg.TUNOpener,
 		journalPath:     cfg.JournalPath,
+		logDir:          cfg.LogDir,
+		localUsers:      cfg.Users,
 		rules:           pidmap.NewRuleTable(),
 		counters:        counters.NewRegistry(),
 		shaping:         shaping.NewManager(),
@@ -562,10 +579,19 @@ func (e *Engine) procSnapshotLoop() {
 			return
 		case <-ticker.C:
 			if snap := e.pidLookup.SnapshotProcs(); len(snap) > 0 {
-				e.rules.UpdateSnapshot(snap)
+				e.takeSnapshot(snap)
 			}
 		}
 	}
+}
+
+// takeSnapshot brings the rules and counters up to date with the running processes.
+func (e *Engine) takeSnapshot(procs []pidmap.ProcInfo) {
+	e.rules.UpdateSnapshot(procs)
+	e.counters.PrunePIDs(func(pid uint32) bool {
+		_, alive := e.rules.Proc(pid)
+		return alive
+	})
 }
 
 // Close shuts down SOCKS5 listeners, gVisor netstack, VPN routes, and Wintun adapter cleanly.
@@ -609,7 +635,10 @@ func (e *Engine) ListInterfaces(includeAll bool) ([]nics.NICInfo, error) {
 	return e.nicProvider.List(e.ctx, includeAll)
 }
 
-func (e *Engine) Status() map[string]any {
+func (e *Engine) Status() map[string]any { return e.status("") }
+
+// status is Status with the DNS servers, limits and proxies of the user sid.
+func (e *Engine) status(sid string) map[string]any {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
@@ -633,8 +662,8 @@ func (e *Engine) Status() map[string]any {
 		pins = append(pins, view)
 	}
 	socksPorts := make(map[string]int, len(e.socksSrvs))
-	for k, s := range e.socksSrvs {
-		socksPorts[k] = s.Port()
+	for iface, s := range ownSettings(e, e.socksSrvs, sid) {
+		socksPorts[iface] = s.Port()
 	}
 	return map[string]any{
 		"mode":          e.mode,
@@ -646,17 +675,22 @@ func (e *Engine) Status() map[string]any {
 		"settings":      map[string]any{"reconnect_on_move": e.reconnectOnMove},
 		"events_boot":   e.bootID,
 		"events_last":   e.events.LastID(),
-		"dns":           e.dnsMgr.Snapshot(),
-		"limits":        e.shaping.Snapshot(),
+		"dns":           ownSettings(e, e.dnsMgr.Snapshot(), sid),
+		"limits":        ownSettings(e, e.shaping.Snapshot(), sid),
 		"socks_proxies": socksPorts,
 	}
 }
 
-// SetSettings updates persisted engine settings (currently reconnect_on_move).
-func (e *Engine) SetSettings(reconnectOnMove *bool) map[string]any {
+// SetSettings updates persisted engine settings (currently reconnect_on_move). They are one for
+// all users, see checkSharedLocked; a request that changes nothing is always fine.
+func (e *Engine) SetSettings(reconnectOnMove *bool, caller Caller) (map[string]any, error) {
 	e.mu.Lock()
 	changed := false
 	if reconnectOnMove != nil && e.reconnectOnMove != *reconnectOnMove {
+		if err := e.checkSharedLocked(caller); err != nil {
+			e.mu.Unlock()
+			return nil, err
+		}
 		e.reconnectOnMove = *reconnectOnMove
 		changed = true
 	}
@@ -667,7 +701,7 @@ func (e *Engine) SetSettings(reconnectOnMove *bool) map[string]any {
 	}
 	return map[string]any{
 		"settings": map[string]any{"reconnect_on_move": cur},
-	}
+	}, nil
 }
 
 // liveMembers merges two PID lists into one sorted list without duplicates, never nil.
@@ -690,23 +724,24 @@ func genHexID(nbytes int) string {
 	return hex.EncodeToString(b)
 }
 
-func (e *Engine) ensureSocksForIface(nic nics.NICInfo, bindingID string) (int, *socks.Credential, error) {
+func (e *Engine) ensureSocksForIface(nic nics.NICInfo, bindingID, sid string) (int, *socks.Credential, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if srv, ok := e.socksSrvs[nic.Name]; ok {
-		cred := e.socksCreds[nic.Name]
+	key := e.settingsKey(nic.Name, sid)
+	if srv, ok := e.socksSrvs[key]; ok {
+		cred := e.socksCreds[key]
 		return srv.Port(), &cred, nil
 	}
 	cred, err := socks.GenerateCredential()
 	if err != nil {
 		return 0, nil, err
 	}
-	srv, err := socks.StartServer(e.ctx, "127.0.0.1:0", nic.Name, nic.IfIndex, bindingID, cred, e.dialer, e.counters, e.shaping, e.dnsMgr)
+	srv, err := socks.StartServer(e.ctx, "127.0.0.1:0", nic.Name, key, nic.IfIndex, bindingID, cred, e.dialer, e.counters, e.shaping, e.dnsMgr)
 	if err != nil {
 		return 0, nil, err
 	}
-	e.socksSrvs[nic.Name] = srv
-	e.socksCreds[nic.Name] = cred
+	e.socksSrvs[key] = srv
+	e.socksCreds[key] = cred
 	return srv.Port(), &cred, nil
 }
 
@@ -719,19 +754,20 @@ func (e *Engine) BindRegister(
 	limitDown, limitUp *float64,
 	wantSocks bool,
 ) (map[string]any, error) {
-	return e.BindRegisterFlags(id, iface, app, pids, callerSID, dnsMode, limitDown, limitUp, wantSocks, DefaultRouteFlags())
+	return e.BindRegisterFlags(id, iface, app, pids, Caller{SID: callerSID}, dnsMode, limitDown, limitUp, wantSocks, DefaultRouteFlags())
 }
 
 // BindRegisterFlags registers a bound application/PIDs on iface. Enforces same-SID ownership when enforceSID=true.
 func (e *Engine) BindRegisterFlags(
 	id, iface, app string,
 	pids []uint32,
-	callerSID string,
+	caller Caller,
 	dnsMode any,
 	limitDown, limitUp *float64,
 	wantSocks bool,
 	flags RouteFlags,
 ) (map[string]any, error) {
+	callerSID := caller.SID
 	flags.Waiting = false
 	nic, err := e.nicProvider.GetByName(e.ctx, iface)
 	if err != nil {
@@ -742,6 +778,20 @@ func (e *Engine) BindRegisterFlags(
 	}
 	if id == "" {
 		id = "bind-" + genHexID(4)
+	}
+	if err := e.checkNewRouteID(id, callerSID); err != nil {
+		return nil, err
+	}
+	e.mu.RLock()
+	count := 0
+	for _, b := range e.bindings {
+		if b.ID != id && strings.EqualFold(b.OwnerSID, callerSID) {
+			count++
+		}
+	}
+	e.mu.RUnlock()
+	if count >= MaxBindingsPerUser {
+		return nil, fmt.Errorf("no_slot: maximum %d routed apps per user reached", MaxBindingsPerUser)
 	}
 	rule := pidmap.RouteRule{
 		BindingID: id,
@@ -770,7 +820,7 @@ func (e *Engine) BindRegisterFlags(
 	var warnings []string
 	setDNSApplied := false
 	if dnsMode != nil && dnsMode != dns.Keep {
-		res, derr := e.SetDNS(nic.Name, dnsMode)
+		res, derr := e.SetDNS(nic.Name, dnsMode, caller)
 		if derr != nil {
 			e.rules.UnregisterBinding(id)
 			return nil, derr
@@ -780,10 +830,10 @@ func (e *Engine) BindRegisterFlags(
 	}
 	setLimitApplied := false
 	if limitDown != nil || limitUp != nil {
-		if _, lerr := e.shaping.SetLimit(nic.Name, limitDown, limitUp); lerr != nil {
+		if _, lerr := e.SetLimit(nic.Name, limitDown, limitUp, caller); lerr != nil {
 			e.rules.UnregisterBinding(id)
 			if setDNSApplied {
-				e.dnsMgr.ClearPolicy(nic.Name)
+				e.dnsMgr.ClearPolicy(e.settingsKey(nic.Name, callerSID))
 			}
 			return nil, lerr
 		}
@@ -800,6 +850,7 @@ func (e *Engine) BindRegisterFlags(
 		CreatedAt:  e.now().UTC().Format(time.RFC3339),
 		RouteFlags: flags,
 	}
+	view := *rec // rec may change as soon as others see it
 	e.mu.Lock()
 	e.bindings[id] = rec
 	e.mu.Unlock()
@@ -809,30 +860,17 @@ func (e *Engine) BindRegisterFlags(
 	rollback := func() {
 		e.mu.Lock()
 		delete(e.bindings, id)
-		ifaceStillUsed := false
-		for _, b := range e.bindings {
-			if strings.EqualFold(b.Iface, nic.Name) {
-				ifaceStillUsed = true
-				break
-			}
-		}
-		if !ifaceStillUsed {
-			for _, a := range e.adoptions {
-				if strings.EqualFold(a.Iface, nic.Name) {
-					ifaceStillUsed = true
-					break
-				}
-			}
-		}
+		key := e.settingsKey(nic.Name, callerSID)
+		stillUsed := e.usedKeysLocked()[key]
 		e.mu.Unlock()
 		e.rules.UnregisterBinding(id)
 		e.counters.RemoveBinding(id)
-		if !ifaceStillUsed {
+		if !stillUsed {
 			if setDNSApplied {
-				e.dnsMgr.ClearPolicy(nic.Name)
+				e.dnsMgr.ClearPolicy(key)
 			}
 			if setLimitApplied {
-				e.shaping.Remove(nic.Name)
+				e.shaping.Remove(key)
 			}
 		}
 		e.cleanupUnusedVPNRoutes()
@@ -851,7 +889,7 @@ func (e *Engine) BindRegisterFlags(
 	var socksPort any
 	var socksCred any
 	if wantSocks || e.Mode() == "socks" {
-		port, cred, serr := e.ensureSocksForIface(nic, id)
+		port, cred, serr := e.ensureSocksForIface(nic, id, callerSID)
 		if serr != nil {
 			rollback()
 			return nil, serr
@@ -862,7 +900,7 @@ func (e *Engine) BindRegisterFlags(
 	dns.Flush()
 	e.saveState()
 	return map[string]any{
-		"binding":    rec,
+		"binding":    view,
 		"socks_port": socksPort,
 		"socks_auth": socksCred,
 		"warnings":   warnings,
@@ -876,8 +914,9 @@ func (e *Engine) BindUnregister(id, iface, app, callerSID string) (map[string]an
 	if id != "" {
 		target = e.bindings[id]
 	} else {
+		// Two users may route the same app on the same adapter: only the caller's own counts.
 		for _, b := range e.bindings {
-			if b.Iface == iface && strings.EqualFold(b.App, app) {
+			if b.Iface == iface && strings.EqualFold(b.App, app) && e.callerOwns(b.OwnerSID, callerSID) {
 				target = b
 				break
 			}
@@ -924,6 +963,9 @@ func (e *Engine) AdoptPIDsFlags(id, iface, app string, pids []uint32, callerSID 
 	}
 	if id == "" {
 		id = genHexID(4)
+	}
+	if err := e.checkNewRouteID(id, callerSID); err != nil {
+		return nil, err
 	}
 
 	e.mu.RLock()
@@ -975,6 +1017,7 @@ func (e *Engine) AdoptPIDsFlags(id, iface, app string, pids []uint32, callerSID 
 		CreatedAt:  e.now().UTC().Format(time.RFC3339),
 		RouteFlags: flags,
 	}
+	view := *rec // rec may change as soon as others see it
 	e.mu.Lock()
 	e.adoptions[id] = rec
 	e.mu.Unlock()
@@ -1004,7 +1047,7 @@ func (e *Engine) AdoptPIDsFlags(id, iface, app string, pids []uint32, callerSID 
 	e.resetAppFlows(pids, app, callerSID)
 	e.saveState()
 	return map[string]any{
-		"adoption":   rec,
+		"adoption":   view,
 		"moved_pids": pids,
 		"warnings":   []string{},
 	}, nil
@@ -1042,10 +1085,14 @@ func (e *Engine) ReleaseAdoption(id, callerSID string) (map[string]any, error) {
 }
 
 // SetDNS sets DNS servers for iface ("auto" or 1..4 IPv4 addresses) and probes reachability.
-func (e *Engine) SetDNS(iface string, dnsSpec any) (SetDNSResult, error) {
+// They serve the caller's routes on iface.
+func (e *Engine) SetDNS(iface string, dnsSpec any, caller Caller) (SetDNSResult, error) {
 	nic, err := e.nicProvider.GetByName(e.ctx, iface)
 	if err != nil {
 		return SetDNSResult{}, fmt.Errorf("not_found: %w", err)
+	}
+	if e.enforceSID && caller.SID == "" {
+		return SetDNSResult{}, errors.New(noCallerMsg)
 	}
 	automatic := false
 	var candidates []string
@@ -1089,7 +1136,7 @@ func (e *Engine) SetDNS(iface string, dnsSpec any) (SetDNSResult, error) {
 		}
 	}
 	warnings = append(warnings, "Windows dnscache (svchost.exe) shares system getaddrinfo() cache across processes; direct-DNS and DoH apps get strict per-binding isolation")
-	e.dnsMgr.SetPolicy(nic.Name, ordered, automatic)
+	e.dnsMgr.SetPolicy(e.settingsKey(nic.Name, caller.SID), ordered, automatic)
 	return SetDNSResult{
 		Iface:     nic.Name,
 		Servers:   ordered,
@@ -1098,17 +1145,69 @@ func (e *Engine) SetDNS(iface string, dnsSpec any) (SetDNSResult, error) {
 	}, nil
 }
 
-// SetLimit configures dynamic bidirectional bandwidth caps in Mbit/s.
-func (e *Engine) SetLimit(iface string, down, up *float64) (map[string]any, error) {
-	snap, err := e.shaping.SetLimit(iface, down, up)
+// SetLimit configures dynamic bidirectional bandwidth caps in Mbit/s. They hold for the caller's
+// routes on iface, together. iface may be away, as a phone or a VPN often is: its limit waits for it.
+func (e *Engine) SetLimit(iface string, down, up *float64, caller Caller) (map[string]any, error) {
+	nic, nerr := e.nicProvider.GetByName(e.ctx, iface)
+	if nerr == nil {
+		iface = nic.Name
+	}
+	if e.enforceSID && caller.SID == "" {
+		return nil, errors.New(noCallerMsg)
+	}
+	down, err := shaping.ValidateMbit(down)
+	if err == nil {
+		up, err = shaping.ValidateMbit(up)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("invalid_request: %w", err)
+	}
+	key := e.settingsKey(iface, caller.SID)
+	e.limitMu.Lock()
+	defer e.limitMu.Unlock()
+	snap := shaping.LimitSnapshot{}
+	if nerr != nil && down == nil && up == nil {
+		e.shaping.Remove(key)
+	} else {
+		if nerr != nil {
+			if err := e.checkAbsentLimits(iface, caller.SID); err != nil {
+				return nil, err
+			}
+		}
+		if snap, err = e.shaping.SetLimit(key, down, up); err != nil {
+			return nil, fmt.Errorf("invalid_request: %w", err)
+		}
 	}
 	return map[string]any{
 		"iface": iface,
 		"down":  snap.Down,
 		"up":    snap.Up,
 	}, nil
+}
+
+// checkAbsentLimits refuses a limit for iface, which is not there, when the user sid has too many
+// of that kind already. Caller holds e.limitMu.
+func (e *Engine) checkAbsentLimits(iface, sid string) error {
+	here, err := e.nicProvider.List(e.ctx, true)
+	if err != nil {
+		return err
+	}
+	present := make(map[string]bool, len(here))
+	for _, nic := range here {
+		present[e.settingsKey(nic.Name, sid)] = true
+	}
+	own := e.settingsKey(iface, sid)
+	count := 0
+	for _, key := range e.shaping.Keys() {
+		name, _, _ := strings.Cut(key, "\x00")
+		if key != own && key == e.settingsKey(name, sid) && !present[key] {
+			count++
+		}
+	}
+	if count >= MaxAbsentLimitsPerUser {
+		return fmt.Errorf("no_slot: there are speed limits for %d networks that are not connected; remove one of them first", count)
+	}
+	return nil
 }
 
 // Counters returns a filtered snapshot of live counters.
@@ -1158,6 +1257,7 @@ func (e *Engine) Verify(iface string) (VerifyResult, error) {
 	client := &http.Client{
 		Timeout: 8 * time.Second,
 		Transport: &http.Transport{
+			DisableKeepAlives: true, // this transport is used once
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				if td, ok := e.dialer.(nics.TargetDialer); ok {
 					return td.DialTCPTarget(ctx, target, "tcp4", addr)
@@ -1213,48 +1313,41 @@ func (e *Engine) Reconnect() (map[string]any, error) {
 	}, nil
 }
 
-// TeardownIdle removes bindings and adoptions with no live process left.
-func (e *Engine) TeardownIdle() map[string]any {
+// TeardownIdle removes the caller's bindings and adoptions with no live process left, or every
+// user's for an administrator. Another user's app that starts again must find its route.
+func (e *Engine) TeardownIdle(caller Caller) map[string]any {
 	// A binding is idle only when nothing routes through it any more: its launched PIDs have
 	// exited and no process runs the bound executable (or descends from one). Apps such as
 	// Firefox start through a launcher that exits at once, so the launched PID alone is not enough.
 	members := e.rules.MembersByBinding()
 	e.mu.Lock()
 	var removed []string
-	activeIfaces := make(map[string]bool)
-
 	for id, b := range e.bindings {
-		if len(b.PIDs) > 0 && len(e.pidLookup.LivePIDs(liveMembers(members[id], b.PIDs))) == 0 {
+		if e.ownsRecord(b.OwnerSID, caller) && len(b.PIDs) > 0 && len(e.pidLookup.LivePIDs(liveMembers(members[id], b.PIDs))) == 0 {
 			delete(e.bindings, id)
 			e.rules.UnregisterBinding(id)
 			e.counters.RemoveBinding(id)
 			removed = append(removed, id)
-		} else {
-			activeIfaces[b.Iface] = true
 		}
 	}
 	for id, a := range e.adoptions {
-		if len(a.PIDs) > 0 && len(e.pidLookup.LivePIDs(liveMembers(members[id], a.PIDs))) == 0 {
+		if e.ownsRecord(a.OwnerSID, caller) && len(a.PIDs) > 0 && len(e.pidLookup.LivePIDs(liveMembers(members[id], a.PIDs))) == 0 {
 			delete(e.adoptions, id)
 			e.rules.UnregisterBinding(id)
 			e.counters.RemoveBinding(id)
 			removed = append(removed, id)
-		} else {
-			activeIfaces[a.Iface] = true
 		}
 	}
 
-	for _, p := range e.pins {
-		activeIfaces[p.Iface] = true
-	}
+	used := e.usedKeysLocked()
 	var tornDown []string
-	for iface, srv := range e.socksSrvs {
-		if !activeIfaces[iface] {
+	for key, srv := range e.socksSrvs {
+		if !used[key] {
 			_ = srv.Close()
-			delete(e.socksSrvs, iface)
-			delete(e.socksCreds, iface)
-			e.shaping.Remove(iface)
-			e.dnsMgr.ClearPolicy(iface)
+			delete(e.socksSrvs, key)
+			delete(e.socksCreds, key)
+			e.clearSettings(key)
+			iface, _, _ := strings.Cut(key, "\x00")
 			tornDown = append(tornDown, iface)
 		}
 	}
@@ -1275,34 +1368,69 @@ func (e *Engine) TeardownIdle() map[string]any {
 	}
 }
 
-// Reset removes all bindings, adoptions, shaping, DNS, VPN routes, and tears down Wintun.
-func (e *Engine) Reset(killApps bool, callerSID string) map[string]any {
+// Reset removes the caller's bindings, adoptions, pins, DNS servers and limits. For an
+// administrator, and when callers are not told apart, it removes everything.
+func (e *Engine) Reset(killApps bool, caller Caller) map[string]any {
 	e.mu.Lock()
 	var pidsToKill []uint32
-	remBindings := len(e.bindings)
-	remAdoptions := len(e.adoptions)
-	remPins := len(e.pins)
-	for _, b := range e.bindings {
-		pidsToKill = append(pidsToKill, b.PIDs...)
+	var removed []string
+	remBindings, remAdoptions, remPins := 0, 0, 0
+	for id, b := range e.bindings {
+		if e.ownsRecord(b.OwnerSID, caller) {
+			pidsToKill = append(pidsToKill, b.PIDs...)
+			removed = append(removed, id)
+			remBindings++
+			delete(e.bindings, id)
+		}
 	}
-	for _, a := range e.adoptions {
-		pidsToKill = append(pidsToKill, a.PIDs...)
+	for id, a := range e.adoptions {
+		if e.ownsRecord(a.OwnerSID, caller) {
+			pidsToKill = append(pidsToKill, a.PIDs...)
+			removed = append(removed, id)
+			remAdoptions++
+			delete(e.adoptions, id)
+		}
 	}
-	e.bindings = make(map[string]*BindingRecord)
-	e.adoptions = make(map[string]*AdoptionRecord)
-	e.pins = make(map[string]*PinRecord)
-	for iface, srv := range e.socksSrvs {
-		_ = srv.Close()
-		delete(e.socksSrvs, iface)
-		delete(e.socksCreds, iface)
-		e.shaping.Remove(iface)
-		e.dnsMgr.ClearPolicy(iface)
+	for id, p := range e.pins {
+		if e.ownsRecord(p.OwnerSID, caller) {
+			removed = append(removed, id)
+			remPins++
+			delete(e.pins, id)
+		}
 	}
+	used := e.usedKeysLocked()
+	for key, srv := range e.socksSrvs {
+		if !used[key] {
+			_ = srv.Close()
+			delete(e.socksSrvs, key)
+			delete(e.socksCreds, key)
+		}
+	}
+	for _, keys := range [][]string{slices.Collect(maps.Keys(e.dnsMgr.Snapshot())), slices.Collect(maps.Keys(e.shaping.Snapshot()))} {
+		for _, key := range keys {
+			iface, _, _ := strings.Cut(key, "\x00")
+			if e.actsForAll(caller) || (caller.SID != "" && key == e.settingsKey(iface, caller.SID)) {
+				e.clearSettings(key)
+			}
+		}
+	}
+	empty := e.activeCountLocked() == 0
 	e.mu.Unlock()
 
-	e.rules.Clear()
-	e.resetFlows(func(d netstack.Decision) bool { return d.IsBound })
-	e.counters.Reset()
+	for _, id := range removed {
+		e.rules.UnregisterBinding(id)
+	}
+	if empty {
+		e.resetFlows(func(d netstack.Decision) bool { return d.IsBound })
+		e.counters.Reset()
+	} else {
+		gone := make(map[string]bool, len(removed))
+		for _, id := range removed {
+			gone[id] = true
+			e.counters.RemoveBinding(id)
+		}
+		e.resetFlows(func(d netstack.Decision) bool { return d.IsBound && gone[d.BindingID] })
+	}
 	e.cleanupUnusedVPNRoutes()
 	e.teardownTUNIfIdle()
 	dns.Flush()
@@ -1310,7 +1438,7 @@ func (e *Engine) Reset(killApps bool, callerSID string) map[string]any {
 
 	var stillRunning []uint32
 	if killApps && len(pidsToKill) > 0 {
-		_, stillRunning = e.pidLookup.TerminatePIDs(pidsToKill, callerSID, true)
+		_, stillRunning = e.pidLookup.TerminatePIDs(pidsToKill, caller.SID, true)
 	}
 	return map[string]any{
 		"removed_bindings":  remBindings,
@@ -1355,7 +1483,7 @@ func (e *Engine) Resolve(proto uint8, src, dst netip.AddrPort) (netstack.Decisio
 
 	var boundNIC nics.NICInfo
 	var defaultNIC nics.NICInfo
-	var bindingID string
+	var bindingID, settings string
 	var isBound bool
 
 	if rule, ok := e.rules.ResolvePID(pid, exe, sid, e.pidLookup.InspectPID); ok {
@@ -1370,6 +1498,7 @@ func (e *Engine) Resolve(proto uint8, src, dst netip.AddrPort) (netstack.Decisio
 		}
 		boundNIC = nic
 		bindingID = rule.BindingID
+		settings = e.settingsKey(nic.Name, rule.OwnerSID)
 		isBound = true
 	} else {
 		def, err := e.nicProvider.DefaultPhysical(e.ctx)
@@ -1388,6 +1517,7 @@ func (e *Engine) Resolve(proto uint8, src, dst netip.AddrPort) (netstack.Decisio
 		pd := e.dnsMgr.ResolvePolicy(dns.PolicyInput{
 			Bound:         isBound,
 			BoundIface:    boundNIC.Name,
+			BoundPolicy:   settings,
 			BoundTarget:   boundNIC.Target(),
 			BoundNICDNS:   boundNIC.DNSServers,
 			DefaultIface:  defaultNIC.Name,
@@ -1415,6 +1545,7 @@ func (e *Engine) Resolve(proto uint8, src, dst netip.AddrPort) (netstack.Decisio
 			HasGlobalV6: chosen.HasGlobalIPv6(),
 			BindingID:   bindingID,
 			IsBound:     isBound,
+			LimitKey:    settings,
 			IsDNS:       true,
 			DNSServers:  pd.Servers,
 		}, nil
@@ -1437,6 +1568,7 @@ func (e *Engine) Resolve(proto uint8, src, dst netip.AddrPort) (netstack.Decisio
 		HasGlobalV6: chosen.HasGlobalIPv6(),
 		BindingID:   bindingID,
 		IsBound:     isBound,
+		LimitKey:    settings,
 	}, nil
 }
 

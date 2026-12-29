@@ -4,22 +4,24 @@ The zip holds a Markdown system report (versions, interfaces, bindings and tools
 recent app logs. It is written to the user's own folder. This module never sends anything
 over the network.
 
-Home directory paths are replaced with "~" and addresses are scrubbed, but the files can
+Every text in the zip, and the names of the files in it, goes through report_clean, but the files
 still contain app names and log lines, so users should review them first.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import platform
-import re
+import socket
 import stat
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from intermux.config import VERSION
+from intermux.report_clean import Cleaner
 
 log = logging.getLogger("intermux.bugreport")
 
@@ -50,7 +52,7 @@ def collect_diagnostics(include_logs: bool = True, home: Optional[str] = None) -
         "tools": _tools(),
     }
     if include_logs:
-        info["recent_logs"] = _recent_logs(home)
+        info["recent_logs"] = _recent_logs(home, _report_cleaner(home))
     return info
 
 
@@ -156,51 +158,61 @@ def _read_log_tail(path: Path, max_lines: int, max_bytes: int = LOG_TAIL_BYTES) 
     return lines[-max_lines:]
 
 
-def _recent_logs(home: str) -> List[Dict[str, Any]]:
-    files = _log_files(Path(home) / LOG_DIR_REL)
-    excerpts = []
-    for path in files[:LOG_FILES_TO_INCLUDE]:
+def _recent_logs(home: str, cleaner: Cleaner) -> List[Dict[str, Any]]:
+    found = []
+    for path in _log_files(Path(home) / LOG_DIR_REL)[:LOG_FILES_TO_INCLUDE]:
         lines = _read_log_tail(path, LOG_LINES_PER_FILE)
-        if lines is None:
-            continue
-        text = scrub_text("\n".join(lines), home, _current_user())
-        excerpts.append({"file": path.name, "text": text})
-    return excerpts
-
-
-_HEX = r"[0-9A-Fa-f]{1,4}"
-_MAC_RE = re.compile(r"(?<![0-9A-Fa-f:-])(?:[0-9A-Fa-f]{2}([:-]))(?:[0-9A-Fa-f]{2}\1){4}[0-9A-Fa-f]{2}(?![0-9A-Fa-f:-])")
-_IPV6_RE = re.compile(
-    r"(?<![0-9A-Za-z:])(?:"
-    rf"(?:{_HEX}:){{1,7}}:(?:{_HEX}(?::{_HEX}){{0,6}})?"
-    rf"|::(?:{_HEX}:){{0,6}}{_HEX}"
-    rf"|(?:{_HEX}:){{3,7}}{_HEX}"
-    r")(?![0-9A-Za-z:])"
-)
-_IPV4_RE = re.compile(
-    r"(?<![0-9.])(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}"
-    r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?![0-9])"
-)
-_HOME_RE = re.compile(r"/home/[^/\s]+/")
-_RUN_USER_RE = re.compile(r"/run/user/[0-9]+")
-_URL_QUERY_RE = re.compile(r"(https?://[^\s?#\"'<>]*)\?[^\s\"'<>]*", re.IGNORECASE)
-_TOKEN_RE = re.compile(r"\br[sp]k_[0-9A-Fa-f]+")
+        if lines is not None:
+            found.append((path.name, "\n".join(lines)))
+    for _, text in found:
+        cleaner.learn(text)
+    return [{"file": cleaner.file_name(name), "text": cleaner.clean(text)} for name, text in found]
 
 
 def scrub_text(text: str, home: Optional[str], username: Optional[str]) -> str:
-    """Remove personal data: home path, user name, IP and MAC addresses, URL queries and report tokens."""
-    if home:
-        text = text.replace(home, "~")
-    text = _HOME_RE.sub("/home/USER/", text)
-    text = _RUN_USER_RE.sub("/run/user/UID", text)
-    if username and len(username) >= 2:
-        text = re.sub(rf"(?<![0-9A-Za-z_]){re.escape(username)}(?![0-9A-Za-z_])", "USER", text)
-    text = _TOKEN_RE.sub("TOKEN", text)
-    text = _URL_QUERY_RE.sub(r"\1?QUERY", text)
-    text = _MAC_RE.sub("xx:xx:xx:xx:xx:xx", text)
-    text = _IPV6_RE.sub("x:x:x", text)
-    text = _IPV4_RE.sub("x.x.x.x", text)
-    return text
+    """One text cleaned on its own. A report uses one Cleaner for everything in it."""
+    return Cleaner(home, [username]).clean(text)
+
+
+def _report_cleaner(home: str) -> Cleaner:
+    """The cleaner for one report: who is using this computer, its name and its Wi-Fi networks."""
+    host = socket.gethostname()
+    return Cleaner(home, _user_names(), [host, host.partition(".")[0]], _wifi_names(home))
+
+
+def _user_names() -> List[str]:
+    """The login name and, when the account has one, the full name."""
+    names = [_current_user()]
+    try:
+        import pwd
+
+        names.append(pwd.getpwuid(os.getuid()).pw_gecos.partition(",")[0].strip())
+    except (ImportError, KeyError):
+        pass
+    return names
+
+
+def _wifi_names(home: str) -> List[str]:
+    """The names of the connected Wi-Fi networks and of those that saved routes remember."""
+    names: List[Optional[str]] = []
+    try:
+        from intermux.system import wifi
+
+        names += wifi.ssids().values()
+    except Exception:
+        log.debug("cannot read Wi-Fi names", exc_info=True)
+    try:
+        from intermux import routes
+
+        base = Path(home) / ".config" if home != os.path.expanduser("~") else routes.default_path().parent.parent
+        # Not routes.load(): that moves a damaged file aside, and a report changes nothing.
+        data = routes.data_from_dict(json.loads((base / "intermux" / "routes.json").read_text(encoding="utf-8")))
+        names += [route.network for route in data.routes]
+        names += [removed.route.network for removed in data.removed]
+        names += [lane.ssid for lane in data.lanes.values()]
+    except (OSError, ValueError):
+        log.debug("cannot read the saved routes", exc_info=True)
+    return [name for name in names if name]
 
 
 def _current_user() -> str:
@@ -311,7 +323,7 @@ def write_bug_zip(directory: Optional[Path] = None, home: Optional[str] = None) 
     """Write a zip with the system report and the app logs. Returns the zip path.
 
     No title or description is asked for: the user adds those in the web portal.
-    Log lines are redacted (home path replaced with "~") and capped per file.
+    Everything in it is cleaned with one Cleaner and log lines are capped per file.
     """
     import zipfile
 
@@ -323,26 +335,40 @@ def write_bug_zip(directory: Optional[Path] = None, home: Optional[str] = None) 
         "description": "Created with 'Save bug report'. Add your own description when you upload this file.",
         "report_type": "bug",
     }
-    user = _current_user()
-    summary = scrub_text(build_markdown(summary_payload, diagnostics, created), home, user)
+    logs, left_out = [], []
+    for log_path in _log_files(Path(home) / LOG_DIR_REL):
+        lines = _read_log_tail(log_path, LOG_LINES_IN_ZIP)
+        if lines is None:
+            left_out.append(log_path.name)
+        else:
+            logs.append((log_path.name, "\n".join(lines) + "\n"))
+    summary = build_markdown(summary_payload, diagnostics, created)
+    if left_out:
+        summary += "\n## Files left out\n\n" + "".join(
+            f"- logs/{name}: not a normal file, or it could not be read\n" for name in left_out)
+
+    cleaner = _report_cleaner(home)
+    for text in [summary, *(text for _, text in logs)]:
+        cleaner.learn(text)
 
     target_dir = directory or default_report_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
 
-    log_files = _log_files(Path(home) / LOG_DIR_REL)
-
     # Written with owner-only permissions: the archive contains log lines.
     fd, path = _create_unique(target_dir, f"intermux-bug-report-{stamp}", ".zip")
     with os.fdopen(fd, "wb") as handle, zipfile.ZipFile(handle, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("system-report.md", summary)
-        for log_path in log_files:
-            lines = _read_log_tail(log_path, LOG_LINES_IN_ZIP)
-            if lines is None:
-                continue
-            text = scrub_text("\n".join(lines), home, user)
-            archive.writestr(f"logs/{log_path.name}", text + "\n")
-        if not log_files:
+        archive.writestr("system-report.md", cleaner.clean(summary))
+        used = set()
+        for name, text in logs:
+            stem, dot, ending = cleaner.file_name(name).rpartition(".")
+            unique, count = f"{stem}{dot}{ending}", 1
+            while unique in used:
+                count += 1
+                unique = f"{stem}-{count}{dot}{ending}"
+            used.add(unique)
+            archive.writestr(f"logs/{unique}", cleaner.clean(text))
+        if not logs:
             archive.writestr("logs/README.txt", "No app log files were found.\n")
     return path
 

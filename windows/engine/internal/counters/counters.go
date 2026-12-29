@@ -293,11 +293,13 @@ func (r *Registry) Snapshot() Snapshot {
 	return snap
 }
 
-// PrunePID removes a PID bucket if it has zero active flows.
-func (r *Registry) PrunePID(pid uint32) {
+// PrunePIDs removes the buckets of processes that are not alive any more and have no active flow.
+func (r *Registry) PrunePIDs(alive func(pid uint32) bool) {
 	r.mu.Lock()
-	if b := r.pids[pid]; b != nil && b.activeFlows.Load() <= 0 {
-		delete(r.pids, pid)
+	for pid, b := range r.pids {
+		if b.activeFlows.Load() <= 0 && !alive(pid) {
+			delete(r.pids, pid)
+		}
 	}
 	r.mu.Unlock()
 }

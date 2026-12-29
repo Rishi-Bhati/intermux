@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -354,6 +356,13 @@ func (m *Manager) Remove(iface string) {
 		_ = g.Down.SetLimitMbit(nil)
 		_ = g.Up.SetLimitMbit(nil)
 	}
+}
+
+// Keys returns the names of all entries, also of those without a limit.
+func (m *Manager) Keys() []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return slices.Collect(maps.Keys(m.groups))
 }
 
 // Snapshot returns active non-nil limits by interface name.

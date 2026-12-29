@@ -11,6 +11,8 @@ import (
 	"net"
 	"strings"
 	"time"
+
+	"github.com/Rishi-Bhati/intermux/windows/engine/internal/engine"
 )
 
 // LoopbackServer serves JSON v1 over 127.0.0.1 authenticated by a per-session 256-bit nonce.
@@ -105,9 +107,8 @@ func (s *LoopbackServer) handleConn(conn net.Conn) {
 	for {
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {
-			resp := s.handler.Handle(line, s.userSID)
-			out, _ := json.Marshal(resp)
-			_, _ = conn.Write(append(out, '\n'))
+			resp := s.handler.Handle(line, engine.Caller{SID: s.userSID})
+			_, _ = conn.Write(encode(resp))
 		}
 		if err != nil {
 			return

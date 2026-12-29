@@ -9,7 +9,7 @@
         android:shortcutShortLabel="@string/sc_route">
         <intent
             android:action="io.github.rishibhati.intermux.action.ROUTE_APP"
-            android:targetClass="io.github.rishibhati.intermux.ui.MainActivity"
+            android:targetClass="io.github.rishibhati.intermux.ui.LinkActivity"
             android:targetPackage="io.github.rishibhati.intermux" />
     </shortcut>
 </shortcuts>

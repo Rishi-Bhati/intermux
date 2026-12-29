@@ -11,6 +11,7 @@ pub mod paths;
 pub mod payload;
 pub mod pipe;
 pub mod proc;
+pub mod security;
 pub mod service;
 pub mod setup;
 pub mod shell;
