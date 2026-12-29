@@ -519,6 +519,7 @@ impl Default for RouteOptions {
 pub enum ConfirmAction {
     Ops(Vec<Op>),
     Reset,
+    UnsubscribeNewsletter,
 }
 
 #[derive(Clone)]

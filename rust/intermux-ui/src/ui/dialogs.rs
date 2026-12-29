@@ -165,6 +165,7 @@ pub(super) fn overlay(state: &State) -> El {
                             s.request("reset", json!({"kill_apps": s.reset_kill_apps}));
                         }
                         ConfirmAction::Ops(ops) => s.run_ops(ops.clone()),
+                        ConfirmAction::UnsubscribeNewsletter => s.newsletter_cancel(),
                     }
                 },
             )))

@@ -2,6 +2,7 @@
 //! panels, fields and buttons as the rest of the window. The rules are in `crate::newsletter`.
 
 use super::*;
+use crate::model::ConfirmAction;
 use crate::newsletter::{self, Stage};
 
 const EMAIL: &str = "newsletter-email";
@@ -157,28 +158,36 @@ pub(super) fn card(state: &State) -> El {
 /// The Newsletter panel in Settings: the form, or where the sign-up stands.
 pub(super) fn settings_card(state: &State) -> El {
     let stage = state.newsletter.stage;
-    let (word, color, detail) = match stage {
-        Stage::Off => (
-            "Off",
-            FAINT,
-            "A few emails a year, when InterMux has something new. Unsubscribe any time.",
-        ),
-        Stage::Queued => (
-            "Waiting",
+    let (word, color, detail) = if state.newsletter.unsubscribing {
+        (
+            "Unsubscribing",
             AMBER,
-            "InterMux will finish signing you up when it can reach the server.",
-        ),
-        Stage::Browser => ("One more step", AMBER, "Finish signing up in your browser."),
-        Stage::Confirm => (
-            "Confirm by email",
-            AMBER,
-            "Open the email we sent you and confirm. If you don't, you won't be signed up.",
-        ),
-        Stage::Subscribed => (
-            "On",
-            GREEN,
-            "To change what you get or to unsubscribe, use the link in any of our emails.",
-        ),
+            "InterMux will unsubscribe you when it can reach the server.",
+        )
+    } else {
+        match stage {
+            Stage::Off => (
+                "Off",
+                FAINT,
+                "A few emails a year, when InterMux has something new. Unsubscribe any time.",
+            ),
+            Stage::Queued => (
+                "Waiting",
+                AMBER,
+                "InterMux will finish signing you up when it can reach the server.",
+            ),
+            Stage::Browser => ("One more step", AMBER, "Finish signing up in your browser."),
+            Stage::Confirm => (
+                "Confirm by email",
+                AMBER,
+                "Open the email we sent you and confirm. If you don't, you won't be signed up.",
+            ),
+            Stage::Subscribed => (
+                "On",
+                GREEN,
+                "To change what you get or to unsubscribe, use the link in any of our emails.",
+            ),
+        }
     };
     let mut card = panel()
         .w_full()
@@ -244,28 +253,67 @@ pub(super) fn settings_card(state: &State) -> El {
             State::newsletter_cancel,
         )
     };
-    card.child(match stage {
-        Stage::Queued => row().child(cancel()),
-        Stage::Browser => row()
+    let unsubscribing = state.newsletter.unsubscribing;
+    card.child(if unsubscribing {
+        row()
             .gap(8.0)
             .flex_wrap()
             .child(button(
-                "newsletter-browser",
-                "Open sign-up page",
+                "newsletter-retry",
+                if cancelling {
+                    "Trying…"
+                } else {
+                    "Try again"
+                },
                 Button::Quiet,
                 !cancelling,
-                |s| s.newsletter_open(&s.newsletter.sign_up_page),
+                State::newsletter_cancel,
             ))
             .child(another())
-            .child(cancel()),
-        Stage::Subscribed => row().child(button(
-            "newsletter-manage",
-            "How to unsubscribe",
-            Button::Quiet,
-            true,
-            |s| s.newsletter_open(&newsletter::manage_page()),
-        )),
-        _ => row().child(another()),
+    } else {
+        match stage {
+            Stage::Queued => row().child(cancel()),
+            Stage::Browser => row()
+                .gap(8.0)
+                .flex_wrap()
+                .child(button(
+                    "newsletter-browser",
+                    "Open sign-up page",
+                    Button::Quiet,
+                    !cancelling,
+                    |s| s.newsletter_open(&s.newsletter.sign_up_page),
+                ))
+                .child(another())
+                .child(cancel()),
+            Stage::Confirm => row().gap(8.0).flex_wrap().child(another()).child(cancel()),
+            Stage::Subscribed if state.newsletter.has_token => row().child(button(
+                "newsletter-unsubscribe",
+                if cancelling {
+                    "Unsubscribing…"
+                } else {
+                    "Unsubscribe"
+                },
+                Button::Quiet,
+                !cancelling,
+                |s| {
+                    s.confirm(
+                        "Unsubscribe?",
+                        "You'll stop getting InterMux news emails.".into(),
+                        "Unsubscribe",
+                        false,
+                        ConfirmAction::UnsubscribeNewsletter,
+                    );
+                },
+            )),
+            Stage::Subscribed => row().child(button(
+                "newsletter-manage",
+                "How to unsubscribe",
+                Button::Quiet,
+                true,
+                |s| s.newsletter_open(&newsletter::manage_page()),
+            )),
+            _ => row().child(another()),
+        }
     })
 }
 
@@ -302,7 +350,11 @@ mod tests {
     use rune::{Env, Runtime};
     use std::sync::mpsc;
 
-    fn runtime(scene: &str, width: f32) -> (Runtime<State>, mpsc::Receiver<Command>) {
+    fn runtime_with(
+        scene: &str,
+        width: f32,
+        edit: impl FnOnce(&mut State),
+    ) -> (Runtime<State>, mpsc::Receiver<Command>) {
         let mut state = State::default();
         let (_, set) = SCENES
             .iter()
@@ -310,6 +362,7 @@ mod tests {
             .expect("scene");
         set(&mut state);
         state.demo = false;
+        edit(&mut state);
         let (tx, sent) = mpsc::channel();
         state.newsletter_attach(tx);
         let env = Env {
@@ -322,6 +375,10 @@ mod tests {
             runtime.frame(f64::from(frame) / 60.0);
         }
         (runtime, sent)
+    }
+
+    fn runtime(scene: &str, width: f32) -> (Runtime<State>, mpsc::Receiver<Command>) {
+        runtime_with(scene, width, |_| {})
     }
 
     fn click(runtime: &mut Runtime<State>, key: &str) {
@@ -421,6 +478,7 @@ mod tests {
                 "newsletter-again",
             ),
             ("newsletter-confirm", "newsletter-again", EMAIL),
+            ("newsletter-confirm", "newsletter-cancel", EMAIL),
             ("newsletter-queued", "newsletter-cancel", EMAIL),
             ("newsletter-browser", "newsletter-browser", EMAIL),
             ("newsletter-browser", "newsletter-cancel", EMAIL),
@@ -429,6 +487,28 @@ mod tests {
             let (runtime, _sent) = runtime(scene, 1240.0);
             assert!(runtime.find(shown).is_some(), "{scene}: {shown}");
             assert!(runtime.find(hidden).is_none(), "{scene}: {hidden}");
+        }
+        // Subscribed with a token offers Unsubscribe behind the confirmation dialog.
+        {
+            let (mut runtime, sent) =
+                runtime_with("newsletter-subscribed", 1240.0, |s| s.newsletter.has_token = true);
+            assert!(runtime.find("newsletter-unsubscribe").is_some());
+            assert!(runtime.find("newsletter-manage").is_none());
+            click(&mut runtime, "newsletter-unsubscribe");
+            assert!(runtime.state.dialog.is_some(), "asks for confirmation");
+            assert_eq!(sent.try_iter().count(), 0);
+            runtime.state.newsletter_cancel();
+            assert_eq!(sent.try_iter().collect::<Vec<_>>(), [Command::Act]);
+        }
+        // Pending unsubscribe survives restart and shows Unsubscribing with Try again.
+        {
+            let (mut runtime, sent) = runtime_with("newsletter-subscribed", 1240.0, |s| {
+                s.newsletter.unsubscribing = true;
+            });
+            assert!(runtime.a11y_json().contains("Unsubscribing"));
+            assert!(runtime.find("newsletter-retry").is_some());
+            click(&mut runtime, "newsletter-retry");
+            assert_eq!(sent.try_iter().collect::<Vec<_>>(), [Command::Act]);
         }
         for scene in ["newsletter-queued", "newsletter-browser"] {
             let (mut runtime, sent) = runtime(scene, 1240.0);
