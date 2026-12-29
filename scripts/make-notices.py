@@ -136,8 +136,10 @@ def licence_group(expr: str) -> str:
         return "MIT"
     if "Apache-2.0" in s:
         return "Apache-2.0"
-    if "BSD" in s:
+    if s == "BSD-3-Clause" or s == "BSD-2-Clause" or "BSD" in s:
         return "BSD"
+    if s == "BSL-1.0":
+        return "BSL-1.0"
     if "ISC" in s:
         return "ISC"
     if "Zlib" in s:
@@ -155,7 +157,7 @@ def canonical_spdx_candidates(expr: str) -> List[str]:
     out = []
     for p in parts:
         cleaned = p.strip("() ")
-        if cleaned in ("Apache-2.0", "MIT", "BSD-3-Clause", "BSD-2-Clause", "ISC", "Zlib", "Unlicense", "Unicode-3.0", "OFL-1.1", "CDLA-Permissive-2.0"):
+        if cleaned in ("Apache-2.0", "MIT", "BSD-3-Clause", "BSD-2-Clause", "BSL-1.0", "ISC", "Zlib", "Unlicense", "Unicode-3.0", "OFL-1.1", "CDLA-Permissive-2.0"):
             out.append(cleaned)
     # Prefer Apache-2.0 when dual-licensed because it has no per-author copyright blank
     if "Apache-2.0" in out:
@@ -482,6 +484,8 @@ def apply_standard_fallbacks(comps: List[Component]) -> List[str]:
             canonical["MIT"] = (c.name, c.licence_text)
         elif lic == "BSD-3-Clause" and "BSD-3-Clause" not in canonical and "Redistribution and use in source and binary forms" in c.licence_text and "PATENTS" not in c.licence_text:
             canonical["BSD-3-Clause"] = (c.name, c.licence_text)
+        elif lic == "BSL-1.0" and "BSL-1.0" not in canonical and "Boost Software License" in c.licence_text:
+            canonical["BSL-1.0"] = (c.name, c.licence_text)
         elif lic == "OFL-1.1" and "OFL-1.1" not in canonical and "SIL OPEN FONT LICENSE Version 1.1" in c.licence_text:
             canonical["OFL-1.1"] = (c.name, c.licence_text)
 
