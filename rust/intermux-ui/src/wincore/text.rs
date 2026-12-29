@@ -60,11 +60,27 @@ pub fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
             return Some(l.cmp(&r));
         }
     }
+    fn compare_pre(left: &str, right: &str) -> std::cmp::Ordering {
+        let left_parts: Vec<&str> = left.split('.').collect();
+        let right_parts: Vec<&str> = right.split('.').collect();
+        for (l, r) in left_parts.iter().zip(right_parts.iter()) {
+            let ord = match (l.parse::<u64>(), r.parse::<u64>()) {
+                (Ok(ln), Ok(rn)) => ln.cmp(&rn),
+                (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                (Err(_), Err(_)) => l.cmp(r),
+            };
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+        }
+        left_parts.len().cmp(&right_parts.len())
+    }
     Some(match (left_pre, right_pre) {
         (None, None) => std::cmp::Ordering::Equal,
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (Some(_), None) => std::cmp::Ordering::Less,
-        (Some(l), Some(r)) => l.cmp(&r),
+        (Some(l), Some(r)) => compare_pre(&l, &r),
     })
 }
 
@@ -141,6 +157,14 @@ mod tests {
         assert_eq!(
             compare_versions("3.0.0-rc.1", "3.0.0"),
             Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_versions("3.0.0-beta.10", "3.0.0-beta.2"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_versions("3.0.0-rc.10", "3.0.0-rc.2"),
+            Some(Ordering::Greater)
         );
         assert_eq!(
             compare_versions("3.0.0", "3.0.0-beta.1"),
