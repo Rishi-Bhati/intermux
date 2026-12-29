@@ -403,7 +403,7 @@ export default function DocsPage() {
             </p>
             <Code>{`sudo systemctl status intermux-watch.service\nsudo systemctl enable --now intermux-watch.service`}</Code>
             <p>
-              InterMux is beta software that changes system networking. Try it first on a machine you can
+              InterMux changes system networking. Try it first on a machine you can
               recover from a mistake.
             </p>
           </Section>

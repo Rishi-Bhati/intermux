@@ -40,7 +40,7 @@ export default async function Footer() {
             <Logo size={40} />
             <span>InterMux</span>
           </div>
-          <p className={styles.tagline}>A network manager that works per app. Free, open source, and beta.</p>
+          <p className={styles.tagline}>A network manager that works per app. Free and open source.</p>
 
           <a href={GITHUB_URL} className={styles.star}>
             <Star size={16} strokeWidth={2} aria-hidden="true" />

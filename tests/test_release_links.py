@@ -94,6 +94,10 @@ class ReleaseLinkConsistencyTests(unittest.TestCase):
 
         docs_tsx = (ROOT / "website/app/docs/page.tsx").read_text(encoding="utf-8")
         self.assertNotIn("Version {VERSION}, beta", docs_tsx)
+        self.assertNotRegex(docs_tsx, r"(?i)\bbeta\b")
+
+        footer_tsx = (ROOT / "website/components/Footer.tsx").read_text(encoding="utf-8")
+        self.assertNotRegex(footer_tsx, r"(?i)\bbeta\b")
 
         faq_tsx = (ROOT / "website/components/Faq.tsx").read_text(encoding="utf-8")
         self.assertNotIn("Windows edition is also in development", faq_tsx)
