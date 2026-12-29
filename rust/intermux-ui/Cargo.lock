@@ -1357,6 +1357,7 @@ version = "3.0.0-rc.1"
 dependencies = [
  "bydel-client",
  "crc32fast",
+ "flate2",
  "intermux-common",
  "libc",
  "rune",

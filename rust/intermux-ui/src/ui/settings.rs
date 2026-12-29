@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::model::{
-    Binding, ConfirmAction, Engine, Interface, Page, Removed, Settings, Snapshot, State,
+    Binding, ConfirmAction, Dialog, Engine, Interface, Page, Removed, Settings, Snapshot, State,
 };
 
 /// The width of the side column, the same as the dashboard's Details column.
@@ -682,6 +682,16 @@ fn about(state: &State) -> El {
     for (label, value, color) in about_rows(state.snapshot.as_ref(), state.demo) {
         card = card.child(data_row(label, value, color));
     }
+    card = card.child(rule()).child(
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(copy("Open-source licences", 12.0, 550.0, FAINT))
+            .child(spacer())
+            .child(button("licences-open", "View", Button::Quiet, true, |s| {
+                s.dialog = Some(Dialog::Licences)
+            })),
+    );
     section_block("about", "About", None, card)
 }
 
@@ -854,6 +864,12 @@ pub(super) fn scene_empty(s: &mut State) {
     s.snapshot = Some(snapshot);
 }
 
+/// Linux: Settings with the Open-source licences dialog open.
+pub(super) fn scene_licences(s: &mut State) {
+    scene_linux(s);
+    s.dialog = Some(Dialog::Licences);
+}
+
 /// Windows: no Authorization section, the engine in About.
 pub(super) fn scene_windows(s: &mut State) {
     s.demo = true;
@@ -923,6 +939,39 @@ mod tests {
         }
         assert_eq!(linux.first(), Some(&Section::SavedRoutes));
         assert_eq!(linux.last(), Some(&Section::About));
+    }
+
+    #[test]
+    fn about_opens_and_closes_licences_dialog() {
+        let (mut runtime, _) = live(scene_linux);
+        assert!(runtime.state.dialog.is_none());
+        let place = |rt: &Runtime<State>, key: &str| {
+            rt.find(key).unwrap_or_else(|| panic!("no element {key}"))
+        };
+        for _ in 0..40 {
+            if place(&runtime, "licences-open").1 < 880.0 {
+                break;
+            }
+            runtime.wheel(800.0, 500.0, -120.0);
+            for _ in 0..30 {
+                runtime.frame(1.0 / 60.0);
+            }
+        }
+        let (x, y) = place(&runtime, "licences-open");
+        assert!(y < 880.0, "licences-open offscreen at {y}");
+        runtime.pointer_move(x, y);
+        runtime.pointer_down(x, y);
+        runtime.frame(1.0 / 60.0);
+        runtime.pointer_up(x, y);
+        runtime.frame(1.0 / 60.0);
+        assert!(matches!(runtime.state.dialog, Some(Dialog::Licences)));
+        let (cx, cy) = place(&runtime, "licences-close");
+        runtime.pointer_move(cx, cy);
+        runtime.pointer_down(cx, cy);
+        runtime.frame(1.0 / 60.0);
+        runtime.pointer_up(cx, cy);
+        runtime.frame(1.0 / 60.0);
+        assert!(runtime.state.dialog.is_none());
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod cli;
 mod dropped;
 mod model;
 mod newsletter;
+mod notices;
 mod private_file;
 mod ui;
 mod updates;

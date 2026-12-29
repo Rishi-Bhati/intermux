@@ -59,6 +59,25 @@ object Overlays {
         a.showOverlay(c)
     }
 
+    /** Bundled third-party notices loaded offline from APK assets. */
+    fun licences(a: MainActivity) {
+        val ui = a.ui
+        val text = try {
+            a.assets.open("THIRD_PARTY_NOTICES.md").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } catch (_: Exception) {
+            "Third-party notices were not bundled in this build."
+        }
+        val c = card(a, "Open-source licences", "Included in this app for offline viewing.")
+        val box = ScrollView(a).apply {
+            background = ui.rect(ui.p.bg, 6f, ui.p.line)
+            setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
+            addView(ui.mono(text, 10.5f, ui.p.text))
+        }
+        c.addView(box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(340)))
+        c.addView(actions(a, ui.dialogButton("Close", ButtonKind.PRIMARY) { a.closeOverlay() }), ui.fill())
+        a.showOverlay(c)
+    }
+
     /** The first route: one line on why Android asks, then Android's own VPN dialog. */
     fun setup(a: MainActivity, then: () -> Unit) {
         val c = card(a, "Allow InterMux to route apps",

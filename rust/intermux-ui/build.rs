@@ -26,6 +26,7 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     stage(&out_dir, "INTERMUX_ENGINE_EXE", "intermux-net.exe");
     stage(&out_dir, "INTERMUX_WINTUN_DLL", "wintun.dll");
+    stage(&out_dir, "INTERMUX_NOTICES_GZ", "THIRD_PARTY_NOTICES.md.gz");
     println!("cargo:rerun-if-env-changed=INTERMUX_ENGINE_VERSION");
     let version = std::env::var("INTERMUX_ENGINE_VERSION").unwrap_or_default();
     println!("cargo:rustc-env=INTERMUX_ENGINE_VERSION={version}");

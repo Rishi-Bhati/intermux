@@ -87,6 +87,7 @@ jobs:
           cp -a dist/intermux "$STAGE/dist/intermux"
           cp -a packaging/linux "$STAGE/packaging/linux"
           cp install.sh uninstall.sh README.md license "$STAGE/"
+          cp "$STAGE/dist/intermux/licenses/THIRD_PARTY_NOTICES.md" "$STAGE/THIRD_PARTY_NOTICES.md"
           cp packaging/linux/README-install.txt "$STAGE/README-install.txt"
           # Tree checksum, same algorithm as bundle_checksum in install.sh
           (cd "$STAGE/dist/intermux" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1) > "$STAGE/dist/intermux.sha256"

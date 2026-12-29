@@ -31,8 +31,19 @@ fi
 echo "$zip_sha  $zip" | sha256sum -c --quiet -
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract("wintun/bin/amd64/wintun.dll", sys.argv[2])' "$zip" "$tmp"
+python3 -I -c '
+import re, sys, zipfile, os
+zf = zipfile.ZipFile(sys.argv[1])
+zf.extract("wintun/bin/amd64/wintun.dll", sys.argv[2])
+lics = [n for n in sorted(zf.namelist()) if not n.endswith("/") and re.match(r"^(LICENSE|LICENCE|COPYING)([._-].*)?$", os.path.basename(n), re.I)]
+if not lics:
+    raise SystemExit("No licence file found in wintun-0.14.1.zip")
+parts = [zf.read(n).decode("utf-8", errors="replace").replace("\r\n", "\n") for n in lics]
+with open(os.path.join(sys.argv[2], "wintun-LICENSE.txt"), "w", encoding="utf-8") as fh:
+    fh.write("\n\n".join(parts))
+' "$zip" "$tmp"
 cp "$tmp/wintun/bin/amd64/wintun.dll" "$work/wintun.dll"
+cp "$tmp/wintun-LICENSE.txt" "$work/wintun-LICENSE.txt"
 echo "$dll_sha  $work/wintun.dll" | sha256sum -c --quiet -
 
 # 2. The engine.
@@ -54,6 +65,55 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc-min
     && rm -rf /var/lib/apt/lists/* && rustup target add x86_64-pc-windows-gnu
 EOF
 fi
+# 3. Third-party notices (run inside Docker where the Rust cargo volumes live; mount host Go mod cache read-only).
+go_modcache="$(go env GOMODCACHE)"
+go_lic="$(go env GOROOT)/LICENSE"
+[ -f "$go_lic" ] || go_lic="/usr/share/licenses/go/LICENSE"
+(
+    cd "$root/windows/engine"
+    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go list -deps -f '{{if not .Standard}}{{if .Module}}{{.Module.Path}}|{{.Module.Version}}|{{.Module.Dir}}{{end}}{{end}}' ./cmd/intermux-net
+) | sort -u | python3 -I -c '
+import json, os, sys
+modcache = sys.argv[1]
+go_lic_in = sys.argv[2]
+out = []
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    mod, ver, d = line.split("|", 2)
+    if not ver: continue
+    cands = [f for f in sorted(os.listdir(d)) if f.upper().startswith(("LICENSE", "COPYING", "NOTICE", "PATENTS"))]
+    if not cands:
+        raise SystemExit(f"No licence file in Go module {mod} {ver} ({d})")
+    rel = os.path.relpath(d, modcache)
+    # Use first licence file for primary source; make-notices checks PATENTS if run directly
+    txt = open(os.path.join(d, cands[0]), errors="replace").read()
+    lic = "Apache-2.0 AND MIT AND BSD-3-Clause" if ("Some files carry" in txt and "Apache License" in txt) else (
+        "Apache-2.0" if "Apache License" in txt else ("MIT" if "Permission is hereby granted" in txt else "BSD-3-Clause")
+    )
+    out.append({"name": mod, "version": ver, "licence": lic, "copyright": "", "licence_source": f"/gomodcache/{rel}/{cands[0]}"})
+out.append({"name": "go (standard library & runtime)", "version": "bundled", "licence": "BSD-3-Clause", "copyright": "Copyright 2009 The Go Authors.", "licence_source": "/go-license"})
+json.dump(out, open(sys.argv[3], "w"), indent=2)
+' "$go_modcache" "$go_lic" "$work/go-deps.json"
+docker run --rm --network none \
+    -v "$root":/src:ro \
+    -v "$work":/work \
+    -v "$go_modcache":/gomodcache:ro \
+    -v "$go_lic":/go-license:ro \
+    -v intermux-cargo:/usr/local/cargo/registry:ro \
+    -v intermux-cargo-git:/usr/local/cargo/git:ro \
+    -w /src/rust/intermux-ui "$image" \
+    sh -c 'cargo metadata --offline --format-version 1 --filter-platform x86_64-pc-windows-gnu > /tmp/meta-win.json && \
+           python3 /src/scripts/make-notices.py \
+             --platform windows \
+             --repo /src \
+             --cargo-meta windows:rust-intermux-ui:/tmp/meta-win.json \
+             --go-deps-json /work/go-deps.json \
+             --wintun-license /work/wintun-LICENSE.txt \
+             --out /work/THIRD_PARTY_NOTICES.md \
+             --gzip-out /work/THIRD_PARTY_NOTICES.md.gz'
+
+# 4. The executable, carrying engine, wintun.dll, and compressed notices.
 docker run --rm --cpus "$jobs" --memory 6g \
     -v "$root":/src \
     -v intermux-cargo:/usr/local/cargo/registry \
@@ -61,6 +121,7 @@ docker run --rm --cpus "$jobs" --memory 6g \
     -e INTERMUX_ENGINE_EXE=/src/dist-windows/work/intermux-net.exe \
     -e INTERMUX_ENGINE_VERSION="$version" \
     -e INTERMUX_WINTUN_DLL=/src/dist-windows/work/wintun.dll \
+    -e INTERMUX_NOTICES_GZ=/src/dist-windows/work/THIRD_PARTY_NOTICES.md.gz \
     -e CARGO_TARGET_DIR=/src/dist-windows/work/target \
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
     -w /src/rust/intermux-ui "$image" \

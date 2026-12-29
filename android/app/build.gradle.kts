@@ -1,4 +1,7 @@
+import java.io.File
 import java.util.Properties
+import java.util.zip.ZipFile
+import javax.xml.parsers.DocumentBuilderFactory
 
 plugins {
     id("com.android.application")
@@ -44,6 +47,7 @@ android {
             kotlin.directories.add(engineDir)
             // The mailing-list client, copied from Bydel at a fixed commit (see its README).
             kotlin.directories.add("../third_party/bydel-client/src")
+            assets.directories.add(layout.buildDirectory.dir("generated/notices/assets").get().asFile.absolutePath)
         }
     }
 
@@ -142,4 +146,145 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // org.json for JVM unit tests only (the framework's copy is a stub off-device).
     testImplementation("org.json:json:20240303")
+}
+
+// Generate THIRD_PARTY_NOTICES.md from the resolved runtime classpath and Go engine into APK assets.
+val generateThirdPartyNotices = tasks.register("generateThirdPartyNotices") {
+    val outDir = layout.buildDirectory.dir("generated/notices").get().asFile
+    val depsJson = File(outDir, "android-deps.json")
+    val outMd = File(outDir, "assets/THIRD_PARTY_NOTICES.md")
+    val repoRoot = rootDir.parentFile
+    val script = File(repoRoot, "scripts/make-notices.py")
+    outputs.file(outMd)
+    doLast {
+        outMd.parentFile.mkdirs()
+        val rt = configurations.getByName("releaseRuntimeClasspath")
+        val xmlFactory = DocumentBuilderFactory.newInstance()
+        val items = mutableListOf<String>()
+
+        fun pomText(el: org.w3c.dom.Element?, tag: String): String {
+            if (el == null) return ""
+            val nodes = el.getElementsByTagName(tag)
+            return if (nodes.length > 0) nodes.item(0).textContent?.trim().orEmpty() else ""
+        }
+
+        fun resolvePom(group: String, artifact: String, version: String): Pair<String, String> {
+            val compId = org.gradle.internal.component.external.model.DefaultModuleComponentIdentifier.newId(
+                org.gradle.api.internal.artifacts.DefaultModuleIdentifier.newId(group, artifact),
+                version,
+            )
+            val result = dependencies.createArtifactResolutionQuery()
+                .forComponents(compId)
+                .withArtifacts(org.gradle.maven.MavenModule::class.java, org.gradle.maven.MavenPomArtifact::class.java)
+                .execute()
+            val pomFile = result.resolvedComponents.firstOrNull()
+                ?.getArtifacts(org.gradle.maven.MavenPomArtifact::class.java)
+                ?.filterIsInstance<org.gradle.api.artifacts.result.ResolvedArtifactResult>()
+                ?.firstOrNull()
+                ?.file
+                ?: File(gradle.gradleUserHomeDir, "caches/modules-2/files-2.1/$group/$artifact/$version")
+                    .walkTopDown().firstOrNull { it.isFile && it.extension == "pom" }
+                ?: return "" to ""
+            val doc = xmlFactory.newDocumentBuilder().parse(pomFile)
+            val root = doc.documentElement
+            var lic = ""
+            val licNodes = root.getElementsByTagName("license")
+            if (licNodes.length > 0) {
+                val n = pomText(licNodes.item(0) as org.w3c.dom.Element, "name")
+                if (n.contains("Apache", ignoreCase = true)) lic = "Apache-2.0"
+                else if (n.isNotEmpty()) lic = n
+            }
+            var org = ""
+            val orgNodes = root.getElementsByTagName("organization")
+            if (orgNodes.length > 0) {
+                org = pomText(orgNodes.item(0) as org.w3c.dom.Element, "name")
+            }
+            if (org.isEmpty()) {
+                val devNodes = root.getElementsByTagName("developer")
+                if (devNodes.length > 0) {
+                    val d = devNodes.item(0) as org.w3c.dom.Element
+                    org = pomText(d, "name").ifEmpty { pomText(d, "organization") }
+                }
+            }
+            if (lic.isEmpty()) {
+                val parents = root.getElementsByTagName("parent")
+                if (parents.length > 0) {
+                    val p = parents.item(0) as org.w3c.dom.Element
+                    val (pl, po) = resolvePom(pomText(p, "groupId"), pomText(p, "artifactId"), pomText(p, "version"))
+                    if (pl.isNotEmpty()) lic = pl
+                    if (org.isEmpty()) org = po
+                }
+            }
+            return lic to org
+        }
+
+        fun jsonEsc(s: String): String =
+            "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "") + "\""
+
+        val seen = mutableSetOf<String>()
+        val resolved = rt.resolvedConfiguration.resolvedArtifacts.sortedBy { "${it.moduleVersion.id.group}:${it.moduleVersion.id.name}" }
+        for (art in resolved) {
+            val id = art.moduleVersion.id
+            if (id.group == "unspecified" || art.file.name == "engine.aar") continue
+            val coord = "${id.group}:${id.name}:${id.version}"
+            if (!seen.add(coord)) continue
+            val (licRaw, crRaw) = resolvePom(id.group, id.name, id.version)
+            val cr = crRaw.ifEmpty {
+                when {
+                    id.group.startsWith("androidx.") -> "The Android Open Source Project"
+                    id.group.startsWith("com.google.") -> "Google LLC"
+                    id.group.startsWith("org.jetbrains") -> "JetBrains s.r.o."
+                    id.group == "org.jspecify" -> "The JSpecify Authors"
+                    else -> ""
+                }
+            }
+            var licSrc = ""
+            if (art.file.isFile && (art.file.name.endsWith(".jar") || art.file.name.endsWith(".aar"))) {
+                ZipFile(art.file).use { zf ->
+                    val entries = zf.entries()
+                    while (entries.hasMoreElements()) {
+                        val e = entries.nextElement()
+                        val nl = e.name.lowercase()
+                        if (!e.isDirectory && (nl.contains("license") || nl.contains("notice") || nl.contains("copying"))) {
+                            licSrc = "${art.file.absolutePath}!${e.name}"
+                            break
+                        }
+                    }
+                }
+            }
+            items.add(
+                "{" +
+                    "\"name\":${jsonEsc("${id.group}:${id.name}")}," +
+                    "\"version\":${jsonEsc(id.version)}," +
+                    "\"licence\":${jsonEsc(licRaw)}," +
+                    "\"copyright\":${jsonEsc(cr)}," +
+                    "\"licence_source\":${jsonEsc(licSrc)}," +
+                    "\"artifact\":${jsonEsc(art.file.absolutePath)}" +
+                    "}",
+            )
+        }
+        depsJson.writeText("[\n" + items.joinToString(",\n") + "\n]\n")
+
+        val cmd = mutableListOf(
+            "python3", script.absolutePath,
+            "--platform", "android",
+            "--repo", repoRoot.absolutePath,
+            "--android-deps-json", depsJson.absolutePath,
+            "--go-dir", File(repoRoot, "windows/engine").absolutePath,
+            "--out", outMd.absolutePath,
+        )
+        System.getenv("GOMODCACHE")?.takeIf { it.isNotBlank() }?.let {
+            cmd.addAll(listOf("--go-gomodcache", it))
+        }
+        val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+        val output = proc.inputStream.bufferedReader().readText()
+        val rc = proc.waitFor()
+        if (rc != 0) {
+            throw GradleException("make-notices.py failed (exit $rc):\n$output")
+        }
+    }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn(generateThirdPartyNotices)
 }

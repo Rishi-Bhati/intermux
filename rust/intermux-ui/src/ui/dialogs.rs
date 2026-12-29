@@ -367,6 +367,50 @@ pub(super) fn overlay(state: &State) -> El {
                 },
             ))),
         Dialog::Update(update) => updates::dialog(state, update, card),
+        Dialog::Licences => {
+            let mut list = col().gap(6.0).w_full();
+            for line in crate::notices::summary_lines() {
+                list = list.child(mono(line, 11.5, TEXT).wrap_anywhere());
+            }
+            let can_open = crate::notices::is_embedded() || crate::notices::local_file().is_ok();
+            card.label("Open-source licences")
+                .child(title(
+                    "Open-source licences",
+                    "Included with this build for offline viewing.",
+                ))
+                .child(
+                    el().w_full()
+                        .max_h(260.0)
+                        .radius(5.0)
+                        .border(1.0, ink(LINE))
+                        .fill(ink(BG))
+                        .padding(12.0)
+                        .child(scroll(list)),
+                )
+                .child(
+                    row()
+                        .gap(8.0)
+                        .justify_end()
+                        .child(button(
+                            "licences-open-file",
+                            "Open full text",
+                            Button::Quiet,
+                            can_open,
+                            |s| {
+                                if let Err(err) = crate::notices::open_full_text() {
+                                    s.form_error = Some(err);
+                                }
+                            },
+                        ))
+                        .child(button(
+                            "licences-close",
+                            "Close",
+                            Button::Primary,
+                            true,
+                            |s| s.dialog = None,
+                        )),
+                )
+        }
     };
     el().key("modal-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))

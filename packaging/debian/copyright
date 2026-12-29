@@ -23,3 +23,8 @@ License: MIT
  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
  DEALINGS IN THE SOFTWARE.
+
+Comment: Notices and verbatim licence texts for bundled Rust crates, fonts,
+ Python, Tcl/Tk and system libraries are generated at build time and installed
+ at /usr/share/doc/intermux/THIRD_PARTY_NOTICES.md (and
+ /usr/lib/intermux/licenses/THIRD_PARTY_NOTICES.md).

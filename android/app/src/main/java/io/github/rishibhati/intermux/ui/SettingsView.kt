@@ -358,6 +358,13 @@ object SettingsView {
             addView(ui.dataRow("Platform", "Android"), ui.fill())
             addView(ui.dataRow("Engine", engine, ui.p[engineTone]), ui.fill())
             addView(ui.dataRow("VPN", vpn.first, ui.p[vpn.second]), ui.fill())
+            addView(ui.rule(), ui.fill())
+            addView(ui.row(gap = 8).apply {
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                addView(ui.copy("Open-source licences", 12f, 550, Tone.FAINT))
+                addView(ui.spacer())
+                addView(ui.button("View") { Overlays.licences(a) })
+            }, ui.fill())
             addView(ui.copy(BuildInfo.describe(a), 11f, 450, Tone.FAINT))
         }
         return section(a, "About", null, card)

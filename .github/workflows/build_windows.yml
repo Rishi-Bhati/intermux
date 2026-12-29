@@ -197,6 +197,7 @@ jobs:
           if ($state -notmatch 'RUNNING') { throw "InterMuxEngine is not running" }
           if (-not (Test-Path "$env:ProgramFiles\InterMux\wintun.dll")) { throw "wintun.dll was not installed" }
           if (-not (Test-Path "$env:ProgramFiles\InterMux\InterMux.exe")) { throw "InterMux.exe was not installed" }
+          if (-not (Test-Path "$env:ProgramFiles\InterMux\THIRD_PARTY_NOTICES.md")) { throw "THIRD_PARTY_NOTICES.md was not installed" }
 
       - name: Smoke test, engine pipe answers
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
