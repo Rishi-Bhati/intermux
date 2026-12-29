@@ -579,6 +579,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--extra-license-dir", action="append", default=[])
     parser.add_argument("--go-dir", default="")
     parser.add_argument("--go-gomodcache", default="")
+    parser.add_argument("--go-deps-json", default="")
     parser.add_argument("--wintun-license", default="")
     parser.add_argument("--android-deps-json", default="")
     parser.add_argument("--android-bydel-license", default="")
@@ -631,16 +632,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 all_errors.extend(errs)
 
     # 2. Go engine
-    go_dir = args.go_dir or os.path.join(args.repo, "windows/engine")
-    if os.path.isdir(go_dir):
-        if "windows" in plats:
-            comps, errs = collect_go_deps(go_dir, "./cmd/intermux-net", "windows", "amd64", "windows", False, args.go_gomodcache or None)
-            all_comps.extend(comps)
-            all_errors.extend(errs)
-        if "android" in plats:
-            comps, errs = collect_go_deps(go_dir, "./mobile", "android", "arm64", "android", True, args.go_gomodcache or None)
-            all_comps.extend(comps)
-            all_errors.extend(errs)
+    if args.go_deps_json:
+        gcomps, gerrs = parse_android_deps(args.go_deps_json)
+        for c in gcomps:
+            c.platform = plats[0]
+            c.component_type = "go-engine"
+        all_comps.extend(gcomps)
+        all_errors.extend(gerrs)
+    else:
+        go_dir = args.go_dir or os.path.join(args.repo, "windows/engine")
+        if os.path.isdir(go_dir):
+            if "windows" in plats:
+                comps, errs = collect_go_deps(go_dir, "./cmd/intermux-net", "windows", "amd64", "windows", False, args.go_gomodcache or None)
+                all_comps.extend(comps)
+                all_errors.extend(errs)
+            if "android" in plats:
+                comps, errs = collect_go_deps(go_dir, "./mobile", "android", "arm64", "android", True, args.go_gomodcache or None)
+                all_comps.extend(comps)
+                all_errors.extend(errs)
 
     # 3. Windows wintun.dll licence
     if "windows" in plats and args.wintun_license:
