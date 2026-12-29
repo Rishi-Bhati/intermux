@@ -8,8 +8,7 @@
 | 2.1.x (Linux) | No. Upgrade to 2.2.x |
 | 2.0.x (Linux) | No. Upgrade to 2.2.x |
 | 1.x (Linux) | No. Upgrade to 2.2.x |
-| 3.0 beta (Linux and Windows) | Newest beta only. For testing |
-| Android | No public release yet |
+| 3.0.x (Linux, Windows and Android) | Yes |
 | Earlier Windows edition (2.x, SOCKS5 proxy) | No. Replaced by 3.0 |
 
 ## Reporting a Vulnerability
@@ -34,7 +33,7 @@ This is a small project maintained on a best-effort basis.
 
 ## Security Model
 
-This part is about Linux. See [Windows](#windows-30-beta) and [Android](#android) below for the other two.
+This part is about Linux. See [Windows](#windows) and [Android](#android) below for the other two.
 
 InterMux is split into two parts:
 
@@ -82,7 +81,7 @@ By default, every network change asks for your password. Passwordless mode is of
 - **VPN files are trusted.** Importing a WireGuard or OpenVPN file hands it to NetworkManager. A VPN configuration can contain routes and scripts, so import only files you trust.
 - **The application binary is trusted.** The helper checks that the path is absolute and well formed (no trailing slash, no `=`, no control characters, valid UTF-8, at most 4096 bytes). Whether the file exists and is executable is checked before a request is sent, by the unprivileged CLI and GUI (`resolve_app_path`). The helper does not check the file's existence itself, and the launch fails if the file is missing. InterMux does not verify the program's contents.
 
-### Windows (3.0 beta)
+### Windows
 
 - **Two parts.** The window and the tray run as you, without administrator rights. The InterMux Engine service runs as SYSTEM. Setup asks for administrator rights once, to install the files in `C:\Program Files\InterMux` and to create the service.
 - **The engine pipe.** The window and the tray talk to the service over `\\.\pipe\ProtectedPrefix\Administrators\InterMux\engine`. Windows lets only administrators and the system create a pipe with a name of this kind. The window also checks that the pipe belongs to them before it sends anything, and does not talk to it otherwise. Every signed-in user of the computer can connect to the engine, without a password prompt. Other computers cannot. Windows tells the engine which user is calling; the engine does not trust the request for that. Requests are JSON of at most 256 KiB, with known actions only. The [table in windows/README.md](windows/README.md#several-users-on-one-computer) lists each action, what it touches and who may use it.

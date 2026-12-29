@@ -40,7 +40,7 @@ export default function HeroDemo() {
       </div>
       <figcaption className={styles.bar}>
         <div className={styles.caption}>
-          <span className={styles.label}>3.0 preview</span>
+          <span className={styles.label}>InterMux 3.0</span>
           <span className={styles.meta}>Sample data</span>
         </div>
         <div className={styles.controls} role="group" aria-label="App screenshots">

@@ -1,6 +1,6 @@
 # InterMux for Windows
 
-This folder holds the InterMux engine for Windows, written in Go. The Android app uses the same engine. This file is about the source. To install and use InterMux on Windows, see [Trying the 3.0 beta](../README.md#trying-the-30-beta) in the main README.
+This folder holds the InterMux engine for Windows, written in Go. The Android app uses the same engine. This file is about the source. To install and use InterMux on Windows, see [Installing 3.0.0](../README.md#installing-300) in the main README.
 
 The earlier Windows edition, a Python app with one SOCKS5 proxy per network, was removed from this folder. Its source is still in the [2.2.1 tag](https://github.com/Rishi-Bhati/intermux/tree/linux-v2.2.1/windows).
 
@@ -16,7 +16,7 @@ The earlier Windows edition, a Python app with one SOCKS5 proxy per network, was
 
 While at least one app is routed, the engine captures traffic with a Wintun adapter. It looks up which program opened each connection and opens it again on the network that program is routed to. Apps without a route use the default network. When the last route is gone, the adapter goes away too.
 
-The window and the tray talk to the engine over a named pipe. [SECURITY.md](../SECURITY.md#windows-30-beta) says who can use it.
+The window and the tray talk to the engine over a named pipe. [SECURITY.md](../SECURITY.md#windows) says who can use it.
 
 ### Several users on one computer
 

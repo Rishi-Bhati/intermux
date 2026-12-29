@@ -23,7 +23,7 @@ InterMux is an open-source **per-app network routing** and **split tunneling** t
 
 Unlike socket-hooking tools such as ForceBindIP or `LD_PRELOAD` shims, InterMux routes applications at the kernel level: each bound app runs inside an isolated Linux network namespace (or is shifted live via cgroup v2 and `nftables` packet marks), while a small polkit-gated helper sets up the networking. Your applications always run as your own user, keeping your profiles and settings intact.
 
-InterMux includes both a desktop GUI and a full CLI. Version 2.2.1 is the stable Linux release. Version 3.0.0-beta.2.1 is a pre-release for Linux and Windows (see [Trying the 3.0 beta](#trying-the-30-beta)). An [Android app](#android) comes with the next 3.0 beta and has no public release yet. See [intermux.me](https://intermux.me) for quick installation and [intermux.me/guides](https://intermux.me/guides) for common setups.
+InterMux includes both a desktop GUI and a full CLI. Version 3.0.0 is the stable release for Linux, Windows and Android (see [Installing 3.0.0](#installing-300)). See [intermux.me](https://intermux.me) for quick installation and [intermux.me/guides](https://intermux.me/guides) for common setups.
 
 ## Common use cases
 
@@ -36,9 +36,9 @@ InterMux includes both a desktop GUI and a full CLI. Version 2.2.1 is the stable
 
 | Platform | Support | Documentation |
 |----------|---------|---------------|
-| Linux (kernel with network namespaces, systemd) | Stable release 2.2.1; pre-release 3.0.0-beta.2.1. Network namespaces, policy routing and a polkit-gated helper. | This README |
-| Windows 10 / 11 (x64) | 3.0.0-beta.2.1 pre-release: `InterMux.exe`, which installs the InterMux Engine background service with a Wintun adapter. From 3.0 on it replaces the earlier edition, which used a local SOCKS5 proxy per interface. | [Trying the 3.0 beta](#trying-the-30-beta); building it: [windows/README.md](windows/README.md) |
-| Android 10 or newer (arm64) | No public release yet. It comes with the next 3.0 beta. No root: it uses Android's VPN feature on the phone itself. | [Android](#android); building it: [android/README.md](android/README.md) |
+| Linux (kernel with network namespaces, systemd) | 3.0.0 (stable). Network namespaces, policy routing and a polkit-gated helper. | This README |
+| Windows 10 / 11 (x64) | 3.0.0 (stable): `InterMux.exe`, which installs the InterMux Engine background service with a Wintun adapter. Replaces the earlier edition, which used a local SOCKS5 proxy per interface. | [Installing 3.0.0](#installing-300); building it: [windows/README.md](windows/README.md) |
+| Android 10 or newer (arm64) | 3.0.0 (stable). No root: it uses Android's VPN feature on the phone itself. | [Android](#android); building it: [android/README.md](android/README.md) |
 
 ## What it does
 
@@ -52,7 +52,7 @@ InterMux includes both a desktop GUI and a full CLI. Version 2.2.1 is the stable
 
 ### New in 3.0
 
-3.0.0-beta.2.1 has the same features on Linux and Windows, unless noted. What is finished but not released yet is under [Coming in the next 3.0 beta](#coming-in-the-next-30-beta).
+InterMux 3.0.0 has the same core features on Linux and Windows, unless noted.
 
 - **Saved routes** survive closing the window, restarts and reboots. A saved app that is not running shows as Not running, with a **Start** button.
 - **Auto-restore** is a Settings switch, on by default. While a route's network is away, its apps' traffic is paused (it is never sent through another network) and the network shows "Waiting for <network>". When the same network comes back, the route is re-applied within seconds. The same Wi-Fi network on a renamed or replaced adapter takes the route over. With the switch off, routes are removed when their network goes away.
@@ -66,16 +66,12 @@ InterMux includes both a desktop GUI and a full CLI. Version 2.2.1 is the stable
 - The "already running" choice is remembered per app.
 - Networks are titled by their Wi-Fi name, and the window remembers its layout.
 - **VPN page** (Linux): it manages NetworkManager connections. On Windows, connect the VPN with its own app; its adapter then shows up as a network.
-- Carried over from 3.0.0-beta.1, on Linux: the background daemon `intermuxd`, which runs as your user and is started by systemd when the tray or the window needs it; the tray icon, shown as "InterMux tray" in the application menu; and the `intermux events` command.
-
-### Coming in the next 3.0 beta
-
-These are in the source code, but not in 3.0.0-beta.2.1:
-
+- On Linux: the background daemon `intermuxd`, which runs as your user and is started by systemd when the tray or the window needs it; the tray icon, shown as "InterMux tray" in the application menu; and the `intermux events` command.
 - **Android app.** See [Android](#android).
 - **Tray icon on Windows.** `InterMux.exe` can show an icon in the notification area, with the same menu as the Linux tray: your networks with their speed, your routed apps with Restart and Stop (Release for an app that was routed while it ran), and speed limits. It tells you when a network with your apps goes away or comes back, and when a routed app closes. Open **InterMux tray** from the Start menu. **Start at sign-in** in its menu is off until you turn it on.
 - **Move to in the tray (Linux and Windows).** Each routed app lists the available networks and **Default network**. Pick one to move the app. If InterMux has to ask how to move a running app, its window opens with that question, and nothing changes until you answer. **Default network** takes the app off its route and leaves it running.
 - **Reconnect open connections when moving an app** is a Settings switch, on by default. When an app moves to another network, its open connections end and the app reconnects on the new network. Turn it off to keep downloads and SSH sessions going on the old network until they close.
+- **Optional release newsletter** in Settings on Linux, Windows and Android, and **Open-source licences** in Settings → About.
 
 ## Features
 
@@ -191,7 +187,7 @@ Recipes exist in the repository, but they are starting points that have not been
 | Debian / Ubuntu | `packaging/debian/` | Standard `debian/` directory (control, rules, postinst). |
 | Fedora | `packaging/fedora/intermux.spec` | Needs `python3-pyinstaller` at build time, so it is only buildable from a COPR or private repository that provides it. |
 
-Every recipe builds Rune by default through `packaging/linux/build-ui.sh`, with the same build requirements as above. If Rune can't be built (for example, the distribution's Rust is older than 1.100), the package still builds and uses the Tk interface. Set `INTERMUX_BUILD_RUNE=0` for `makepkg` or `dpkg-buildpackage` (or use `rpmbuild --without rune`) to build without Rune, or `INTERMUX_BUILD_RUNE=1` to make a failed Rune build fatal. The Arch and Fedora recipes point at the 3.0.0-beta.2.1 tag, which has `rust/intermux-ui`, so they build Rune from source. For an offline build, prepare a local Cargo cache or vendor the locked dependencies before entering the build environment.
+Every recipe builds Rune by default through `packaging/linux/build-ui.sh`, with the same build requirements as above. If Rune can't be built (for example, the distribution's Rust is older than 1.100), the package still builds and uses the Tk interface. Set `INTERMUX_BUILD_RUNE=0` for `makepkg` or `dpkg-buildpackage` (or use `rpmbuild --without rune`) to build without Rune, or `INTERMUX_BUILD_RUNE=1` to make a failed Rune build fatal. The Arch and Fedora recipes point at the `linux-v3.0.0` tag, which has `rust/intermux-ui`, so they build Rune from source. For an offline build, prepare a local Cargo cache or vendor the locked dependencies before entering the build environment.
 
 ### Uninstall
 
@@ -203,33 +199,29 @@ sudo ./uninstall.sh --force  # remove files even if the reset step fails
 
 The script stops the watcher, resets all bindings and stops the running bound apps, removes the installed files, and removes state and runtime data. With `--force` the files are removed even if the reset fails, which can leave namespaces and NAT rules behind.
 
-### Trying the 3.0 beta
+### Installing 3.0.0
 
-Version 3.0.0-beta.2.1 (2026-12-06) is a pre-release for testing. It is published as one GitHub release, [linux-v3.0.0-beta.2.1](https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0-beta.2.1), which carries the Linux tarball `intermux-linux-x86_64.tar.gz` and the Windows app `InterMux.exe`. Linux and Windows have the same features in 3.0. Version 2.2.1 remains the stable Linux release. The new features are listed under [New in 3.0](#new-in-30).
+InterMux 3.0.0 is published on [GitHub Releases](https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0) for Linux (`intermux-linux-x86_64.tar.gz`), Windows (`InterMux.exe`), and Android (arm64-v8a APK). The new features are listed under [New in 3.0](#new-in-30).
 
 #### Linux
 
-Install the beta with:
-
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.sh | sh -s -- --version 3.0.0-beta.2.1
+curl -fsSL https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.sh | sh
 ```
 
-To go back to 2.2.1, run the same command with `--version 2.2.1`. The one-line installer never installs a pre-release unless `--version` names it.
+To install a specific earlier version, pass `--version 2.2.1`.
 
-#### Windows (3.0.0-beta.2.1)
+#### Windows (3.0.0)
 
 Windows 10 or 11, x64.
 
-- Download `InterMux.exe` from the [release](https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0-beta.2.1). It is a single file and needs no installer.
+- Download `InterMux.exe` from the [release](https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0). It is a single file and needs no installer.
 - Run it, click **Set up InterMux** and accept the administrator prompt once. This installs a background service, InterMux Engine, which captures traffic with a Wintun adapter.
 - The exe is not code-signed yet, so SmartScreen warns. Choose **More info**, then **Run anyway**.
 - Uninstall from **Settings → Apps → InterMux**.
 - For logs and reports, see [Troubleshooting](#troubleshooting).
 
 ## Android
-
-The Android app has no public release yet. It comes with the next 3.0 beta. Until then you can only build it from source; see [android/README.md](android/README.md).
 
 It needs Android 10 or newer and a 64-bit ARM phone or tablet. It does not need root. InterMux sets up a VPN on the phone itself, and only the apps you route go into it. There is no VPN server: InterMux sends each app's traffic straight out through the network you chose. All other apps keep their normal connection.
 

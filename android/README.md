@@ -1,6 +1,6 @@
 # InterMux for Android
 
-The Android app routes the apps you choose through the network you choose: Wi-Fi, mobile data, a SIM or Ethernet. It has no public release yet; it comes with the next 3.0 beta. What it does for users is described in the [main README](../README.md#android). This file is about the source: building, testing, permissions and privacy.
+The Android app routes the apps you choose through the network you choose: Wi-Fi, mobile data, a SIM or Ethernet. What it does for users is described in the [main README](../README.md#android). This file is about the source: building, testing, permissions and privacy.
 
 Minimum: Android 10 (API 29). Release builds are for arm64-v8a. Debug builds also contain x86_64, for the emulator.
 

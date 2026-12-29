@@ -1,6 +1,6 @@
 # intermuxd
 
-The unprivileged, per-user InterMux 3.0 beta daemon. It reads kernel counters,
+The unprivileged, per-user InterMux 3.0 daemon. It reads kernel counters,
 process membership and the helper's state file, and serves protocol v1 over a
 Unix stream socket. The messages are defined in
 [`intermux-common/src/protocol.rs`](intermux-common/src/protocol.rs).
@@ -42,7 +42,7 @@ intermuxd [--socket PATH] [--state PATH] [--sys-class-net PATH] [--proc PATH] [-
 
 Defaults are `/var/lib/intermux/state.json`, `/sys/class/net`, and `/proc`.
 Namespace handles and adoption cgroups are read from `/var/run/netns` and
-`/sys/fs/cgroup`. `--version` prints `intermuxd 3.0.0-beta.1` without requiring
+`/sys/fs/cgroup`. `--version` prints `intermuxd 3.0.0` without requiring
 a runtime directory. `ip` (iproute2) supplies interface snapshots; missing `ip`
 is logged and the daemon continues with an empty interface list.
 Logs go to stderr; `RUST_LOG=debug` changes verbosity.
