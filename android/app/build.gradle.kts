@@ -169,9 +169,22 @@ val generateThirdPartyNotices = tasks.register("generateThirdPartyNotices") {
         }
 
         fun resolvePom(group: String, artifact: String, version: String): Pair<String, String> {
-            val dep = dependencies.create("$group:$artifact:$version@pom")
-            val cfg = configurations.detachedConfiguration(dep).apply { isTransitive = false }
-            val pomFile = cfg.resolve().firstOrNull() ?: return "" to ""
+            val compId = org.gradle.internal.component.external.model.DefaultModuleComponentIdentifier.newId(
+                org.gradle.api.internal.artifacts.DefaultModuleIdentifier.newId(group, artifact),
+                version,
+            )
+            val result = dependencies.createArtifactResolutionQuery()
+                .forComponents(compId)
+                .withArtifacts(org.gradle.maven.MavenModule::class.java, org.gradle.maven.MavenPomArtifact::class.java)
+                .execute()
+            val pomFile = result.resolvedComponents.firstOrNull()
+                ?.getArtifacts(org.gradle.maven.MavenPomArtifact::class.java)
+                ?.filterIsInstance<org.gradle.api.artifacts.result.ResolvedArtifactResult>()
+                ?.firstOrNull()
+                ?.file
+                ?: File(gradle.gradleUserHomeDir, "caches/modules-2/files-2.1/$group/$artifact/$version")
+                    .walkTopDown().firstOrNull { it.isFile && it.extension == "pom" }
+                ?: return "" to ""
             val doc = xmlFactory.newDocumentBuilder().parse(pomFile)
             val root = doc.documentElement
             var lic = ""
@@ -208,15 +221,14 @@ val generateThirdPartyNotices = tasks.register("generateThirdPartyNotices") {
         fun jsonEsc(s: String): String =
             "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "") + "\""
 
+        val seen = mutableSetOf<String>()
         val resolved = rt.resolvedConfiguration.resolvedArtifacts.sortedBy { "${it.moduleVersion.id.group}:${it.moduleVersion.id.name}" }
         for (art in resolved) {
             val id = art.moduleVersion.id
             if (id.group == "unspecified" || art.file.name == "engine.aar") continue
-            val (licRaw, crRaw) = try {
-                resolvePom(id.group, id.name, id.version)
-            } catch (_: Exception) {
-                "" to ""
-            }
+            val coord = "${id.group}:${id.name}:${id.version}"
+            if (!seen.add(coord)) continue
+            val (licRaw, crRaw) = resolvePom(id.group, id.name, id.version)
             val cr = crRaw.ifEmpty {
                 when {
                     id.group.startsWith("androidx.") -> "The Android Open Source Project"
