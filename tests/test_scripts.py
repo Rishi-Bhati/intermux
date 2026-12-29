@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
+import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 from intermux.helper.protocol import validate_request
@@ -210,6 +213,61 @@ class PackagingTests(unittest.TestCase):
         match = re.search(r"makedepends=\(([^)]+)\)", pkgbuild)
         self.assertIsNotNone(match, "PKGBUILD must define makedepends")
         self.assertIn("'cargo'", match.group(1))
+
+
+class BuildAndroidScriptTests(unittest.TestCase):
+    SCRIPT = ROOT / "scripts/build-android.sh"
+
+    def _run_verify(self, archive: Path, expected: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", "-c", 'source "$1" && verify_apk_engine_version "$2" "$3"', "_", str(self.SCRIPT), str(archive), expected],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_rebuilds_engine_and_checks_apk_before_copying(self) -> None:
+        text = self.SCRIPT.read_text()
+        self.assertIn('"$root/scripts/build-android-engine.sh"', text)
+        self.assertIn('verify_apk_engine_version "$src" "$app_version"', text)
+        idx_check = text.index('verify_apk_engine_version "$src" "$app_version"')
+        idx_copy = text.index('cp "$src" "$out/$name"')
+        self.assertLess(idx_check, idx_copy, "engine version check must run before copying APK to output")
+
+    def test_verify_passes_when_libgojni_matches_app_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = Path(tmp) / "app-release.apk"
+            with zipfile.ZipFile(apk, "w") as zf:
+                zf.writestr("lib/arm64-v8a/libgojni.so", b"\x00sse23.0.0false<nil>Error")
+            res = self._run_verify(apk, "3.0.0")
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_verify_fails_loudly_on_stale_prerelease_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = Path(tmp) / "app-release.apk"
+            with zipfile.ZipFile(apk, "w") as zf:
+                zf.writestr("lib/arm64-v8a/libgojni.so", b"\x00foo3.0.0-beta.2.1bar")
+            res = self._run_verify(apk, "3.0.0")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("3.0.0-beta.2.1", res.stderr)
+
+    def test_verify_fails_loudly_on_different_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = Path(tmp) / "app-release.apk"
+            with zipfile.ZipFile(apk, "w") as zf:
+                zf.writestr("lib/arm64-v8a/libgojni.so", b"\x00sse22.9.0false")
+            res = self._run_verify(apk, "3.0.0")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("does not match app version 3.0.0", res.stderr)
+
+    def test_verify_fails_loudly_when_libgojni_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = Path(tmp) / "app-release.apk"
+            with zipfile.ZipFile(apk, "w") as zf:
+                zf.writestr("AndroidManifest.xml", b"dummy")
+            res = self._run_verify(apk, "3.0.0")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("contains no libgojni.so", res.stderr)
 
 
 if __name__ == "__main__":
