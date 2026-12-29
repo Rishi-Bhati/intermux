@@ -61,14 +61,19 @@ impl PrivateFile {
     }
 }
 
-/// Windows keeps the folder private by itself (it is in the user's profile).
+/// Restricts a file or folder to its owner (and Administrators/SYSTEM on Windows).
 fn only_owner(path: &Path, mode: u32) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let _ = mode;
+        let _ = crate::win::security::lock_to_current_user(path);
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = (path, mode);
 }
 

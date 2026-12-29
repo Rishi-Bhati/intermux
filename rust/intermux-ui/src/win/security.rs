@@ -13,10 +13,10 @@ use windows::Win32::Security::Authorization::{
 };
 use windows::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACL, AdjustTokenPrivileges, DACL_SECURITY_INFORMATION, GetAce,
-    LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION,
+    GetTokenInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION,
     PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_BACKUP_NAME,
     SE_PRIVILEGE_ENABLED, SE_RESTORE_NAME, SECURITY_ATTRIBUTES, SetKernelObjectSecurity,
-    TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_APPEND_DATA,
@@ -69,6 +69,49 @@ impl Descriptor {
             bInheritHandle: BOOL(0),
         }
     }
+}
+
+/// Restricts an existing file or folder to the current user, Administrators and SYSTEM.
+pub fn lock_to_current_user(path: &Path) -> io::Result<()> {
+    let mut raw_token = HANDLE::default();
+    // SAFETY: GetCurrentProcess returns a pseudo-handle that must not be closed.
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) }.map_err(plain)?;
+    let token = Handle(raw_token);
+    let mut needed = 0u32;
+    // SAFETY: querying the required buffer size.
+    unsafe {
+        let _ = GetTokenInformation(token.0, TokenUser, None, 0, &mut needed);
+    }
+    if needed == 0 {
+        return Err(io::Error::other("could not read current user token"));
+    }
+    let mut buf = vec![0u8; needed as usize];
+    // SAFETY: buf holds `needed` bytes and lives until `sid_text` returns.
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            Some(buf.as_mut_ptr().cast()),
+            needed,
+            &mut needed,
+        )
+    }
+    .map_err(plain)?;
+    let user = unsafe { &*(buf.as_ptr().cast::<TOKEN_USER>()) };
+    let sid = unsafe { sid_text(user.User.Sid) }
+        .ok_or_else(|| io::Error::other("could not format current user SID"))?;
+    let sddl = format!("O:{sid}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{sid})");
+    let descriptor = Descriptor::from_sddl(&sddl).map_err(plain)?;
+    let handle = open(path, READ_CONTROL.0 | FILE_READ_ATTRIBUTES.0 | WRITE_DAC.0)?;
+    // SAFETY: handle has WRITE_DAC and descriptor outlives the call.
+    unsafe {
+        SetKernelObjectSecurity(
+            handle.0,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            descriptor.pointer(),
+        )
+    }
+    .map_err(plain)
 }
 
 /// The SID of the owner of an open file, folder or pipe. The handle needs READ_CONTROL.
