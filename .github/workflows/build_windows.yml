@@ -334,9 +334,17 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+      - name: Decide whether this tag is a pre-release
+        if: startsWith(github.ref, 'refs/tags/windows-v')
+        id: relkind
+        shell: pwsh
+        run: |
+          $pre = $env:GITHUB_REF_NAME -match '^windows-v\d+(\.\d+)+-'
+          "prerelease=$($pre.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
       - name: Attach InterMux.exe to the release
         if: startsWith(github.ref, 'refs/tags/windows-v')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/InterMux.exe
-          prerelease: ${{ contains(github.ref_name, 'beta') }}
+          prerelease: ${{ steps.relkind.outputs.prerelease == 'true' }}
