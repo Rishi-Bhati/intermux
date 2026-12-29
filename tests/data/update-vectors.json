@@ -158,7 +158,8 @@
   "same in both": {"schema": 1, "channels": {"stable": {"version": "3.1.0", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/stable", "platforms": {"linux": {}, "windows": {}}}, "beta": {"version": "3.1.0", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/beta", "platforms": {"linux": {}, "windows": {}}}}},
   "android": {"schema": 1, "channels": {"stable": {"version": "3.0.0", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/v3.0.0", "platforms": {"android": {"build": 5}}}, "beta": {"version": "3.0.0", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/v3.0.0", "platforms": {"android": {"build": 7}}}}},
   "android newer system": {"schema": 1, "channels": {"stable": {"version": "3.0.0", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/v3.0.0", "platforms": {"android": {"build": 5}}}, "beta": {"version": "3.1.0", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/v3.1.0", "platforms": {"android": {"build": 8, "min_sdk": 35}}}}},
-  "windows only": {"schema": 1, "channels": {"stable": {"version": "4.0.0", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/v4.0.0", "platforms": {"windows": {}}}}}
+  "windows only": {"schema": 1, "channels": {"stable": {"version": "4.0.0", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/v4.0.0", "platforms": {"windows": {}}}}},
+  "rc1": {"schema": 1, "channels": {"stable": {"version": "2.2.1", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v2.2.1", "platforms": {"linux": {}}}, "beta": {"version": "3.0.0-rc.1", "notes_url": "https://github.com/Rishi-Bhati/intermux/releases/tag/v3.0.0-rc.1", "summary": "Release candidate 1", "platforms": {"linux": {}, "windows": {}, "android": {"build": 4, "min_sdk": 29}}}}}
  },
  "picks": [
   {"name": "December 2026, on the current beta", "manifest": "2026-12", "platform": "linux", "current": "3.0.0-beta.2.1", "include_beta": null, "sdk": 34, "offer": null},
@@ -183,6 +184,11 @@
   {"name": "Android, a newer version with a lower build", "manifest": "android", "platform": "android", "current": "3.0.0-beta.9+a90", "include_beta": null, "sdk": 34, "offer": "3.0.0+a7"},
   {"name": "Android, a release that needs a newer system", "manifest": "android newer system", "platform": "android", "current": "3.0.0-beta.9+a1", "include_beta": null, "sdk": 34, "offer": "3.0.0+a5"},
   {"name": "Android, on that newer system", "manifest": "android newer system", "platform": "android", "current": "3.0.0-beta.9+a1", "include_beta": null, "sdk": 35, "offer": "3.1.0+a8"},
+  {"name": "beta.2.1 is offered rc.1 on Linux", "manifest": "rc1", "platform": "linux", "current": "3.0.0-beta.2.1", "include_beta": null, "sdk": 34, "offer": "3.0.0-rc.1"},
+  {"name": "beta.2.1 is offered rc.1 on Windows", "manifest": "rc1", "platform": "windows", "current": "3.0.0-beta.2.1", "include_beta": null, "sdk": 34, "offer": "3.0.0-rc.1"},
+  {"name": "beta.2.1+a3 is offered rc.1+a4 on Android", "manifest": "rc1", "platform": "android", "current": "3.0.0-beta.2.1+a3", "include_beta": null, "sdk": 34, "offer": "3.0.0-rc.1+a4"},
+  {"name": "rc.1 is not re-offered rc.1", "manifest": "rc1", "platform": "linux", "current": "3.0.0-rc.1", "include_beta": null, "sdk": 34, "offer": null},
+  {"name": "rc.1 stays on the beta channel and hears about newer betas", "manifest": "both", "platform": "linux", "current": "3.0.0-rc.1", "include_beta": null, "sdk": 34, "offer": "3.1.0-beta.1"},
   {"name": "a running version nobody understands", "manifest": "both", "platform": "linux", "current": "custom", "include_beta": null, "sdk": 34, "offer": null}
  ],
  "due": [
