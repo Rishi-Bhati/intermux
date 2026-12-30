@@ -253,7 +253,7 @@ What Android does not allow, compared with the desktop:
 - **DNS is not always per app.** Android often looks names up for an app without telling InterMux which app asked. When all routed apps use the same network, those lookups go through it. When they use different networks, the lookups go through the default network. The traffic itself still follows each app's route.
 - **Pings** get a reply only while all routed apps use the same network and none of them is waiting.
 - **Local devices.** An address in a connected network's own range, such as a printer on your Wi-Fi, is reached through that network, also when the app is routed elsewhere. Multicast and broadcast traffic from routed apps is dropped, so an app may not find devices such as a TV by itself.
-- **Block connections without VPN.** Leave this Android setting off. With it on, [Android blocks every app that is not in the VPN](https://developer.android.com/develop/connectivity/vpn), so only routed apps have a connection. Without any routes the whole phone is cut off.
+- **Always-on VPN and "Block connections without VPN".** For reliable automatic start after a phone restart (especially on phones that restrict background boot starts), turn on **Always-on VPN** for InterMux in Android's VPN settings, and leave **Block connections without VPN** off. With it on, [Android blocks every app that is not in the VPN](https://developer.android.com/develop/connectivity/vpn), so only routed apps have a connection; without any routes the whole phone is cut off.
 
 ## Usage
 

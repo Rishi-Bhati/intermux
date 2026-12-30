@@ -87,7 +87,7 @@ The rest of `windows/engine` is shared with Windows, for example the network sta
 | `ACCESS_NETWORK_STATE` | To list the networks and see them come and go. |
 | `CHANGE_NETWORK_STATE` | To ask Android to keep a network on while a route uses it, such as mobile data next to Wi-Fi. |
 | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE` | The VPN runs as a foreground service with a notification. |
-| `RECEIVE_BOOT_COMPLETED` | To start the engine after a reboot. Routes come back by themselves only when **Route saved apps when they start** is on. |
+| `RECEIVE_BOOT_COMPLETED` | To start the engine after a reboot. Routes come back by themselves when **Route saved apps when they start** is on and VPN permission is granted; on phones that restrict background boot starts, enable Android's **Always-on VPN** for InterMux instead. |
 | `POST_NOTIFICATIONS` | Optional, Android 13 and newer. Shows the VPN notification with **Stop**, and notices about your routes. Asked for once. |
 | `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | Optional. Android shows the Wi-Fi name only to apps that may use location. InterMux does not read your location. Asked for when you tap **Allow location**. |
 | `READ_PHONE_STATE` | Optional. To list the SIMs and their carrier names. Asked for when you tap **Show SIM names**. |
