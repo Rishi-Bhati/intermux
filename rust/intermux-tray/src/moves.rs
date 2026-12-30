@@ -26,6 +26,7 @@ fn bridge_command() -> Command {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| crate::helper::DEFAULT_HELPER.into());
     let mut command = Command::new(program);
+    intermux_common::env::apply_clean_env(&mut command);
     command.arg("gui-bridge");
     command
 }

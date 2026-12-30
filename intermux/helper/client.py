@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from intermux import config
 from intermux.errors import HelperError, MissingToolError
 from intermux.helper.protocol import PROTOCOL_VERSION
+from intermux.system import commands
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PKEXEC_DENIED_CODES = (126, 127)
@@ -48,6 +49,7 @@ def call(action: str, params: Optional[Dict[str, Any]] = None, *, timeout: float
             text=True,
             timeout=timeout,
             check=False,
+            env=commands.desktop_env(),
         )
     except subprocess.TimeoutExpired as exc:
         raise HelperError(f"helper did not respond within {timeout:.0f} seconds", code="timeout") from exc

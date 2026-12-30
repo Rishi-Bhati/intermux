@@ -68,6 +68,7 @@ fn bridge_command() -> Command {
 fn bridge_command() -> Command {
     if let Some(binary) = std::env::var_os("INTERMUX_GUI_BRIDGE") {
         let mut command = Command::new(binary);
+        intermux_common::env::apply_clean_env(&mut command);
         command.arg("gui-bridge");
         return command;
     }
@@ -75,6 +76,7 @@ fn bridge_command() -> Command {
         let adjacent = binary.with_file_name("intermux");
         if adjacent.is_file() {
             let mut command = Command::new(adjacent);
+            intermux_common::env::apply_clean_env(&mut command);
             command.arg("gui-bridge");
             return command;
         }
@@ -84,6 +86,7 @@ fn bridge_command() -> Command {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
     let mut command = Command::new(python);
+    intermux_common::env::apply_clean_env(&mut command);
     command
         .current_dir(source)
         .args(["-m", "intermux", "gui-bridge"]);

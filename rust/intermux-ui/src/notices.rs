@@ -104,10 +104,14 @@ pub fn open_full_text() -> Result<PathBuf, String> {
         .spawn()
         .map_err(|e| format!("Could not open {}: {e}", path.display()))?;
     #[cfg(not(target_os = "windows"))]
-    let status = std::process::Command::new("xdg-open")
-        .arg(&path)
-        .spawn()
-        .map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+    let status = {
+        let mut command = std::process::Command::new("xdg-open");
+        intermux_common::env::apply_clean_env(&mut command);
+        command
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("Could not open {}: {e}", path.display()))?
+    };
     let _ = status;
     Ok(path)
 }

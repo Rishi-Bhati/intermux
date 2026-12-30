@@ -107,7 +107,9 @@ pub fn parse(output: &Output) -> Result<Value, String> {
 
 /// Spawns the real process with the helper timeout. Blocking: call it off the UI thread.
 pub fn spawn(argv: &[String], input: &[u8]) -> io::Result<Output> {
-    let mut child = Command::new(&argv[0])
+    let mut command = Command::new(&argv[0]);
+    intermux_common::env::apply_clean_env(&mut command);
+    let mut child = command
         .args(&argv[1..])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

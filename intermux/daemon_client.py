@@ -90,6 +90,8 @@ def ensure_daemon(timeout: float = 3.0) -> bool:
         return False
 
     try:
+        from intermux.system import commands
+
         subprocess.Popen(
             [binary],
             start_new_session=True,
@@ -97,6 +99,7 @@ def ensure_daemon(timeout: float = 3.0) -> bool:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             close_fds=True,
+            env=commands.desktop_env(),
         )
     except OSError as exc:
         log.warning("Failed to start daemon %s: %s", binary, exc)

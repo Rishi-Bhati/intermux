@@ -55,6 +55,7 @@ fn daemon_binary() -> Option<PathBuf> {
 /// Starts a detached program in a new session with stdio on /dev/null.
 pub fn spawn_detached(program: &Path) -> io::Result<()> {
     let mut command = tokio::process::Command::new(program);
+    intermux_common::env::apply_clean_env(command.as_std_mut());
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())

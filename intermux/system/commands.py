@@ -72,7 +72,7 @@ def run(argv: Sequence[str], *, timeout: float = 30.0, input_text: Optional[str]
     args = list(argv)
     log.debug("run: %s", args)
     stdin_kwargs = {"input": input_text} if input_text is not None else {"stdin": subprocess.DEVNULL}
-    run_env = dict(env) if env is not None else None
+    run_env = dict(env) if env is not None else desktop_env()
 
     try:
         proc = subprocess.run(args, capture_output=True, text=True, errors="replace",
@@ -100,8 +100,9 @@ def desktop_env(environ: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
     """Return environ (default os.environ) as it was before a PyInstaller bundle changed it.
 
     A frozen build points LD_LIBRARY_PATH (and Tcl/Tk paths) at its own bundled libraries.
-    Desktop openers and browsers started with that environment load the bundle's older
-    libraries and fail, so the original value is restored and bundle-only keys are dropped.
+    External system tools (such as firewall-cmd, ip, nft, pkexec) and desktop openers
+    started with that environment can load the bundle's libraries instead of the system's
+    and fail, so the original value is restored and bundle-only keys are dropped.
     """
     env = dict(os.environ if environ is None else environ)
     bundle_dir = getattr(sys, "_MEIPASS", None)

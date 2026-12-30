@@ -25,8 +25,10 @@ pub struct View {
 pub async fn read_links(base: &Path) -> io::Result<Vec<Link>> {
     async fn ip(args: &[&str]) -> io::Result<serde_json::Value> {
         let mut command = Command::new("ip");
-        // Clear activation variables only in the child; do not mutate this multithreaded
-        // process's environment. The inherited listener also has FD_CLOEXEC set.
+        // Clear activation variables and any inherited PyInstaller library path only in the child;
+        // do not mutate this multithreaded process's environment. The inherited listener also has
+        // FD_CLOEXEC set.
+        intermux_common::env::apply_clean_env(command.as_std_mut());
         command
             .args(args)
             .kill_on_drop(true)

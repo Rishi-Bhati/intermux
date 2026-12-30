@@ -1328,7 +1328,9 @@ fn open_with(
     thread::spawn(move || {
         let opened = openers.iter().any(|opener| {
             let started = Instant::now();
-            Command::new(opener[0])
+            let mut command = Command::new(opener[0]);
+            intermux_common::env::apply_clean_env(&mut command);
+            command
                 .args(&opener[1..])
                 .arg(&url)
                 .stdin(Stdio::null())

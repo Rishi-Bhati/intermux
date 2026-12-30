@@ -169,6 +169,89 @@ class DesktopEnvTests(unittest.TestCase):
              mock.patch.object(sys, "_MEIPASS", "/tmp/_MEI123", create=True):
             self.assertEqual(commands.desktop_env(env), {"HOME": "/home/u"})
 
+    def test_run_uses_clean_env_with_ld_library_path_and_orig(self):
+        code = (
+            "import json, os; "
+            "print(json.dumps({k: os.environ.get(k) for k in "
+            "('LD_LIBRARY_PATH', 'LD_LIBRARY_PATH_ORIG', '_PYI_APPLICATION_HOME_DIR')}))"
+        )
+        fake_env = dict(os.environ)
+        fake_env["LD_LIBRARY_PATH"] = "/usr/lib/intermux/_internal"
+        fake_env["LD_LIBRARY_PATH_ORIG"] = "/opt/user-libs"
+        fake_env["_PYI_APPLICATION_HOME_DIR"] = "/usr/lib/intermux/_internal"
+        with mock.patch.dict(os.environ, fake_env, clear=True), \
+             mock.patch.object(sys, "frozen", True, create=True), \
+             mock.patch.object(sys, "_MEIPASS", "/usr/lib/intermux/_internal", create=True):
+            res = commands.run([PY, "-c", code])
+        self.assertTrue(res.ok)
+        import json
+        self.assertEqual(
+            json.loads(res.stdout),
+            {"LD_LIBRARY_PATH": "/opt/user-libs", "LD_LIBRARY_PATH_ORIG": None, "_PYI_APPLICATION_HOME_DIR": None},
+        )
+
+    def test_run_uses_clean_env_with_only_ld_library_path(self):
+        code = (
+            "import json, os; "
+            "print(json.dumps({k: os.environ.get(k) for k in ('LD_LIBRARY_PATH', 'LD_LIBRARY_PATH_ORIG')}))"
+        )
+        fake_env = dict(os.environ)
+        fake_env["LD_LIBRARY_PATH"] = "/usr/lib/intermux/_internal"
+        fake_env.pop("LD_LIBRARY_PATH_ORIG", None)
+        with mock.patch.dict(os.environ, fake_env, clear=True), \
+             mock.patch.object(sys, "frozen", True, create=True), \
+             mock.patch.object(sys, "_MEIPASS", "/usr/lib/intermux/_internal", create=True):
+            res = commands.run([PY, "-c", code])
+        self.assertTrue(res.ok)
+        import json
+        self.assertEqual(json.loads(res.stdout), {"LD_LIBRARY_PATH": None, "LD_LIBRARY_PATH_ORIG": None})
+
+    def test_run_preserves_explicit_custom_env_even_when_frozen(self):
+        code = "import os; print(os.environ.get('LD_LIBRARY_PATH'), os.environ.get('CUSTOM_VAR'))"
+        with mock.patch.object(sys, "frozen", True, create=True), \
+             mock.patch.object(sys, "_MEIPASS", "/usr/lib/intermux/_internal", create=True):
+            res = commands.run([PY, "-c", code], env={"LD_LIBRARY_PATH": "/special/lib", "CUSTOM_VAR": "ok"})
+        self.assertTrue(res.ok)
+        self.assertEqual(res.stdout, "/special/lib ok\n")
+
+    def test_direct_subprocess_callers_pass_clean_env(self):
+        from intermux import daemon_client
+        from intermux.helper import client as helper_client
+        from intermux.system import passwordless
+
+        for extra, expected_ld in [
+            ({"LD_LIBRARY_PATH": "/usr/lib/intermux/_internal", "LD_LIBRARY_PATH_ORIG": "/opt/lib"}, "/opt/lib"),
+            ({"LD_LIBRARY_PATH": "/usr/lib/intermux/_internal"}, None),
+        ]:
+            fake_env = {"PATH": os.environ.get("PATH", ""), "HOME": "/home/u", **extra}
+            with mock.patch.dict(os.environ, fake_env, clear=True), \
+                 mock.patch.object(sys, "frozen", True, create=True), \
+                 mock.patch.object(sys, "_MEIPASS", "/usr/lib/intermux/_internal", create=True):
+                ok_proc = mock.Mock(returncode=0, stdout='{"ok": true, "data": {}}', stderr="")
+                with mock.patch.object(helper_client, "helper_command", return_value=["pkexec", "intermux", "helper"]), \
+                     mock.patch("subprocess.run", return_value=ok_proc) as run_mock:
+                    helper_client.call("status")
+                passed = run_mock.call_args.kwargs["env"]
+                self.assertEqual(passed.get("LD_LIBRARY_PATH"), expected_ld)
+                self.assertNotIn("LD_LIBRARY_PATH_ORIG", passed)
+
+                pw_proc = mock.Mock(returncode=0, stdout="ok\n", stderr="")
+                with mock.patch.object(passwordless, "toggle_command", return_value=["pkexec", "toggle", "on"]), \
+                     mock.patch("subprocess.run", return_value=pw_proc) as run_mock:
+                    passwordless.set_from_gui(True)
+                passed = run_mock.call_args.kwargs["env"]
+                self.assertEqual(passed.get("LD_LIBRARY_PATH"), expected_ld)
+                self.assertNotIn("LD_LIBRARY_PATH_ORIG", passed)
+
+                with mock.patch.object(daemon_client, "socket_path", return_value="/tmp/fake.sock"), \
+                     mock.patch.object(daemon_client, "_can_connect", side_effect=[False, True]), \
+                     mock.patch.object(daemon_client, "daemon_binary", return_value="/usr/lib/intermux/intermuxd"), \
+                     mock.patch("subprocess.Popen") as popen_mock:
+                    self.assertTrue(daemon_client.ensure_daemon(timeout=0.5))
+                passed = popen_mock.call_args.kwargs["env"]
+                self.assertEqual(passed.get("LD_LIBRARY_PATH"), expected_ld)
+                self.assertNotIn("LD_LIBRARY_PATH_ORIG", passed)
+
 
 class OpenWithDesktopTests(unittest.TestCase):
     def _opener(self, directory, name, body):

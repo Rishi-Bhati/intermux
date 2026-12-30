@@ -283,7 +283,7 @@ def _bind_plumbed(st: state.State, app_path: str, iface: str, interface: netinfo
                             code="log_unwritable") from exc
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log_fd, stderr=subprocess.STDOUT,
-                                start_new_session=True, close_fds=True)
+                                start_new_session=True, close_fds=True, env=commands.desktop_env())
     finally:
         os.close(log_fd)
     _launched[proc.pid] = proc

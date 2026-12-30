@@ -393,7 +393,8 @@ def set_from_gui(on: bool, *, timeout: float = 300.0) -> List[str]:
     """Turn the mode on or off for the calling user via pkexec. Returns the output lines; raises on failure."""
     argv = toggle_command(on)
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False,
+                              env=commands.desktop_env())
     except subprocess.TimeoutExpired:
         raise PermissionDeniedError("the password prompt was not answered in time") from None
     except OSError as exc:

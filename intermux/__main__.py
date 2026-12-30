@@ -119,14 +119,11 @@ def _launch_gui() -> int:
     if native is not None:
         if _raise_gui():
             return 0
-        env = os.environ.copy()
+        from intermux.system import commands
+
+        env = commands.desktop_env()
         if getattr(sys, "frozen", False):
             # The native process needs system libraries. Start a fresh bootloader for its bridge.
-            original = env.pop("LD_LIBRARY_PATH_ORIG", None)
-            if original is None:
-                env.pop("LD_LIBRARY_PATH", None)
-            else:
-                env["LD_LIBRARY_PATH"] = original
             env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
             env["INTERMUX_GUI_BRIDGE"] = str(Path(sys.executable).resolve())
         else:
