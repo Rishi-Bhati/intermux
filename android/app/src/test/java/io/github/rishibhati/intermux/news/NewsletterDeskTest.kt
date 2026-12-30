@@ -325,6 +325,13 @@ class NewsletterDeskTest {
         assertTrue(NewsRules.news(Stage.QUEUED, Stage.BROWSER)!!.first.contains("browser"))
         assertFalse(NewsRules.news(Stage.CONFIRM, Stage.SUBSCRIBED)!!.second)
         assertNull(NewsRules.news(Stage.OFF, Stage.SUBSCRIBED))
+        // A finished step's line gives way to the new state; other lines stay.
+        for (step in listOf(Stage.CONFIRM, Stage.BROWSER, Stage.QUEUED)) {
+            assertTrue(NewsRules.aboutStep(NewsRules.accepted(step, "you@example.com")))
+        }
+        assertFalse(NewsRules.aboutStep(NewsRules.accepted(Stage.SUBSCRIBED, "you@example.com")))
+        assertFalse(NewsRules.aboutStep("Firefox moved to Wi-Fi."))
+        assertFalse(NewsRules.aboutStep(null))
     }
 
     @Test

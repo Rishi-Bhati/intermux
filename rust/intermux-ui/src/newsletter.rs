@@ -273,6 +273,9 @@ pub fn plausible_email(text: &str) -> bool {
 
 const SUBSCRIBED: &str = "You're subscribed to InterMux news.";
 const BROWSER_STEP: &str = "One more step: finish signing up in your browser.";
+/// Followed by "we sent to" and the address.
+const CONFIRM_STEP: &str = "Almost done. Confirm with the link";
+const SAVED_STEP: &str = "Saved. InterMux will finish signing you up when it can reach the server.";
 const DISMISSED_STATUS: &str = "You can subscribe any time in Settings.";
 const CANNOT_CANCEL: &str =
     "InterMux couldn't cancel this sign-up. Use the unsubscribe link in any InterMux email.";
@@ -1733,12 +1736,10 @@ impl State {
                 news.error = Some(message);
                 return;
             }
-            (Answer::Accepted, Stage::Queued) => {
-                "Saved. InterMux will finish signing you up when it can reach the server.".into()
-            }
+            (Answer::Accepted, Stage::Queued) => SAVED_STEP.into(),
             (Answer::Accepted, Stage::Browser) => BROWSER_STEP.into(),
             (Answer::Accepted, Stage::Subscribed) => SUBSCRIBED.into(),
-            (Answer::Accepted, _) => format!("Almost done. Confirm with the link we sent to {to}."),
+            (Answer::Accepted, _) => format!("{CONFIRM_STEP} we sent to {to}."),
             (Answer::Cancelled, _) if before == Stage::Subscribed => "You're unsubscribed.".into(),
             (Answer::Cancelled, _) => "Sign-up cancelled.".into(),
             (Answer::UnsubscribeQueued, _) => {
@@ -1773,7 +1774,11 @@ impl State {
             ),
             _ => return,
         };
-        if problem || self.status.is_none() {
+        // The line about the step that is now behind the user must not stay beside the new state.
+        let old_step = self.status.as_ref().is_some_and(|(line, _)| {
+            line.starts_with(CONFIRM_STEP) || line == BROWSER_STEP || line == SAVED_STEP
+        });
+        if problem || old_step || self.status.is_none() {
             self.status = Some((words.into(), problem));
         }
     }
@@ -2685,6 +2690,34 @@ mod tests {
         assert!(
             problem && words == "The sign-up you saved did not go through. Try again in Settings."
         );
+    }
+
+    #[test]
+    fn a_finished_step_does_not_leave_its_line_behind() {
+        let now = Instant::now();
+        let (mut state, _sent) = useful();
+        state.newsletter.card = true;
+        state.newsletter.email.text = "you@example.com".into();
+        state.newsletter_subscribe();
+        state.newsletter_update(answered(Stage::Confirm, Answer::Accepted), now);
+        assert_eq!(
+            state.status.as_ref().unwrap().0,
+            "Almost done. Confirm with the link we sent to you@example.com."
+        );
+        state.newsletter_update(moved(Stage::Subscribed), now);
+        assert_eq!(state.status, Some((SUBSCRIBED.into(), false)));
+
+        // A line about something else stays.
+        state.newsletter_update(moved(Stage::Confirm), now);
+        state.status = Some(("Firefox moved to Wi-Fi.".into(), false));
+        state.newsletter_update(moved(Stage::Subscribed), now);
+        assert_eq!(state.status.as_ref().unwrap().0, "Firefox moved to Wi-Fi.");
+
+        // Saved while offline, then the server asks for its browser check.
+        state.status = Some((SAVED_STEP.into(), false));
+        state.newsletter_update(moved(Stage::Queued), now);
+        state.newsletter_update(moved(Stage::Browser), now);
+        assert_eq!(state.status, Some((BROWSER_STEP.into(), false)));
     }
 
     #[test]

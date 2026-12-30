@@ -830,6 +830,13 @@ object NewsRules {
         else -> "Almost done. Confirm with the link we sent to $email."
     }
 
+    /**
+     * Whether [line] asks for or waits on a sign-up step. Once the sign-up has moved on, such a line must not
+     * stay beside the new state; a line about anything else does.
+     */
+    fun aboutStep(line: String?): Boolean = line != null &&
+        (line.startsWith("Almost done. Confirm with the link") || line == accepted(Stage.BROWSER, "") || line == accepted(Stage.QUEUED, ""))
+
     /** What to say when a sign-up moved on by itself; the flag marks a problem. */
     fun news(before: Stage, now: Stage): Pair<String, Boolean>? = when {
         before == Stage.CONFIRM && now == Stage.SUBSCRIBED -> "You're subscribed to InterMux news." to false

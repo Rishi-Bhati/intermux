@@ -412,8 +412,8 @@ class MainActivity : Activity(), Newsletter.Screen {
     override fun newsChanged(before: Stage, cannotCancel: Boolean) {
         if (cannotCancel) {
             status = NewsRules.cancelled(core.news.stage, cannotCancel = true) to true
-        } else if (status == null && offer == null) {
-            status = NewsRules.news(before, core.news.stage)
+        } else if (offer == null && (status == null || NewsRules.aboutStep(status?.first))) {
+            NewsRules.news(before, core.news.stage)?.let { status = it }
         }
         render()
     }

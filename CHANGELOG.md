@@ -49,6 +49,7 @@ First stable 3.0 release for Linux, Windows and Android. Includes everything fro
 - **Network cards inside a Hyper-V virtual machine (Windows).** InterMux took them for virtual adapters. They are now treated as real networks.
 - **Newsletter offer timing and cancellation (Linux, Windows and Android).** The newsletter offer waits until any update notice is dismissed, and pending cancellations remain visible across restarts until finished. Cancelling a queued or browser-check attempt leaves any earlier sign-up untouched.
 - **Newsletter reminder timing (Linux, Windows and Android).** Choosing "Maybe later" brings the newsletter card back once after 3 days regardless of version; a second "Maybe later", "Don't ask again", or any sign-up stops the card for good.
+- **Newsletter status line (Linux, Windows and Android).** After you confirm a sign-up, the line about the confirmation email no longer stays on the page.
 - **Two Wi-Fi cards on the same router (Linux).** Two Wi-Fi cards on the same router now each carry their own downloads.
 - **firewalld with the packaged build (Linux).** Works again with firewalld when installed from the package.
 - **Dialog positioning on Android 10.** Dialogs stay steady when the keyboard grows a line.
