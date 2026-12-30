@@ -202,7 +202,11 @@ export default function DocsPage() {
               <span>01</span> Before you start
             </h2>
             <p>
-              InterMux runs on Linux with systemd and network namespaces. Run it as your normal user,
+              Sections 01 to 09 are for Linux (section 07, the window, is the same on Windows); see{" "}
+              <a href="#windows">Windows</a> and <a href="#android">Android</a> below.
+            </p>
+            <p>
+              On Linux, InterMux uses systemd and network namespaces. Run it as your normal user,
               never with <code>sudo</code>. Network changes go through a small polkit-gated helper, so a
               password prompt appears when root work is needed.
             </p>

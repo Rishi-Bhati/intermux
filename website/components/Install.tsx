@@ -91,7 +91,12 @@ export default function Install() {
             <h3>Windows</h3>
             <p className={styles.platformReq}>Windows 10 or 11, 64-bit.</p>
             <div className={styles.winCmd}>
-              <InstallCommand command={WINDOWS_COMMAND} label="Copy Windows install command" />
+              <InstallCommand
+                command={WINDOWS_COMMAND}
+                label="Copy Windows install command"
+                prompt="PS>"
+                wrap
+              />
             </div>
             <p>
               Or download <a href={WINDOWS_EXE_URL} className={styles.link}>{WINDOWS_EXE}</a> directly (single file, no installer needed).

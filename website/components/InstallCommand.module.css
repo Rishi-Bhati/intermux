@@ -88,8 +88,28 @@
   color: #1f9d6b;
 }
 
+.box[data-wrap] .prompt {
+  align-items: flex-start;
+  padding-top: 16px;
+  padding-bottom: 16px;
+  line-height: 1.4;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.box[data-wrap] .command {
+  white-space: normal;
+  overflow-x: visible;
+  overflow-wrap: anywhere;
+}
+
+.box[data-wrap] .copy {
+  flex-shrink: 0;
+}
+
 @media (max-width: 480px) {
-  .prompt {
+  .prompt,
+  .box[data-wrap] .prompt {
     align-items: flex-start;
     padding: 13px 4px 13px 12px;
   }

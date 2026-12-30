@@ -26,11 +26,17 @@ export default function InstallCommand({
   command,
   label = "Copy install command",
   fit = false,
+  prompt = "$",
+  wrap = false,
 }: {
   command: string;
   label?: string;
   /** Size the box to the command instead of the full width. */
   fit?: boolean;
+  /** Shell prompt shown before the command (not copied). */
+  prompt?: string;
+  /** Wrap long commands inside the box instead of scrolling horizontally. */
+  wrap?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -46,9 +52,9 @@ export default function InstallCommand({
   };
 
   return (
-    <div className={styles.box} data-fit={fit || undefined}>
+    <div className={styles.box} data-fit={fit || undefined} data-wrap={wrap || undefined}>
       <span className={styles.prompt} aria-hidden="true">
-        $
+        {prompt}
       </span>
       <code className={styles.command}>{command}</code>
       <button
