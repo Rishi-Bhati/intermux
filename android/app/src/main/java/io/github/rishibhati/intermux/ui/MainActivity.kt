@@ -53,7 +53,7 @@ data class Job(val app: String, val name: String, val iface: String, val failed:
 }
 
 /** A change that can be undone, offered on the status line for 8 s. */
-class Offer(val text: String, val undo: Undo?)
+class Offer(val text: String, val undo: Undo?, val fromNotice: Boolean = false)
 
 /**
  * The one screen of the app: the routes dashboard, Details (a page on phones, a side column on
@@ -359,10 +359,17 @@ class MainActivity : Activity(), Newsletter.Screen {
             h.addLast(lane.rates?.down ?: 0.0)
             while (h.size > Graph.MAX) h.removeFirst()
         }
-        val fresh = notices.take(next.notices)
+        val fresh = notices.take(next.notices).filterNot { Words.noticeOutdated(it.text, next) }
         prefs.edit().putLong("last_notice", notices.last).putBoolean("notices_started", notices.started).apply()
-        if (fresh.isNotEmpty()) {
-            showOffer(fresh.joinToString("  ") { it.text }, fresh.last().undo)
+        val clearedOffer = if (fresh.isNotEmpty()) {
+            showOffer(fresh.joinToString("  ") { it.text }, fresh.last().undo, fromNotice = true)
+            false
+        } else if (offer?.fromNotice == true && Words.noticeOutdated(offer!!.text, next)) {
+            offer = null
+            main.removeCallbacks(expire)
+            true
+        } else {
+            false
         }
         val old = snap
         snap = next
@@ -375,7 +382,7 @@ class MainActivity : Activity(), Newsletter.Screen {
             firstSnapshot = SystemClock.elapsedRealtime()
             askNews()
         }
-        if (core.news.card == hadCard && !turnedOn && fresh.isEmpty() && old != null && structure(old) == structure(next) && rateUpdaters.isNotEmpty()) {
+        if (core.news.card == hadCard && !turnedOn && !clearedOffer && fresh.isEmpty() && old != null && structure(old) == structure(next) && rateUpdaters.isNotEmpty()) {
             rateUpdaters.forEach { it(next) }
         } else {
             render()
@@ -423,8 +430,8 @@ class MainActivity : Activity(), Newsletter.Screen {
         }
     }
 
-    override fun newsCancelled(cancelQueued: Boolean, cannotCancel: Boolean) =
-        say(NewsRules.cancelled(core.news.stage, cancelQueued, cannotCancel), problem = cannotCancel)
+    override fun newsCancelled(cancelQueued: Boolean, cannotCancel: Boolean, wasSubscribed: Boolean) =
+        say(NewsRules.cancelled(core.news.stage, cancelQueued, cannotCancel, wasSubscribed), problem = cannotCancel)
 
     /** "Maybe later" or "Don't ask again" on the newsletter card. */
     internal fun dismissNews(answer: Newsletter.() -> Unit) {
@@ -690,9 +697,9 @@ class MainActivity : Activity(), Newsletter.Screen {
 
     private val expire = Runnable { offer = null; render() }
 
-    internal fun showOffer(text: String, undo: Undo?) {
+    internal fun showOffer(text: String, undo: Undo?, fromNotice: Boolean = false) {
         status = null
-        offer = Offer(text, undo)
+        offer = Offer(text, undo, fromNotice)
         if (undo != null) lastUndo = undo
         main.removeCallbacks(expire)
         main.postDelayed(expire, OFFER_MS)

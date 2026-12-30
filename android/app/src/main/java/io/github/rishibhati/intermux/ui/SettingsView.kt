@@ -205,7 +205,7 @@ object SettingsView {
                 if (a.lockdown()) {
                     "\"Block connections without VPN\" is on, so Android gives a connection to the apps you route and to no other app. Without any routes the whole phone is cut off. Turn it off in the VPN settings if your other apps need the internet."
                 } else {
-                    "If you make InterMux the Always-on VPN, leave \"Block connections without VPN\" off. With it on, every app that you have not routed has no connection at all, and without any routes the whole phone is cut off."
+                    "Turn on Always-on VPN for InterMux if you want Android to restart its VPN reliably after a phone restart. Leave \"Block connections without VPN\" off: with it on, every app that you have not routed has no connection at all, and without any routes the whole phone is cut off."
                 },
                 12.5f, 450, Tone.MUTED,
             ))

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import io.github.rishibhati.intermux.AppLog
 import io.github.rishibhati.intermux.bridge.Bridge
+import io.github.rishibhati.intermux.ui.Snap
 import io.github.rishibhati.intermux.vpn.VpnConsent
 import java.io.File
 import java.util.concurrent.Executors
@@ -49,13 +50,13 @@ class WidgetUpdater(private val context: Context, private val bridge: Bridge) {
         try {
             if (lastDefault == null) lastDefault = WidgetStore.load(context)?.defaultLane
             val json = snapshot() ?: return
+            Snap.parse(json).defaultLane()?.let { lastDefault = it.name }
             val next = WidgetModel.build(
                 json,
                 consentMissing = VpnConsent.missing(context),
                 ratesOn = WidgetPrefs.liveRates(context),
                 rememberedDefault = lastDefault,
             )
-            next.defaultLane?.let { lastDefault = it }
             val old = model
             model = next
             if (!force && next == old) return

@@ -742,10 +742,16 @@ object NewsRules {
         else -> null
     }
 
-    /** What to say when Cancel has answered. */
-    fun cancelled(stage: Stage, cancelQueued: Boolean = false, cannotCancel: Boolean = false): String = when {
+    /** What to say when Cancel or Unsubscribe has answered. */
+    fun cancelled(
+        stage: Stage,
+        cancelQueued: Boolean = false,
+        cannotCancel: Boolean = false,
+        wasSubscribed: Boolean = false,
+    ): String = when {
         cannotCancel -> "InterMux couldn't cancel this sign-up. Use the unsubscribe link in any InterMux email."
         cancelQueued -> "Saved. InterMux will unsubscribe you when it can reach the server."
+        stage == Stage.OFF && wasSubscribed -> "You're unsubscribed."
         stage == Stage.OFF -> "Sign-up cancelled."
         stage == Stage.QUEUED || stage == Stage.BROWSER -> "Could not cancel. Try again."
         stage == Stage.SUBSCRIBED -> "It was already sent. To unsubscribe, use the link in any of our emails."

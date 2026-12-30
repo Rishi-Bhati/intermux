@@ -34,7 +34,7 @@ class Newsletter(private val context: Context) {
         fun newsAnswered(email: String, problem: String?)
 
         /** The answer to [cancel]. */
-        fun newsCancelled(cancelQueued: Boolean = false, cannotCancel: Boolean = false)
+        fun newsCancelled(cancelQueued: Boolean = false, cannotCancel: Boolean = false, wasSubscribed: Boolean = false)
     }
 
     private val prefs = context.getSharedPreferences("newsletter", Context.MODE_PRIVATE)
@@ -176,9 +176,10 @@ class Newsletter(private val context: Context) {
     /** Remembered at once; it takes effect when a request already under way has ended. */
     fun cancel() {
         if (cancelling) return
+        val wasSubscribed = stage == Stage.SUBSCRIBED
         unfinished.save(Unfinished.Cancel)
         board.cancel()
-        work({ update -> screen?.newsCancelled(update.cancelQueued, update.cannotCancel) }, ofCancel = true) { it.cancel() }
+        work({ update -> screen?.newsCancelled(update.cancelQueued, update.cannotCancel, wasSubscribed) }, ofCancel = true) { it.cancel() }
     }
 
     /** News about a sign-up under way: a confirmation, or a retry of one saved offline. */

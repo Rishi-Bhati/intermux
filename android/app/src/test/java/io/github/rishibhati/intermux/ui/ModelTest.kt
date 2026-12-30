@@ -127,6 +127,20 @@ class ModelTest {
         // Without a remembered one: a connected network that is not mobile data.
         assertEquals("eth0", noDefault.defaultLane(null)?.name)
         assertEquals("wlan0", snap.defaultLane("eth0")?.name)
+        // Wi-Fi came back while cellular was remembered from when Wi-Fi was away: prefer non-cellular.
+        val wifiAndCellUp = noDefault.copy(lanes = noDefault.lanes.map {
+            when (it.name) {
+                "eth0" -> it.copy(state = "down")
+                "rmnet0" -> it.copy(state = "up")
+                else -> it
+            }
+        })
+        assertEquals("wlan0", wifiAndCellUp.defaultLane("rmnet0")?.name)
+        // When only cellular is up, the remembered cellular lane still stands in.
+        val onlyCellUp = wifiAndCellUp.copy(lanes = wifiAndCellUp.lanes.map {
+            if (it.name == "wlan0") it.copy(state = "down") else it
+        })
+        assertEquals("rmnet0", onlyCellUp.defaultLane("rmnet0")?.name)
     }
 
     @Test
@@ -158,6 +172,16 @@ class ModelTest {
         // The engine restarted its counter.
         assertEquals(listOf(n(1), n(2)), t.take(listOf(n(1), n(2))))
         assertEquals(2L, t.last)
+    }
+
+    @Test
+    fun outdatedBackNoticeClearsWhenNoNetworkIsUp() {
+        val offline = snap.copy(lanes = snap.lanes.map { it.copy(state = "down", isDefault = false) })
+        val back = "Wi-Fi is back. Browser is routed through it again."
+        val gone = "Wi-Fi is gone. Browser paused until it returns."
+        assertFalse(Words.noticeOutdated(back, snap))
+        assertTrue(Words.noticeOutdated(back, offline))
+        assertFalse(Words.noticeOutdated(gone, offline))
     }
 
     @Test

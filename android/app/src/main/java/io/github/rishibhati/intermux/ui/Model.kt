@@ -125,8 +125,9 @@ data class Snap(
      */
     fun defaultLane(remembered: String?): Lane? =
         defaultLane()
-            ?: lanes.firstOrNull { it.name == remembered && it.up }
+            ?: lanes.firstOrNull { it.name == remembered && it.up && !it.cellular }
             ?: lanes.firstOrNull { it.up && !it.cellular }
+            ?: lanes.firstOrNull { it.name == remembered && it.up }
             ?: lanes.firstOrNull { it.up }
 
     /** What a lane is called: its `title`, else the Wi-Fi name, else the interface. */
@@ -402,6 +403,10 @@ object Words {
         "setup_engine" -> "InterMux is set up"
         else -> "Done"
     }
+
+    /** True when a notice says a network came back, but the snapshot has no connected network. */
+    fun noticeOutdated(text: String, snap: Snap): Boolean =
+        snap.lanes.none { it.up } && (text.contains(" is back") || text.contains("routed through it again"))
 }
 
 /**

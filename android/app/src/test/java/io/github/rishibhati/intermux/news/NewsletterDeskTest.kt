@@ -234,6 +234,7 @@ class NewsletterDeskTest {
         assertEquals(Stage.CONFIRM, desk.cancel().stage)
         assertNull(unfinished.get())
         assertEquals("Sign-up cancelled.", NewsRules.cancelled(Stage.OFF))
+        assertEquals("You're unsubscribed.", NewsRules.cancelled(Stage.OFF, wasSubscribed = true))
         assertTrue(NewsRules.cancelled(Stage.CONFIRM).startsWith("It was already sent."))
     }
 
