@@ -10,6 +10,7 @@ import com.bydel.client.BydelHttpResponse
 import com.bydel.client.BydelStorage
 import com.bydel.client.HttpMethod
 import com.bydel.client.MemoryStorage
+import com.bydel.client.ProjectConfig
 import com.bydel.client.PromptState
 import com.bydel.client.SubscribeParams
 import com.bydel.client.SubscribeResult
@@ -139,6 +140,17 @@ class NewsletterDesk(
 
     init {
         healFutureClocks()
+        // Preserve rule E across upgrades from builds that did not yet record `signed_up_once`.
+        if (!signedUpOnce() && (
+                client.state() == PromptState.PENDING ||
+                    client.state() == PromptState.SUBSCRIBED ||
+                    hasQueuedSubscribe() ||
+                    saved().optBoolean("challenge_pending") ||
+                    pendingUnsubscribe() != null
+                )
+        ) {
+            setSignedUpOnce(true)
+        }
         // Cancelled just before the app was closed: handle offline cancels right away; a server
         // unsubscribe runs from [start] so construction never touches the network.
         if (unfinished.get() == Unfinished.Cancel && pendingUnsubscribe() == null && unsubscribeToken() == null) cancel()
@@ -158,12 +170,22 @@ class NewsletterDesk(
             // Only an answer to the user's own tap may open the browser, not a sign-up sent at the start.
             openUrl = { if (interrupted == null) open(it) },
             http = SafeBydelHttp(http),
+            clock = { clock() * 1000L },
         ),
     )
 
     private fun meta(): JSONObject = try { JSONObject(metaStore.get() ?: "{}") } catch (e: Exception) { JSONObject() }
 
     private fun saveMeta(obj: JSONObject) = metaStore.set(obj.toString())
+
+    private fun signedUpOnce(): Boolean = meta().optBoolean("signed_up_once", false)
+
+    private fun setSignedUpOnce(value: Boolean) {
+        val m = meta()
+        if (m.optBoolean("signed_up_once", false) == value) return
+        m.put("signed_up_once", value)
+        saveMeta(m)
+    }
 
     private fun tokenTag(): String? {
         val m = meta()
@@ -270,13 +292,33 @@ class NewsletterDesk(
         return active == null || active == pending.token
     }
 
+    private fun mayOfferWith(config: ProjectConfig?): Boolean {
+        val s = saved()
+        val askCount = s.optInt("ask_count", 0)
+        val firstSeenAt = s.optString("first_seen_at", "").takeIf { !s.isNull("first_seen_at") && it.isNotEmpty() }
+            ?.let { parseIsoUnix(it) }
+        val deferredAt = s.optString("deferred_at", "").takeIf { !s.isNull("deferred_at") && it.isNotEmpty() }
+            ?.let { parseIsoUnix(it) }
+        return mayOffer(
+            state = client.state(),
+            askCount = askCount,
+            firstSeenAt = firstSeenAt,
+            deferredAt = deferredAt,
+            signedUpOnce = signedUpOnce(),
+            config = config,
+            nowSecs = clock(),
+        )
+    }
+
     fun update(error: String? = null, cancelQueued: Boolean = false, cannotCancel: Boolean = false): NewsUpdate {
+        val currentStage = stage()
         val unsubscribing = pendingIsForActive()
         val hasToken = !unsubscribing && unsubscribeToken() != null
+        val cfg = client.config()
         // Without the list's settings nobody knows whether sign-up is open, so don't ask.
         return NewsUpdate(
-            stage = stage(),
-            mayAsk = client.config() != null && client.prompt.shouldAsk(true),
+            stage = currentStage,
+            mayAsk = currentStage == Stage.OFF && cfg != null && mayOfferWith(cfg),
             error = error,
             cancelQueued = cancelQueued,
             cannotCancel = cannotCancel,
@@ -334,9 +376,12 @@ class NewsletterDesk(
         return update()
     }
 
-    /** Not signed up and not to be asked: the server has nothing to tell. */
-    private fun pointless(): Boolean = stage() == Stage.OFF && pendingUnsubscribe() == null &&
-        (client.state() == PromptState.NEVER || client.config()?.project?.publicSignup == true && !client.prompt.shouldAsk(true))
+    /** Not signed up and no card can come right now: the server has nothing to tell. */
+    private fun pointless(): Boolean {
+        if (stage() != Stage.OFF || pendingUnsubscribe() != null) return false
+        val cfg = client.config()?.takeIf { it.project.publicSignup }
+        return !mayOfferWith(cfg)
+    }
 
     fun shown(): NewsUpdate { client.prompt.shown(); return update() }
 
@@ -375,6 +420,12 @@ class NewsletterDesk(
                 }
             }
         }
+        // Durable flag for rule E: saved before sending so offline queueing, crashes, cancels,
+        // unsubscribes, or later refusals never bring the card back. Reverted only if refused
+        // immediately while the form is open.
+        val hadSignedUpOnce = signedUpOnce()
+        if (!hadSignedUpOnce) setSignedUpOnce(true)
+        val fromRestart = interrupted != null
         dropWaiting(clearChallenge = false)
         when (val result = client.prompt.subscribe(SubscribeParams(email = wish.email, name = wish.name.ifEmpty { null }))) {
             is SubscribeResult.Success -> {
@@ -383,8 +434,14 @@ class NewsletterDesk(
             }
             SubscribeResult.Queued -> update()
             // The client has opened the page itself, and only if it is the project's own.
-            is SubscribeResult.ChallengeRequired -> update(if (result.challengeUrl == null) NewsRules.explain("") else null)
-            is SubscribeResult.Error -> update(NewsRules.explain(result.error))
+            is SubscribeResult.ChallengeRequired -> {
+                if (result.challengeUrl == null && !fromRestart && !hadSignedUpOnce) setSignedUpOnce(false)
+                update(if (result.challengeUrl == null) NewsRules.explain("") else null)
+            }
+            is SubscribeResult.Error -> {
+                if (!fromRestart && !hadSignedUpOnce) setSignedUpOnce(false)
+                update(NewsRules.explain(result.error))
+            }
         }
     } finally {
         // Accepted, refused, or in the client's own queue.
@@ -613,6 +670,46 @@ class NewsletterDesk(
         const val UNSUB_MIN_DELAY_SECS = 60L
         const val UNSUB_MAX_DELAY_SECS = 24L * 60L * 60L
         const val UNSUB_MAX_AGE_SECS = 30L * 24L * 60L * 60L
+        const val REMIND_AFTER = 3L * 24L * 60L * 60L
+        const val MAX_ASKS = 2
+
+        /**
+         * Single source of truth for whether a newsletter card may be offered now.
+         *
+         * Pass `config = null` only when asking whether a `/v1/config` refresh could lead to an
+         * offer (before the first fetch or while cached as closed).
+         */
+        fun mayOffer(
+            state: PromptState,
+            askCount: Int,
+            firstSeenAt: Long?,
+            deferredAt: Long?,
+            signedUpOnce: Boolean,
+            config: ProjectConfig?,
+            nowSecs: Long,
+        ): Boolean {
+            if (signedUpOnce) return false
+            if (state != PromptState.NOT_ASKED && state != PromptState.LATER) return false
+            if (askCount >= MAX_ASKS) return false
+            if (config != null) {
+                if (!config.project.publicSignup) return false
+                val maxAsks = config.promptPolicy.maxAsks
+                if (maxAsks <= 0L || askCount.toLong() >= maxAsks) return false
+            }
+            return when (state) {
+                PromptState.NOT_ASKED -> {
+                    val waitDays = config?.promptPolicy?.firstAskAfterDays ?: 0L
+                    if (waitDays <= 0L) {
+                        true
+                    } else {
+                        firstSeenAt != null && nowSecs >= firstSeenAt && (nowSecs - firstSeenAt) / 86_400L >= waitDays
+                    }
+                }
+                PromptState.LATER ->
+                    deferredAt != null && nowSecs >= deferredAt && (nowSecs - deferredAt) >= REMIND_AFTER
+                PromptState.NEVER, PromptState.PENDING, PromptState.SUBSCRIBED -> false
+            }
+        }
 
         fun buildChannel(version: String): BuildChannel =
             if (version.contains("-beta") || version.contains("-rc") || version.contains("-alpha")) {
@@ -682,12 +779,12 @@ object NewsRules {
     /** The app asks from this opening on, never on the first ones. */
     const val FIRST_OPEN = 3
 
-    /** "3.0" for 3.0.0-beta.2: the app asks at most once per such release. */
-    fun release(version: String): String = version.split('.', '-', '+').take(2).joinToString(".")
+    /** Status line shown after "Maybe later" (first or second time) or "Don't ask again". */
+    const val DISMISSED_STATUS = "You can subscribe any time in Settings."
 
-    /** InterMux has shown what it does, and this release has not asked yet. */
-    fun ready(opens: Int, routed: Boolean, stage: Stage, asked: String?, version: String): Boolean =
-        opens >= FIRST_OPEN && routed && stage == Stage.OFF && asked != release(version)
+    /** InterMux has shown what it does, and no sign-up is in progress. */
+    fun ready(opens: Int, routed: Boolean, stage: Stage): Boolean =
+        opens >= FIRST_OPEN && routed && stage == Stage.OFF
 
     /** The routes page is free of anything else that wants attention, including an update notice. */
     fun quiet(onRoutes: Boolean, busy: Boolean, updateNotice: Boolean): Boolean =

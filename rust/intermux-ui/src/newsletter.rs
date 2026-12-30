@@ -12,8 +12,8 @@
 use crate::model::{Page, RouteStatus, State};
 use crate::private_file::PrivateFile;
 use bydel_client::{
-    BuildChannel, Bydel, HttpClient, HttpError, HttpRequest, HttpResponse, Method, PromptState,
-    Storage, SubscribeNext, SubscribeParams, SubscribeResult,
+    BuildChannel, Bydel, HttpClient, HttpError, HttpRequest, HttpResponse, Method, ProjectConfig,
+    PromptState, Storage, SubscribeNext, SubscribeParams, SubscribeResult,
 };
 use rune::{AppHandle, TextEdit};
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,10 @@ pub const PRIVACY_URL: &str = "https://intermux.me/privacy";
 
 /// The window asks from this opening on, never on the first ones.
 pub const FIRST_OPEN: u32 = 3;
+/// Wait before showing the second (and final) newsletter card after "Maybe later" (3 days).
+pub const REMIND_AFTER: i64 = 3 * 24 * 60 * 60;
+/// At most two cards in total: the first ask and one reminder.
+const MAX_ASKS: u64 = 2;
 /// How often the window may look up how a sign-up is going.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 /// How often an unsent sign-up looks for its next retry while nobody comes back to the window; the
@@ -192,13 +196,55 @@ pub struct Update {
     pub unsubscribing: bool,
 }
 
-/// "3.0" for 3.0.0-beta.2: the window asks at most once per such release.
-pub fn release(version: &str) -> String {
-    version
-        .split(['.', '-', '+'])
-        .take(2)
-        .collect::<Vec<_>>()
-        .join(".")
+/// Single source of truth for whether a newsletter card may be offered now.
+///
+/// Pass `config = None` only when asking whether a `/v1/config` refresh could lead to an offer
+/// (before the first fetch or while cached as closed).
+fn may_offer(
+    state: PromptState,
+    ask_count: u64,
+    first_seen_at: Option<i64>,
+    deferred_at: Option<i64>,
+    signed_up_once: bool,
+    config: Option<&ProjectConfig>,
+    now: i64,
+) -> bool {
+    if signed_up_once {
+        return false;
+    }
+    if !matches!(state, PromptState::NotAsked | PromptState::Later) {
+        return false;
+    }
+    if ask_count >= MAX_ASKS {
+        return false;
+    }
+    if let Some(cfg) = config {
+        if !cfg.project.public_signup {
+            return false;
+        }
+        let max_asks = cfg.prompt_policy.max_asks.max(0) as u64;
+        if max_asks == 0 || ask_count >= max_asks {
+            return false;
+        }
+    }
+    match state {
+        PromptState::NotAsked => {
+            let wait_days = config
+                .map(|c| c.prompt_policy.first_ask_after_days)
+                .unwrap_or(0);
+            if wait_days <= 0 {
+                true
+            } else {
+                first_seen_at.is_some_and(|seen| {
+                    now >= seen && now.saturating_sub(seen) / 86_400 >= wait_days
+                })
+            }
+        }
+        PromptState::Later => {
+            deferred_at.is_some_and(|at| now >= at && now.saturating_sub(at) >= REMIND_AFTER)
+        }
+        PromptState::Never | PromptState::Pending | PromptState::Subscribed => false,
+    }
 }
 
 fn build_channel(version: &str) -> BuildChannel {
@@ -227,6 +273,7 @@ pub fn plausible_email(text: &str) -> bool {
 
 const SUBSCRIBED: &str = "You're subscribed to InterMux news.";
 const BROWSER_STEP: &str = "One more step: finish signing up in your browser.";
+const DISMISSED_STATUS: &str = "You can subscribe any time in Settings.";
 const CANNOT_CANCEL: &str =
     "InterMux couldn't cancel this sign-up. Use the unsubscribe link in any InterMux email.";
 
@@ -473,6 +520,8 @@ struct Meta {
     token_tag: Option<String>,
     #[serde(default)]
     pending_unsubscribe: Option<PendingUnsubscribe>,
+    #[serde(default)]
+    signed_up_once: bool,
 }
 
 enum UnsubOutcome {
@@ -504,6 +553,7 @@ impl Storage for PrivateFile {
 /// Bydel's client with the file it keeps, used from one thread.
 struct Desk {
     url: String,
+    version: String,
     storage: Arc<dyn Storage>,
     http: Arc<dyn HttpClient>,
     client: Bydel,
@@ -540,9 +590,30 @@ impl Desk {
         meta_store: Arc<dyn Storage>,
         clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     ) -> Self {
+        Self::with_version(
+            url,
+            crate::cli::VERSION,
+            storage,
+            http,
+            intents,
+            meta_store,
+            clock,
+        )
+    }
+
+    fn with_version(
+        url: &str,
+        version: &str,
+        storage: Arc<dyn Storage>,
+        http: Arc<dyn HttpClient>,
+        intents: Arc<Intents>,
+        meta_store: Arc<dyn Storage>,
+        clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    ) -> Self {
         let mut desk = Self {
             url: url.into(),
-            client: Self::client(url, &storage, &http),
+            version: version.into(),
+            client: Self::client(url, version, &storage, &http, &clock),
             storage,
             http,
             intents,
@@ -551,13 +622,26 @@ impl Desk {
             check_page: None,
         };
         desk.heal_future_clocks();
+        // Preserve rule E across upgrades from builds that did not yet record `signed_up_once`.
+        if !desk.meta().signed_up_once
+            && (matches!(
+                desk.client.state(),
+                PromptState::Pending | PromptState::Subscribed
+            ) || desk.has_queued_subscribe()
+                || desk.saved()["challenge_pending"] == true
+                || desk.pending_unsubscribe().is_some())
+        {
+            let mut m = desk.meta();
+            m.signed_up_once = true;
+            desk.save_meta(&m);
+        }
         match desk.intents.waiting() {
             // Left from the last run. When no token needs the server, finish it before anything
             // else is sent; a pending server unsubscribe is handled by `serve`.
             Some(Intent::Cancel)
                 if desk.pending_unsubscribe().is_none() && desk.unsubscribe_token().is_none() =>
             {
-                desk.act();
+                desk.act(true);
             }
             Some(Intent::Cancel) | Some(Intent::Subscribe { .. }) => {}
             None => {
@@ -572,19 +656,27 @@ impl Desk {
         desk
     }
 
-    fn client(url: &str, storage: &Arc<dyn Storage>, http: &Arc<dyn HttpClient>) -> Bydel {
+    fn client(
+        url: &str,
+        version: &str,
+        storage: &Arc<dyn Storage>,
+        http: &Arc<dyn HttpClient>,
+        clock: &Arc<dyn Fn() -> i64 + Send + Sync>,
+    ) -> Bydel {
         // `Desk` and its `HttpClient` stay on the single newsletter thread.
         #[allow(clippy::arc_with_non_send_sync)]
         let safe_http: Arc<dyn HttpClient> = Arc::new(SafeHttp(Arc::clone(http)));
+        let clk = Arc::clone(clock);
         Bydel::builder()
             .project_url(url)
             .platform(if cfg!(windows) { "windows" } else { "linux" })
-            .version(crate::cli::VERSION)
-            .build_channel(build_channel(crate::cli::VERSION))
+            .version(version)
+            .build_channel(build_channel(version))
             // No usage events: the server hears from this copy only about a sign-up.
             .events(false)
             .shared_storage(Arc::clone(storage))
             .shared_http(safe_http)
+            .clock(move || clk().saturating_mul(1000))
             .build()
     }
 
@@ -649,7 +741,13 @@ impl Desk {
         }
         if changed {
             self.storage.set(&saved.to_string());
-            self.client = Self::client(&self.url, &self.storage, &self.http);
+            self.client = Self::client(
+                &self.url,
+                &self.version,
+                &self.storage,
+                &self.http,
+                &self.clock,
+            );
         }
     }
 
@@ -688,18 +786,31 @@ impl Desk {
         }
     }
 
-    /// Whether anything can come of a refresh. Without a sign-up that is an offer: not when the
-    /// list is open and the rules still say no, and never after "Don't ask again".
+    fn may_offer_with(&self, config: Option<&ProjectConfig>) -> bool {
+        let saved = self.saved();
+        let ask_count = saved["ask_count"].as_u64().unwrap_or(0);
+        let first_seen_at = saved["first_seen_at"].as_str().and_then(parse_iso_unix);
+        let deferred_at = saved["deferred_at"].as_str().and_then(parse_iso_unix);
+        may_offer(
+            self.client.state(),
+            ask_count,
+            first_seen_at,
+            deferred_at,
+            self.meta().signed_up_once,
+            config,
+            (self.clock)(),
+        )
+    }
+
+    /// Whether anything can come of a refresh. Without a sign-up that is an offer: no request
+    /// while no card can appear (before 3 days, after 2 asks, after "Don't ask again", or after
+    /// any sign-up).
     fn worth_a_refresh(&mut self) -> bool {
         if self.stage() != Stage::Off || self.pending_unsubscribe().is_some() {
             return true;
         }
-        let open = self
-            .client
-            .config()
-            .map(|config| config.project.public_signup);
-        self.client.state() != PromptState::Never
-            && (open != Some(true) || self.client.prompt().should_ask(true))
+        let config = self.client.config().filter(|cfg| cfg.project.public_signup);
+        self.may_offer_with(config)
     }
 
     /// True only when a waiting `pending_unsubscribe` belongs to the active sign-up (not a newer
@@ -723,7 +834,7 @@ impl Desk {
         // Without the list's settings nobody knows whether sign-up is open, so don't ask.
         let may_ask = stage == Stage::Off
             && self.client.config().is_some()
-            && self.client.prompt().should_ask(true);
+            && self.may_offer_with(self.client.config());
         let unsubscribing = self.pending_is_for_active();
         let has_token = !unsubscribing && self.unsubscribe_token().is_some();
         Update {
@@ -757,10 +868,10 @@ impl Desk {
 
     /// Does what the user asked for last. It is forgotten once that is done, refused, or in the
     /// client's own queue (except an unsubscribe waiting for the server).
-    fn act(&mut self) -> Option<Answer> {
+    fn act(&mut self, from_restart: bool) -> Option<Answer> {
         let intent = self.intents.waiting()?;
         let (answer, keep) = match &intent {
-            Intent::Subscribe { email, name } => (self.subscribe(email, name), false),
+            Intent::Subscribe { email, name } => (self.subscribe(email, name, from_restart), false),
             Intent::Cancel => self.cancel(),
         };
         if !keep {
@@ -769,7 +880,7 @@ impl Desk {
         Some(answer)
     }
 
-    fn subscribe(&mut self, email: &str, name: &str) -> Answer {
+    fn subscribe(&mut self, email: &str, name: &str, from_restart: bool) -> Answer {
         let tag = address_tag(self.client.install_id(), email);
         let mut meta = self.meta();
         if let Some(pending) = meta.pending_unsubscribe.clone() {
@@ -803,6 +914,15 @@ impl Desk {
                 }
             }
         }
+        // Durable flag for rule E: saved before sending so offline queueing, crashes, cancels,
+        // unsubscribes, or later refusals never bring the card back. Reverted only if refused
+        // immediately while the form is open.
+        let mut m = self.meta();
+        let had_signed_up_once = m.signed_up_once;
+        if !had_signed_up_once {
+            m.signed_up_once = true;
+            self.save_meta(&m);
+        }
         let mut params = SubscribeParams::new(email);
         if !name.is_empty() {
             params = params.with_name(name);
@@ -829,8 +949,22 @@ impl Desk {
             }
             SubscribeResult::ChallengeRequired {
                 challenge_url: None,
-            } => Answer::Refused(explain("")),
-            SubscribeResult::Error { error, .. } => Answer::Refused(explain(&error)),
+            } => {
+                if !from_restart && !had_signed_up_once {
+                    let mut m = self.meta();
+                    m.signed_up_once = false;
+                    self.save_meta(&m);
+                }
+                Answer::Refused(explain(""))
+            }
+            SubscribeResult::Error { error, .. } => {
+                if !from_restart && !had_signed_up_once {
+                    let mut m = self.meta();
+                    m.signed_up_once = false;
+                    self.save_meta(&m);
+                }
+                Answer::Refused(explain(&error))
+            }
         }
     }
 
@@ -839,7 +973,13 @@ impl Desk {
         let mut saved = self.saved();
         change(&mut saved);
         self.storage.set(&saved.to_string());
-        self.client = Self::client(&self.url, &self.storage, &self.http);
+        self.client = Self::client(
+            &self.url,
+            &self.version,
+            &self.storage,
+            &self.http,
+            &self.clock,
+        );
     }
 
     /// Sends `POST /v1/unsubscribe` with the sign-up token.
@@ -1071,7 +1211,8 @@ impl Desk {
                 {
                     answer = self.flush_unsubscribe(false);
                 } else {
-                    answer = self.act();
+                    let from_restart = matches!(command, Command::Refresh { .. });
+                    answer = self.act(from_restart);
                 }
             }
             Command::Act => {
@@ -1384,12 +1525,9 @@ impl State {
         }
     }
 
-    /// InterMux has shown what it does, and this release has not asked yet.
+    /// InterMux has shown what it does, and no sign-up is in progress.
     fn newsletter_ready(&self) -> bool {
-        self.memory.opens >= FIRST_OPEN
-            && self.memory.routed
-            && self.newsletter.stage == Stage::Off
-            && self.memory.newsletter_asked.as_deref() != Some(&release(crate::cli::VERSION))
+        self.memory.opens >= FIRST_OPEN && self.memory.routed && self.newsletter.stage == Stage::Off
     }
 
     /// Nothing else wants the user's attention.
@@ -1425,8 +1563,6 @@ impl State {
         }
         if self.newsletter.may_ask {
             self.newsletter.card = true;
-            self.memory.newsletter_asked = Some(release(crate::cli::VERSION));
-            self.remember_later();
             self.newsletter_send(Command::Shown);
         } else if !self.newsletter.asked_server {
             // Is the list open? The answer counts the next time the page appears.
@@ -1527,7 +1663,7 @@ impl State {
         self.newsletter.error = None;
         self.newsletter.may_ask = false;
         self.newsletter_send(command);
-        self.status = Some(("OK. You can sign up any time in Settings.".into(), false));
+        self.status = Some((DISMISSED_STATUS.into(), false));
     }
 
     pub fn newsletter_later(&mut self) {
@@ -1727,7 +1863,8 @@ mod tests {
         (desk, server)
     }
 
-    fn desk_full(
+    fn desk_full_version(
+        version: &str,
         storage: &MemoryStorage,
         intents: &Arc<Intents>,
         meta: &MemoryStorage,
@@ -1735,8 +1872,9 @@ mod tests {
     ) -> (Desk, Arc<Server>) {
         let server = Arc::new(Server::default());
         let clk = Arc::clone(&clock);
-        let desk = Desk::with_meta(
+        let desk = Desk::with_version(
             PROJECT_URL,
+            version,
             Arc::new(storage.clone()),
             server.clone(),
             Arc::clone(intents),
@@ -1744,6 +1882,15 @@ mod tests {
             Arc::new(move || *clk.lock().unwrap()),
         );
         (desk, server)
+    }
+
+    fn desk_full(
+        storage: &MemoryStorage,
+        intents: &Arc<Intents>,
+        meta: &MemoryStorage,
+        clock: Arc<Mutex<i64>>,
+    ) -> (Desk, Arc<Server>) {
+        desk_full_version(crate::cli::VERSION, storage, intents, meta, clock)
     }
 
     fn you() -> Intent {
@@ -1779,13 +1926,6 @@ mod tests {
             |_| {},
         );
         reports.into_inner().unwrap()
-    }
-
-    #[test]
-    fn a_release_is_its_first_two_numbers() {
-        assert_eq!(release("3.0.0-beta.2.1"), "3.0");
-        assert_eq!(release("3.1"), "3.1");
-        assert_eq!(release("4.0.2+a3"), "4.0");
     }
 
     #[test]
@@ -2368,12 +2508,16 @@ mod tests {
         state.newsletter_later();
         assert!(!state.newsletter.card);
         assert_eq!(sent.try_iter().collect::<Vec<_>>(), [Command::Later]);
-        // Not again in this release, whatever the rules say.
+        // Until the desk says another offer is due, revisiting Routes does not show the card.
         state.status = None;
-        state.newsletter.may_ask = true;
         state.change_page(Page::Settings);
         state.change_page(Page::Routes);
         assert!(!state.newsletter.card);
+        // Once the reminder is due (3 days later), revisiting Routes shows the card again.
+        state.newsletter.may_ask = true;
+        state.change_page(Page::Settings);
+        state.change_page(Page::Routes);
+        assert!(state.newsletter.card);
     }
 
     #[test]
@@ -2421,10 +2565,6 @@ mod tests {
             assert!(state.updates.notice().is_some());
             state.newsletter_snapshot(Instant::now());
             assert!(!state.newsletter.card, "waits while notice is showing");
-            assert!(
-                state.memory.newsletter_asked.is_none(),
-                "waiting does not count as a showing"
-            );
             assert_eq!(sent.try_iter().count(), 0);
 
             dismiss(&mut state);
@@ -2432,7 +2572,6 @@ mod tests {
             state.change_page(Page::Settings);
             state.change_page(Page::Routes);
             assert!(state.newsletter.card, "appears once the notice is gone");
-            assert!(state.memory.newsletter_asked.is_some());
             assert_eq!(sent.try_iter().collect::<Vec<_>>(), [Command::Shown]);
         }
     }
@@ -3288,6 +3427,7 @@ mod tests {
                     next_at: now + 10 * 86_400,
                     attempts: 2,
                 }),
+                signed_up_once: false,
             })
             .unwrap(),
         );
@@ -3527,5 +3667,439 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(state.status, Some(("Sign-up cancelled.".into(), false)));
+    }
+
+    #[test]
+    fn ask_flow_1_later_reminds_once_after_three_days_then_never() {
+        let storage = MemoryStorage::new();
+        let meta = MemoryStorage::new();
+        let intents = Arc::<Intents>::default();
+        let t0 = 1_700_000_000i64;
+        let clock = Arc::new(Mutex::new(t0));
+        let open = || {
+            json!({
+                "ok": true,
+                "project": {"public_signup": true},
+                "prompt_policy": {"first_ask_after_days": 0, "reask_after_days": 30, "max_asks": 2}
+            })
+        };
+
+        let (mut desk, server) =
+            desk_full_version("3.0.0", &storage, &intents, &meta, Arc::clone(&clock));
+        server.say(200, open());
+        assert!(desk.run(Command::Refresh { force: false }).may_ask);
+        desk.run(Command::Shown);
+        assert!(!desk.run(Command::Later).may_ask);
+
+        // Clock set backwards must neither crash nor show the card early.
+        *clock.lock().unwrap() = t0 - 10 * 86_400;
+        let (mut back, server) =
+            desk_full_version("3.0.0", &storage, &intents, &meta, Arc::clone(&clock));
+        assert!(!back.update(None).may_ask);
+        assert!(!back.run(Command::Refresh { force: false }).may_ask);
+        assert!(server.paths().is_empty());
+
+        // 2 days 23 hours later: no card and no request.
+        *clock.lock().unwrap() = t0 + 2 * 86_400 + 23 * 3600;
+        let (mut early, server) =
+            desk_full_version("3.0.0", &storage, &intents, &meta, Arc::clone(&clock));
+        assert!(!early.update(None).may_ask);
+        assert!(!early.run(Command::Refresh { force: false }).may_ask);
+        assert!(server.paths().is_empty());
+
+        // 3 days later: reminder card appears (even though server policy says 30 days).
+        *clock.lock().unwrap() = t0 + REMIND_AFTER;
+        let (mut due, _server) =
+            desk_full_version("3.0.0", &storage, &intents, &meta, Arc::clone(&clock));
+        assert!(due.update(None).may_ask);
+        due.run(Command::Shown);
+        assert!(!due.run(Command::Later).may_ask);
+
+        // 1 year later, both on 3.0.0 and on a new version 3.1.0: never again, no request.
+        *clock.lock().unwrap() = t0 + 365 * 86_400;
+        for version in ["3.0.0", "3.1.0"] {
+            let (mut later_desk, server) =
+                desk_full_version(version, &storage, &intents, &meta, Arc::clone(&clock));
+            assert!(!later_desk.update(None).may_ask, "{version}");
+            assert!(
+                !later_desk.run(Command::Refresh { force: false }).may_ask,
+                "{version}"
+            );
+            assert!(server.paths().is_empty(), "{version}");
+        }
+    }
+
+    #[test]
+    fn ask_flow_2_card_left_open_on_close_counts_as_later_then_never() {
+        let storage = MemoryStorage::new();
+        let meta = MemoryStorage::new();
+        let intents = Arc::<Intents>::default();
+        let t0 = 1_700_000_000i64;
+        let clock = Arc::new(Mutex::new(t0));
+        let open = || json!({"ok": true, "project": {"public_signup": true}});
+
+        // First card shown, then closed without answering.
+        let (mut desk, server) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+        server.say(200, open());
+        assert!(desk.run(Command::Refresh { force: false }).may_ask);
+        desk.run(Command::Shown);
+        drop(desk);
+
+        // Restart records it as Maybe later; 2d 23h later: no card, no request.
+        let (mut restarted, _) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+        assert_eq!(restarted.client.state(), PromptState::Later);
+        assert!(!restarted.update(None).may_ask);
+        *clock.lock().unwrap() = t0 + 2 * 86_400 + 23 * 3600;
+        let (mut early, server) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+        assert!(!early.run(Command::Refresh { force: false }).may_ask);
+        assert!(server.paths().is_empty());
+
+        // 3 days later: second card appears, left open and closed without answering.
+        *clock.lock().unwrap() = t0 + REMIND_AFTER;
+        let (mut second, _) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+        assert!(second.update(None).may_ask);
+        second.run(Command::Shown);
+        drop(second);
+
+        // Never again after the second card was left open (check at +3d and +1y).
+        for advance in [REMIND_AFTER, 365 * 86_400] {
+            *clock.lock().unwrap() = t0 + REMIND_AFTER + advance;
+            let (mut after, server) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+            assert!(!after.update(None).may_ask);
+            assert!(!after.run(Command::Refresh { force: false }).may_ask);
+            assert!(server.paths().is_empty());
+        }
+    }
+
+    #[test]
+    fn ask_flow_3_dont_ask_again_at_first_and_second_card_is_final() {
+        let open = || json!({"ok": true, "project": {"public_signup": true}});
+
+        // Case A: "Don't ask again" at the first card.
+        let storage = MemoryStorage::new();
+        let meta = MemoryStorage::new();
+        let intents = Arc::<Intents>::default();
+        let t0 = 1_700_000_000i64;
+        let clock = Arc::new(Mutex::new(t0));
+        let (mut desk, server) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+        server.say(200, open());
+        assert!(desk.run(Command::Refresh { force: false }).may_ask);
+        desk.run(Command::Shown);
+        assert!(!desk.run(Command::Never).may_ask);
+        *clock.lock().unwrap() = t0 + 365 * 86_400;
+        let (mut after, server) =
+            desk_full_version("3.1.0", &storage, &intents, &meta, Arc::clone(&clock));
+        assert!(!after.update(None).may_ask);
+        assert!(!after.run(Command::Refresh { force: false }).may_ask);
+        assert!(server.paths().is_empty());
+
+        // Case B: "Don't ask again" at the second card.
+        let storage = MemoryStorage::new();
+        let meta = MemoryStorage::new();
+        let intents = Arc::<Intents>::default();
+        let clock = Arc::new(Mutex::new(t0));
+        let (mut desk, server) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+        server.say(200, open());
+        assert!(desk.run(Command::Refresh { force: false }).may_ask);
+        desk.run(Command::Shown);
+        desk.run(Command::Later);
+        *clock.lock().unwrap() = t0 + REMIND_AFTER;
+        let (mut second, _) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+        assert!(second.update(None).may_ask);
+        second.run(Command::Shown);
+        assert!(!second.run(Command::Never).may_ask);
+        *clock.lock().unwrap() = t0 + 365 * 86_400;
+        let (mut after, server) =
+            desk_full_version("3.1.0", &storage, &intents, &meta, Arc::clone(&clock));
+        assert!(!after.update(None).may_ask);
+        assert!(!after.run(Command::Refresh { force: false }).may_ask);
+        assert!(server.paths().is_empty());
+    }
+
+    #[test]
+    fn ask_flow_4_subscribe_from_card_or_settings_never_asks_again() {
+        let open = || json!({"ok": true, "project": {"public_signup": true}});
+
+        for from_card in [true, false] {
+            for ending in [
+                "confirmed",
+                "cancelled",
+                "unsubscribed",
+                "expired",
+                "later_refused",
+            ] {
+                let storage = MemoryStorage::new();
+                let meta = MemoryStorage::new();
+                let intents = Arc::<Intents>::default();
+                let t0 = 1_700_000_000i64;
+                let clock = Arc::new(Mutex::new(t0));
+                let (mut desk, server) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+                if from_card {
+                    server.say(200, open());
+                    assert!(desk.run(Command::Refresh { force: false }).may_ask);
+                    desk.run(Command::Shown);
+                }
+
+                match ending {
+                    "confirmed" => {
+                        server.say(
+                            200,
+                            json!({"ok": true, "next": "done", "signup_token": "t1"}),
+                        );
+                        assert_eq!(subscribe(&mut desk).stage, Stage::Subscribed);
+                    }
+                    "cancelled" => {
+                        server.say(
+                            200,
+                            json!({"ok": true, "next": "check_email", "signup_token": "t2"}),
+                        );
+                        assert_eq!(subscribe(&mut desk).stage, Stage::Confirm);
+                        server.say(200, json!({"ok": true}));
+                        assert_eq!(act(&mut desk, &Intent::Cancel).stage, Stage::Off);
+                    }
+                    "unsubscribed" => {
+                        server.say(
+                            200,
+                            json!({"ok": true, "next": "done", "signup_token": "t3"}),
+                        );
+                        assert_eq!(subscribe(&mut desk).stage, Stage::Subscribed);
+                        server.say(200, json!({"ok": true}));
+                        assert_eq!(act(&mut desk, &Intent::Cancel).stage, Stage::Off);
+                    }
+                    "expired" => {
+                        server.say(
+                            200,
+                            json!({"ok": true, "next": "check_email", "signup_token": "t4"}),
+                        );
+                        assert_eq!(subscribe(&mut desk).stage, Stage::Confirm);
+                        server.say(200, open());
+                        server.say(200, json!({"ok": true, "state": "not_asked"}));
+                        assert_eq!(desk.run(Command::Refresh { force: true }).stage, Stage::Off);
+                    }
+                    "later_refused" => {
+                        // Queued offline first, then refused on a later sync.
+                        assert_eq!(subscribe(&mut desk).stage, Stage::Queued);
+                        server.say(400, json!({"ok": false, "error": "disposable_email"}));
+                        server.say(200, open());
+                        assert_eq!(desk.run(Command::Refresh { force: true }).stage, Stage::Off);
+                    }
+                    _ => unreachable!(),
+                }
+
+                // Never a card again across restarts and 1 year later.
+                *clock.lock().unwrap() = t0 + 365 * 86_400;
+                let (mut after, server) =
+                    desk_full_version("3.1.0", &storage, &intents, &meta, Arc::clone(&clock));
+                assert!(
+                    !after.update(None).may_ask,
+                    "from_card={from_card} ending={ending}"
+                );
+                if ending != "confirmed" {
+                    assert!(
+                        !after.run(Command::Refresh { force: false }).may_ask,
+                        "from_card={from_card} ending={ending}"
+                    );
+                    assert!(
+                        server.paths().is_empty(),
+                        "from_card={from_card} ending={ending}: {:?}",
+                        server.paths()
+                    );
+                }
+            }
+        }
+
+        // Immediate refusal in the open form does NOT count as signed_up_once.
+        let storage = MemoryStorage::new();
+        let meta = MemoryStorage::new();
+        let intents = Arc::<Intents>::default();
+        let clock = Arc::new(Mutex::new(1_700_000_000i64));
+        let (mut desk, server) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+        server.say(200, open());
+        assert!(desk.run(Command::Refresh { force: false }).may_ask);
+        server.say(400, json!({"ok": false, "error": "invalid_email"}));
+        let refused = subscribe(&mut desk);
+        assert!(matches!(refused.answer, Some(Answer::Refused(_))));
+        assert!(!desk.meta().signed_up_once);
+        assert!(refused.may_ask);
+    }
+
+    #[test]
+    fn ask_flow_5_signup_closed_at_reminder_waits_until_open() {
+        let storage = MemoryStorage::new();
+        let meta = MemoryStorage::new();
+        let intents = Arc::<Intents>::default();
+        let t0 = 1_700_000_000i64;
+        let clock = Arc::new(Mutex::new(t0));
+        let open = || json!({"ok": true, "project": {"public_signup": true}});
+        let closed = || json!({"ok": true, "project": {"public_signup": false}});
+
+        let (mut desk, server) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+        server.say(200, open());
+        assert!(desk.run(Command::Refresh { force: false }).may_ask);
+        desk.run(Command::Shown);
+        desk.run(Command::Later);
+
+        // At 3 days, sign-up is closed on the server: no card.
+        *clock.lock().unwrap() = t0 + REMIND_AFTER;
+        let (mut at_3d, server) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+        server.say(200, closed());
+        assert!(!at_3d.run(Command::Refresh { force: false }).may_ask);
+        assert_eq!(server.paths(), ["/v1/config"]);
+
+        // Next day, sign-up opens again: reminder card comes.
+        *clock.lock().unwrap() = t0 + REMIND_AFTER + 86_400;
+        let (mut at_4d, server) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+        server.say(200, open());
+        assert!(at_4d.run(Command::Refresh { force: false }).may_ask);
+        assert_eq!(server.paths(), ["/v1/config"]);
+
+        // Server max_asks == 0 and first_ask_after_days are still respected.
+        let mut cfg = ProjectConfig::default();
+        cfg.prompt_policy.max_asks = 0;
+        assert!(!may_offer(
+            PromptState::NotAsked,
+            0,
+            Some(t0),
+            None,
+            false,
+            Some(&cfg),
+            t0
+        ));
+        cfg.prompt_policy.max_asks = 2;
+        cfg.prompt_policy.first_ask_after_days = 7;
+        assert!(!may_offer(
+            PromptState::NotAsked,
+            0,
+            Some(t0),
+            None,
+            false,
+            Some(&cfg),
+            t0 + 6 * 86_400
+        ));
+        assert!(may_offer(
+            PromptState::NotAsked,
+            0,
+            Some(t0),
+            None,
+            false,
+            Some(&cfg),
+            t0 + 7 * 86_400
+        ));
+    }
+
+    #[test]
+    fn ask_flow_6_old_300_ui_json_and_later_state_reminds_after_three_days() {
+        // Old ui.json holding newsletter_asked: "3.0" loads cleanly and does not block the reminder.
+        let dir = crate::private_file::tests::folder("old-ui-json");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ui_path = dir.join("ui.json");
+        std::fs::write(
+            &ui_path,
+            br#"{"opens": 5, "routed": true, "newsletter_asked": "3.0"}"#,
+        )
+        .unwrap();
+        let memory = crate::ui::memory::load(&ui_path);
+        assert_eq!(memory.opens, 5);
+        assert!(memory.routed);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Saved Bydel state from 3.0.0: state=later, ask_count=1, deferred_at=t0.
+        let t0 = 1_700_000_000i64;
+        let storage = MemoryStorage::new();
+        storage.set(
+            &json!({
+                "schema_version": 1,
+                "install_id": "11111111-1111-4111-8111-111111111111",
+                "state": "later",
+                "ask_count": 1,
+                "first_seen_at": format_iso_unix(t0 - 86_400),
+                "deferred_at": format_iso_unix(t0),
+                "last_sync_at": format_iso_unix(t0),
+                "config": {
+                    "api_version": 1,
+                    "project": {"public_signup": true},
+                    "prompt_policy": {"first_ask_after_days": 0, "reask_after_days": 30, "max_asks": 2}
+                }
+            })
+            .to_string(),
+        );
+        let meta = MemoryStorage::new();
+        let intents = Arc::<Intents>::default();
+
+        // 2d 23h after deferred_at: no card and no request.
+        let clock = Arc::new(Mutex::new(t0 + 2 * 86_400 + 23 * 3600));
+        let (mut early, server) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+        assert!(!early.update(None).may_ask);
+        assert!(!early.run(Command::Refresh { force: false }).may_ask);
+        assert!(server.paths().is_empty());
+
+        // 3d after deferred_at: reminder is ready.
+        *clock.lock().unwrap() = t0 + REMIND_AFTER;
+        let (mut due, _) = desk_full(&storage, &intents, &meta, Arc::clone(&clock));
+        assert!(due.update(None).may_ask);
+    }
+
+    #[test]
+    fn ask_flow_7_build_channel_in_subscribe_body_from_card_and_settings() {
+        for (version, expected) in [
+            ("3.0.0-beta.2", "beta"),
+            ("3.0.0-rc.1", "beta"),
+            ("3.0.0-alpha.1", "beta"),
+            ("3.0.0", "stable"),
+        ] {
+            for from_card in [true, false] {
+                let storage = MemoryStorage::new();
+                let meta = MemoryStorage::new();
+                let intents = Arc::<Intents>::default();
+                let clock = Arc::new(Mutex::new(1_700_000_000i64));
+                let (mut desk, server) =
+                    desk_full_version(version, &storage, &intents, &meta, clock);
+                if from_card {
+                    server.say(200, json!({"ok": true, "project": {"public_signup": true}}));
+                    assert!(desk.run(Command::Refresh { force: false }).may_ask);
+                    desk.run(Command::Shown);
+                }
+                server.say(200, json!({"ok": true, "next": "check_email"}));
+                assert_eq!(subscribe(&mut desk).stage, Stage::Confirm);
+                let asked = server.asked.lock().unwrap();
+                let sub_req = asked
+                    .iter()
+                    .find(|r| r.url.ends_with("/v1/subscribe"))
+                    .expect("subscribe request");
+                let body: Value = serde_json::from_str(sub_req.body.as_deref().unwrap()).unwrap();
+                assert_eq!(
+                    body["build_channel"], expected,
+                    "version={version} from_card={from_card}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ask_flow_8_status_line_text_after_all_three_dismissals() {
+        let expected = Some(("You can subscribe any time in Settings.".into(), false));
+
+        // B: first "Maybe later"
+        let (mut state, _sent) = useful();
+        state.newsletter_snapshot(Instant::now());
+        assert!(state.newsletter.card);
+        state.newsletter_later();
+        assert_eq!(state.status, expected);
+
+        // C: second "Maybe later"
+        state.status = None;
+        state.newsletter.may_ask = true;
+        state.change_page(Page::Settings);
+        state.change_page(Page::Routes);
+        assert!(state.newsletter.card);
+        state.newsletter_later();
+        assert_eq!(state.status, expected);
+
+        // D: "Don't ask again"
+        let (mut state, _sent) = useful();
+        state.newsletter_snapshot(Instant::now());
+        assert!(state.newsletter.card);
+        state.newsletter_never();
+        assert_eq!(state.status, expected);
     }
 }

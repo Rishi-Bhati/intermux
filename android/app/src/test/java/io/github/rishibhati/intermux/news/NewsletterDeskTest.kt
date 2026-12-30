@@ -5,6 +5,9 @@ import com.bydel.client.BydelHttpException
 import com.bydel.client.BydelHttpRequest
 import com.bydel.client.BydelHttpResponse
 import com.bydel.client.MemoryStorage
+import com.bydel.client.ProjectConfig
+import com.bydel.client.PromptPolicy
+import com.bydel.client.PromptState
 import io.github.rishibhati.intermux.ui.NewsletterView
 import io.github.rishibhati.intermux.ui.SettingsView
 import io.github.rishibhati.intermux.update.UpdateState
@@ -33,7 +36,8 @@ class NewsletterDeskTest {
         BydelHttpResponse(status, headers, body)
     }
 
-    private fun desk() = NewsletterDesk(url, "3.0.0-beta.2.1", storage, http, unfinished, { opened.add(it) }, meta) { nowSecs }
+    private fun desk(version: String = "3.0.0-beta.2.1") =
+        NewsletterDesk(url, version, storage, http, unfinished, { opened.add(it) }, meta) { nowSecs }
     private fun say(status: Int, body: String, headers: Map<String, String> = emptyMap()) {
         answers.add(Triple(status, headers, body))
     }
@@ -324,15 +328,12 @@ class NewsletterDeskTest {
     }
 
     @Test
-    fun asksOncePerReleaseAndOnlyWhenUseful() {
-        val v = "3.0.0-beta.2.1"
-        assertTrue(NewsRules.ready(3, true, Stage.OFF, null, v))
-        assertTrue(NewsRules.ready(9, true, Stage.OFF, "2.9", v))
-        assertFalse(NewsRules.ready(2, true, Stage.OFF, null, v))
-        assertFalse(NewsRules.ready(3, false, Stage.OFF, null, v))
-        assertFalse(NewsRules.ready(3, true, Stage.CONFIRM, null, v))
-        assertFalse(NewsRules.ready(3, true, Stage.OFF, "3.0", v))
-        assertEquals("4.0", NewsRules.release("4.0.2+a3"))
+    fun asksOnlyWhenUsefulAndNotSubscribed() {
+        assertTrue(NewsRules.ready(3, true, Stage.OFF))
+        assertTrue(NewsRules.ready(9, true, Stage.OFF))
+        assertFalse(NewsRules.ready(2, true, Stage.OFF))
+        assertFalse(NewsRules.ready(3, false, Stage.OFF))
+        assertFalse(NewsRules.ready(3, true, Stage.CONFIRM))
     }
 
     @Test
@@ -731,11 +732,10 @@ class NewsletterDeskTest {
         assertTrue(desk.refresh(false).mayAsk)
 
         // While the update notice is showing, the routes screen is not quiet: no offer, no showing counted.
-        var askedRelease: String? = null
         val canOffer = { notices: UpdateState ->
             val showing = notices.found("3.0.0-beta.2.1", 30)?.let { notices.announces(it) } == true
             NewsRules.quiet(onRoutes = true, busy = false, updateNotice = showing) &&
-                NewsRules.ready(NewsRules.FIRST_OPEN, routed = true, stage = Stage.OFF, asked = askedRelease, version = "3.0.0-beta.2.1")
+                NewsRules.ready(NewsRules.FIRST_OPEN, routed = true, stage = Stage.OFF)
         }
         assertFalse(canOffer(withNotice))
         assertEquals(0, JSONObject(storage.snapshot()!!).optInt("ask_count"))
@@ -745,7 +745,6 @@ class NewsletterDeskTest {
             assertTrue(canOffer(dismissed))
         }
         assertTrue(desk.update().mayAsk)
-        askedRelease = NewsRules.release("3.0.0-beta.2.1")
         desk.shown()
         assertEquals(1, JSONObject(storage.snapshot()!!).getInt("ask_count"))
     }
@@ -781,5 +780,302 @@ class NewsletterDeskTest {
         val withoutToken = NewsletterView.words(Stage.SUBSCRIBED, unsubscribing = false, hasToken = false)
         assertEquals("On", withoutToken.first)
         assertEquals("To change what you get or to unsubscribe, use the link in any of our emails.", withoutToken.third)
+    }
+
+    private fun resetTestState(t0: Long = 1_700_000_000L) {
+        storage.set("")
+        meta.set("")
+        wishes.set("")
+        asked.clear()
+        answers.clear()
+        opened.clear()
+        nowSecs = t0
+    }
+
+    @Test
+    fun askFlow1LaterRemindsOnceAfterThreeDaysThenNever() {
+        val t0 = 1_700_000_000L
+        resetTestState(t0)
+        val openJson = """{"ok":true,"project":{"public_signup":true},"prompt_policy":{"first_ask_after_days":0,"reask_after_days":30,"max_asks":2}}"""
+
+        val d1 = desk("3.0.0")
+        say(200, openJson)
+        assertTrue(d1.refresh(false).mayAsk)
+        d1.shown()
+        assertFalse(d1.later().mayAsk)
+
+        // Clock set backwards must neither crash nor show early.
+        nowSecs = t0 - 10 * 86_400L
+        asked.clear()
+        val back = desk("3.0.0")
+        assertFalse(back.update().mayAsk)
+        assertFalse(back.refresh(false).mayAsk)
+        assertTrue(asked.isEmpty())
+
+        // 2 days 23 hours later: no card and no request.
+        nowSecs = t0 + 2 * 86_400L + 23 * 3600L
+        asked.clear()
+        val early = desk("3.0.0")
+        assertFalse(early.update().mayAsk)
+        assertFalse(early.refresh(false).mayAsk)
+        assertTrue(asked.isEmpty())
+
+        // 3 days later: reminder card appears (even though server policy says 30 days).
+        nowSecs = t0 + NewsletterDesk.REMIND_AFTER
+        val due = desk("3.0.0")
+        assertTrue(due.update().mayAsk)
+        due.shown()
+        assertFalse(due.later().mayAsk)
+
+        // 1 year later, on both 3.0.0 and a new version 3.1.0: never again, no request.
+        nowSecs = t0 + 365 * 86_400L
+        for (v in listOf("3.0.0", "3.1.0")) {
+            asked.clear()
+            val after = desk(v)
+            assertFalse(v, after.update().mayAsk)
+            assertFalse(v, after.refresh(false).mayAsk)
+            assertTrue(v, asked.isEmpty())
+        }
+    }
+
+    @Test
+    fun askFlow2CardLeftOpenOnCloseCountsAsLaterThenNever() {
+        val t0 = 1_700_000_000L
+        resetTestState(t0)
+        val openJson = """{"ok":true,"project":{"public_signup":true}}"""
+
+        // First card shown, app closed without answering.
+        val d1 = desk("3.0.0")
+        say(200, openJson)
+        assertTrue(d1.refresh(false).mayAsk)
+        d1.shown()
+
+        // Restart counts it as Maybe later; 2d 23h later: no card, no request.
+        val restarted = desk("3.0.0")
+        assertEquals("later", state())
+        assertFalse(restarted.update().mayAsk)
+        nowSecs = t0 + 2 * 86_400L + 23 * 3600L
+        asked.clear()
+        val early = desk("3.0.0")
+        assertFalse(early.refresh(false).mayAsk)
+        assertTrue(asked.isEmpty())
+
+        // 3 days later: second card shown, app closed without answering.
+        nowSecs = t0 + NewsletterDesk.REMIND_AFTER
+        val second = desk("3.0.0")
+        assertTrue(second.update().mayAsk)
+        second.shown()
+
+        // Never again after second card left open (check at +3d and +1y).
+        for (advance in listOf(NewsletterDesk.REMIND_AFTER, 365 * 86_400L)) {
+            nowSecs = t0 + NewsletterDesk.REMIND_AFTER + advance
+            asked.clear()
+            val after = desk("3.0.0")
+            assertFalse(after.update().mayAsk)
+            assertFalse(after.refresh(false).mayAsk)
+            assertTrue(asked.isEmpty())
+        }
+    }
+
+    @Test
+    fun askFlow3DontAskAgainAtFirstAndSecondCardIsFinal() {
+        val t0 = 1_700_000_000L
+        val openJson = """{"ok":true,"project":{"public_signup":true}}"""
+
+        // First card -> Don't ask again.
+        resetTestState(t0)
+        val d1 = desk("3.0.0")
+        say(200, openJson)
+        assertTrue(d1.refresh(false).mayAsk)
+        d1.shown()
+        assertFalse(d1.never().mayAsk)
+        nowSecs = t0 + 365 * 86_400L
+        asked.clear()
+        val after1 = desk("3.1.0")
+        assertFalse(after1.update().mayAsk)
+        assertFalse(after1.refresh(false).mayAsk)
+        assertTrue(asked.isEmpty())
+
+        // Second card -> Don't ask again.
+        resetTestState(t0)
+        val d2 = desk("3.0.0")
+        say(200, openJson)
+        assertTrue(d2.refresh(false).mayAsk)
+        d2.shown()
+        d2.later()
+        nowSecs = t0 + NewsletterDesk.REMIND_AFTER
+        val second = desk("3.0.0")
+        assertTrue(second.update().mayAsk)
+        second.shown()
+        assertFalse(second.never().mayAsk)
+        nowSecs = t0 + 365 * 86_400L
+        asked.clear()
+        val after2 = desk("3.1.0")
+        assertFalse(after2.update().mayAsk)
+        assertFalse(after2.refresh(false).mayAsk)
+        assertTrue(asked.isEmpty())
+    }
+
+    @Test
+    fun askFlow4SubscribeFromCardOrSettingsNeverAsksAgain() {
+        val t0 = 1_700_000_000L
+        val openJson = """{"ok":true,"project":{"public_signup":true}}"""
+
+        for (fromCard in listOf(true, false)) {
+            for (ending in listOf("confirmed", "cancelled", "unsubscribed", "expired", "later_refused")) {
+                resetTestState(t0)
+                val d = desk("3.0.0")
+                if (fromCard) {
+                    say(200, openJson)
+                    assertTrue(d.refresh(false).mayAsk)
+                    d.shown()
+                }
+                when (ending) {
+                    "confirmed" -> {
+                        say(200, """{"ok":true,"next":"done","signup_token":"t1"}""")
+                        assertEquals(Stage.SUBSCRIBED, d.subscribe("you@example.com", "").stage)
+                    }
+                    "cancelled" -> {
+                        say(200, """{"ok":true,"next":"check_email","signup_token":"t2"}""")
+                        assertEquals(Stage.CONFIRM, d.subscribe("you@example.com", "").stage)
+                        say(200, """{"ok":true}""")
+                        assertEquals(Stage.OFF, d.cancel().stage)
+                    }
+                    "unsubscribed" -> {
+                        say(200, """{"ok":true,"next":"done","signup_token":"t3"}""")
+                        assertEquals(Stage.SUBSCRIBED, d.subscribe("you@example.com", "").stage)
+                        say(200, """{"ok":true}""")
+                        assertEquals(Stage.OFF, d.cancel().stage)
+                    }
+                    "expired" -> {
+                        say(200, """{"ok":true,"next":"check_email","signup_token":"t4"}""")
+                        assertEquals(Stage.CONFIRM, d.subscribe("you@example.com", "").stage)
+                        say(200, openJson)
+                        say(200, """{"ok":true,"state":"not_asked"}""")
+                        assertEquals(Stage.OFF, d.refresh(true).stage)
+                    }
+                    "later_refused" -> {
+                        assertEquals(Stage.QUEUED, d.subscribe("you@example.com", "").stage)
+                        say(400, """{"ok":false,"error":"disposable_email"}""")
+                        say(200, openJson)
+                        assertEquals(Stage.OFF, d.refresh(true).stage)
+                    }
+                }
+
+                nowSecs = t0 + 365 * 86_400L
+                asked.clear()
+                val after = desk("3.1.0")
+                assertFalse("fromCard=$fromCard ending=$ending", after.update().mayAsk)
+                if (ending != "confirmed") {
+                    assertFalse("fromCard=$fromCard ending=$ending", after.refresh(false).mayAsk)
+                    assertTrue("fromCard=$fromCard ending=$ending: ${paths()}", asked.isEmpty())
+                }
+            }
+        }
+
+        // Immediate refusal in the open form does NOT count as signed_up_once.
+        resetTestState(t0)
+        val d = desk("3.0.0")
+        say(200, openJson)
+        assertTrue(d.refresh(false).mayAsk)
+        say(400, """{"ok":false,"error":"invalid_email"}""")
+        val refused = d.subscribe("you@example.com", "")
+        assertTrue(refused.error != null)
+        assertFalse(JSONObject(meta.snapshot() ?: "{}").optBoolean("signed_up_once", false))
+        assertTrue(refused.mayAsk)
+    }
+
+    @Test
+    fun askFlow5SignupClosedAtReminderWaitsUntilOpen() {
+        val t0 = 1_700_000_000L
+        resetTestState(t0)
+        val openJson = """{"ok":true,"project":{"public_signup":true}}"""
+        val closedJson = """{"ok":true,"project":{"public_signup":false}}"""
+
+        val d = desk("3.0.0")
+        say(200, openJson)
+        assertTrue(d.refresh(false).mayAsk)
+        d.shown()
+        d.later()
+
+        // At 3 days, sign-up is closed: no card.
+        nowSecs = t0 + NewsletterDesk.REMIND_AFTER
+        asked.clear()
+        val at3d = desk("3.0.0")
+        say(200, closedJson)
+        assertFalse(at3d.refresh(false).mayAsk)
+        assertEquals(listOf("/v1/config"), paths())
+
+        // Next day, sign-up opens again: reminder card comes.
+        nowSecs = t0 + NewsletterDesk.REMIND_AFTER + 86_400L
+        asked.clear()
+        val at4d = desk("3.0.0")
+        say(200, openJson)
+        assertTrue(at4d.refresh(false).mayAsk)
+        assertEquals(listOf("/v1/config"), paths())
+
+        // Server max_asks == 0 and first_ask_after_days are still respected.
+        val zeroMax = ProjectConfig(promptPolicy = PromptPolicy(maxAsks = 0L))
+        assertFalse(NewsletterDesk.mayOffer(PromptState.NOT_ASKED, 0, t0, null, false, zeroMax, t0))
+        val waitSeven = ProjectConfig(promptPolicy = PromptPolicy(firstAskAfterDays = 7L, maxAsks = 2L))
+        assertFalse(NewsletterDesk.mayOffer(PromptState.NOT_ASKED, 0, t0, null, false, waitSeven, t0 + 6 * 86_400L))
+        assertTrue(NewsletterDesk.mayOffer(PromptState.NOT_ASKED, 0, t0, null, false, waitSeven, t0 + 7 * 86_400L))
+    }
+
+    @Test
+    fun askFlow6Old300StateLaterWithAskCount1RemindsAfterThreeDays() {
+        val t0 = 1_700_000_000L
+        resetTestState(t0)
+        // Old prefs with asked="3.0" no longer block NewsRules.ready.
+        assertTrue(NewsRules.ready(opens = 5, routed = true, stage = Stage.OFF))
+
+        val t0Iso = Instant.ofEpochSecond(t0).toString()
+        val seenIso = Instant.ofEpochSecond(t0 - 86_400L).toString()
+        storage.set(
+            """{"schema_version":1,"install_id":"11111111-1111-4111-8111-111111111111","state":"later","ask_count":1,"first_seen_at":"$seenIso","deferred_at":"$t0Iso","last_sync_at":"$t0Iso","config":{"api_version":1,"project":{"public_signup":true},"prompt_policy":{"first_ask_after_days":0,"reask_after_days":30,"max_asks":2}}}""",
+        )
+
+        // 2d 23h after deferred_at: no card, no request.
+        nowSecs = t0 + 2 * 86_400L + 23 * 3600L
+        val early = desk("3.0.0")
+        assertFalse(early.update().mayAsk)
+        assertFalse(early.refresh(false).mayAsk)
+        assertTrue(asked.isEmpty())
+
+        // 3d after deferred_at: reminder is ready.
+        nowSecs = t0 + NewsletterDesk.REMIND_AFTER
+        val due = desk("3.0.0")
+        assertTrue(due.update().mayAsk)
+    }
+
+    @Test
+    fun askFlow7BuildChannelInSubscribeBodyFromCardAndSettings() {
+        for ((version, expected) in listOf(
+            "3.0.0-beta.2" to "beta",
+            "3.0.0-rc.1" to "beta",
+            "3.0.0-alpha.1" to "beta",
+            "3.0.0" to "stable",
+        )) {
+            for (fromCard in listOf(true, false)) {
+                resetTestState()
+                val d = desk(version)
+                if (fromCard) {
+                    say(200, """{"ok":true,"project":{"public_signup":true}}""")
+                    assertTrue(d.refresh(false).mayAsk)
+                    d.shown()
+                }
+                say(200, """{"ok":true,"next":"check_email"}""")
+                assertEquals(Stage.CONFIRM, d.subscribe("you@example.com", "").stage)
+                val subReq = asked.first { it.url.endsWith("/v1/subscribe") }
+                val body = JSONObject(subReq.body!!)
+                assertEquals("version=$version fromCard=$fromCard", expected, body.getString("build_channel"))
+            }
+        }
+    }
+
+    @Test
+    fun askFlow8StatusLineTextAfterAllThreeDismissals() {
+        // B (first Maybe later), C (second Maybe later), and D (Don't ask again) all use the same status line.
+        assertEquals("You can subscribe any time in Settings.", NewsRules.DISMISSED_STATUS)
     }
 }

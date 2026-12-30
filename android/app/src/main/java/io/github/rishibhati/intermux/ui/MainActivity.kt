@@ -436,7 +436,7 @@ class MainActivity : Activity(), Newsletter.Screen {
     /** "Maybe later" or "Don't ask again" on the newsletter card. */
     internal fun dismissNews(answer: Newsletter.() -> Unit) {
         core.news.answer()
-        say("OK. You can sign up any time in Settings.")
+        say(NewsRules.DISMISSED_STATUS)
     }
 
     /** The snapshot without its traffic numbers: when only those change, no rebuild is needed. */

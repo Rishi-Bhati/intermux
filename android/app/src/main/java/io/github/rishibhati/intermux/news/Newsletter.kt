@@ -128,14 +128,12 @@ class Newsletter(private val context: Context) {
     }
 
     /** Puts the card on the routes page if this is the moment. Call only as the page appears. */
-    @SuppressLint("ApplySharedPref")
     fun ask() {
         // Before the saved state is read nobody knows; [Screen.newsReady] follows at once.
         if (!board.known) return
-        if (card || !NewsRules.ready(prefs.getInt("opens", 0), prefs.getBoolean("routed", false), stage, prefs.getString("asked", null), version)) return
+        if (card || !NewsRules.ready(prefs.getInt("opens", 0), prefs.getBoolean("routed", false), stage)) return
         if (board.mayAsk) {
             card = true
-            prefs.edit().putString("asked", NewsRules.release(version)).commit()
             work { it.shown() }
         } else if (!askedServer) {
             // Is the list open? The answer counts the next time the page appears.

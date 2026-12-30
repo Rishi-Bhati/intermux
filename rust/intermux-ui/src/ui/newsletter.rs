@@ -488,7 +488,11 @@ mod tests {
             click(&mut runtime, key);
             assert_eq!(sent.try_iter().collect::<Vec<_>>(), [command]);
             assert!(runtime.find("newsletter-card").is_none());
-            assert!(runtime.a11y_json().contains("any time in Settings"));
+            assert!(
+                runtime
+                    .a11y_json()
+                    .contains("You can subscribe any time in Settings.")
+            );
         }
     }
 
