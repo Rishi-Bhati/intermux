@@ -1,11 +1,13 @@
 use crate::bridge::Input;
 use crate::newsletter::Newsletter;
+use crate::ui::Section;
 use crate::ui::memory::{self, UiMemory};
 use crate::updates::{Update, Updates};
 use intermux_common::tray::request::MoveRequest;
 use rune::{Image, ImageCache, TextEdit, Waker};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
@@ -719,6 +721,10 @@ pub struct State {
     /// A reply came after the window lost focus to an authorization prompt: take it back.
     refocus: bool,
     pub updates: Updates,
+    /// Settings lists every recently removed route, not only the newest few.
+    pub all_removed: bool,
+    /// The column width and the sections in the right column of Settings, while that page is open.
+    pub settings_right: RefCell<Option<(f32, Vec<Section>)>>,
 }
 
 impl State {

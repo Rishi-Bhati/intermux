@@ -4,17 +4,11 @@
 use super::settings::{caption, rows, section_block, switch_row};
 use super::*;
 use crate::model::Dialog;
-use crate::updates::{Update, demo, update_command};
-
-fn open(state: &mut State, tx: &mut Tx, url: &str) {
-    if tx.open_url(url).is_err() {
-        state.status = Some((format!("Could not open {url}"), true));
-    }
-}
+use crate::updates::{CheckError, Update, Updates, demo, update_command};
 
 fn notes_button(key: &str, label: &str, look: Button, update: &Update) -> El {
     let url = update.notes_url.clone();
-    button_tx(key, label, look, true, move |s, tx| open(s, tx, &url)).help(&update.notes_url)
+    button(key, label, look, true, move |s| s.open_page(&url)).help(&update.notes_url)
 }
 
 fn update_button(key: &str, look: Button, update: &Update) -> El {
@@ -175,31 +169,80 @@ fn checked_text(last_check: Option<i64>, now: i64) -> String {
     }
 }
 
+fn failure_copy(error: CheckError, current: &str) -> (&'static str, String) {
+    match error {
+        CheckError::NotPublished => (
+            "No update information yet",
+            format!("InterMux hasn't published its update file yet. You have {current}."),
+        ),
+        CheckError::Unreachable => (
+            "Could not reach GitHub",
+            "Check your connection and try again.".into(),
+        ),
+        CheckError::Unusable => (
+            "Could not check for updates",
+            "The answer from GitHub could not be used. Try again later.".into(),
+        ),
+    }
+}
+
+fn status_copy(updates: &Updates, now: i64) -> (String, String) {
+    let last = updates
+        .last_check()
+        .map(|then| checked_text(Some(then), now));
+    if updates.checking {
+        let hint = last.unwrap_or_else(|| {
+            if updates.last_try().is_some() {
+                "Trying again…".into()
+            } else {
+                "Not checked yet".into()
+            }
+        });
+        return ("Checking…".into(), hint);
+    }
+    if let Some(update) = &updates.found {
+        let title = format!("InterMux {} is available", update.version);
+        let mut hint = match (updates.failed, &last) {
+            (Some(err), Some(checked)) => {
+                let (_, detail) = failure_copy(err, updates.current());
+                format!("{detail} {checked}")
+            }
+            (Some(err), None) => failure_copy(err, updates.current()).1,
+            (None, Some(checked)) => checked.clone(),
+            (None, None) => "Not checked yet".into(),
+        };
+        if updates.skipped(update) {
+            hint += ". You skipped this version.";
+        }
+        return (title, hint);
+    }
+    if let Some(err) = updates.failed {
+        let (title, detail) = failure_copy(err, updates.current());
+        let hint = match last {
+            Some(checked) => format!("{detail} {checked}"),
+            None => detail,
+        };
+        return (title.into(), hint);
+    }
+    if let Some(checked) = last {
+        return ("InterMux is up to date".into(), checked);
+    }
+    if updates.last_try().is_some() {
+        return (
+            "Could not check for updates".into(),
+            "Try again later.".into(),
+        );
+    }
+    (
+        format!("InterMux {}", updates.current()),
+        "Not checked yet".into(),
+    )
+}
+
 /// The Updates section of Settings.
 pub(super) fn section(state: &State) -> El {
     let updates = &state.updates;
-    let title = if updates.checking {
-        "Checking…".to_string()
-    } else if let Some(update) = &updates.found {
-        format!("InterMux {} is available", update.version)
-    } else if updates.failed {
-        "Could not check for updates".into()
-    } else if updates.last_check().is_some() {
-        "InterMux is up to date".into()
-    } else {
-        format!("InterMux {}", updates.current())
-    };
-    let mut hint = checked_text(updates.last_check(), crate::updates::unix_now());
-    if updates.failed && updates.found.is_some() {
-        hint = format!("Could not check just now. {hint}");
-    }
-    if updates
-        .found
-        .as_ref()
-        .is_some_and(|update| updates.skipped(update))
-    {
-        hint += ". You skipped this version.";
-    }
+    let (title, hint) = status_copy(updates, crate::updates::unix_now());
     let mut actions = row().gap(8.0).flex_wrap();
     if let Some(update) = &updates.found {
         actions = actions
@@ -304,7 +347,7 @@ pub(super) fn scene_settings_current(s: &mut State) {
 
 pub(super) fn scene_settings_failed(s: &mut State) {
     scene_settings_current(s);
-    s.updates.failed = true;
+    s.updates.failed = Some(CheckError::Unusable);
 }
 
 #[cfg(test)]
@@ -365,6 +408,7 @@ mod tests {
 
     #[test]
     fn the_notice_opens_the_dialog_and_the_release_page() {
+        let page = "https://github.com/Rishi-Bhati/intermux/releases/tag/v3.0.0-beta.3";
         for width in [1240.0, 660.0] {
             let mut runtime = runtime(scene_notice, width);
             assert!(shows(&runtime, "InterMux 3.0.0-beta.3 is available."));
@@ -372,11 +416,23 @@ mod tests {
             click(&mut runtime, "update-how");
             assert!(matches!(runtime.state.dialog, Some(Dialog::Update(_))));
             click(&mut runtime, "update-page");
-            let page = "https://github.com/Rishi-Bhati/intermux/releases/tag/v3.0.0-beta.3";
-            assert_eq!(runtime.take_url_requests(), [page, page]);
+            assert_eq!(runtime.state.newsletter.opened_urls, [page, page]);
             click(&mut runtime, "dialog-cancel");
             assert!(runtime.state.dialog.is_none());
         }
+        // When the browser cannot open, the user sees the address in the status line.
+        let mut runtime = runtime(
+            |s| {
+                scene_notice(s);
+                s.newsletter.fail_open_url = true;
+            },
+            1240.0,
+        );
+        click(&mut runtime, "update-notes");
+        assert!(shows(
+            &runtime,
+            &format!("Could not open your browser. Open this page yourself: {page}")
+        ));
     }
 
     #[test]
@@ -458,5 +514,146 @@ mod tests {
         assert_eq!(checked_text(None, 100), "Not checked yet");
         assert_eq!(checked_text(Some(100), 110), "Last checked just now");
         assert_eq!(checked_text(Some(100), 90_100), "Last checked 1 day ago");
+    }
+
+    #[test]
+    fn failed_checks_explain_why_using_a_local_server() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let serve_once = |head: &str, body: &str| {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/update.json", server.local_addr().unwrap());
+            let reply = format!("HTTP/1.1 {head}\r\nConnection: close\r\n\r\n{body}").into_bytes();
+            let handle = std::thread::spawn(move || {
+                let (mut stream, _) = server.accept().unwrap();
+                let mut req = Vec::new();
+                let mut byte = [0];
+                while !req.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                    req.push(byte[0]);
+                }
+                let _ = stream.write_all(&reply);
+            });
+            (url, handle)
+        };
+
+        let render = |updates: Updates| {
+            let mut state = State::default();
+            settings::scene_linux(&mut state);
+            state.updates = updates;
+            let mut rt = Runtime::new(
+                state,
+                super::super::view,
+                (900.0, 900.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            rt
+        };
+
+        let now = crate::updates::unix_now();
+
+        // 404: No update information yet (no earlier good answer, never "Not checked yet").
+        let (url, server) = serve_once("404 Not Found", "");
+        let mut updates = Updates::default();
+        assert!(
+            !updates.includes_beta(),
+            "3.0.0 has include_beta off by default"
+        );
+        updates.receive(crate::updates::fetch(&url, Duration::from_secs(2)), now);
+        server.join().unwrap();
+        let rt = render(updates);
+        assert!(shows(&rt, "No update information yet"));
+        assert!(shows(
+            &rt,
+            &format!(
+                "InterMux hasn't published its update file yet. You have {}.",
+                crate::cli::VERSION
+            )
+        ));
+        assert!(!shows(&rt, "Not checked yet"));
+
+        // Unreachable: Could not reach GitHub (no earlier good answer).
+        let mut updates = Updates::default();
+        updates.receive(
+            crate::updates::fetch("http://127.0.0.1:1/", Duration::from_secs(2)),
+            now,
+        );
+        let rt = render(updates);
+        assert!(shows(&rt, "Could not reach GitHub"));
+        assert!(shows(&rt, "Check your connection and try again."));
+        assert!(!shows(&rt, "Not checked yet"));
+
+        // 500 / unusable HTTP status: Could not check for updates.
+        let (url, server) = serve_once("500 Internal Server Error", "boom");
+        let mut updates = Updates::default();
+        updates.receive(crate::updates::fetch(&url, Duration::from_secs(2)), now);
+        server.join().unwrap();
+        let rt = render(updates);
+        assert!(shows(&rt, "Could not check for updates"));
+        assert!(shows(
+            &rt,
+            "The answer from GitHub could not be used. Try again later."
+        ));
+        assert!(!shows(&rt, "Not checked yet"));
+
+        // 200 with unusable JSON: Could not check for updates.
+        let (url, server) = serve_once("200 OK", "not valid json");
+        let mut updates = Updates::default();
+        updates.receive(crate::updates::fetch(&url, Duration::from_secs(2)), now);
+        server.join().unwrap();
+        let rt = render(updates);
+        assert!(shows(&rt, "Could not check for updates"));
+        assert!(shows(
+            &rt,
+            "The answer from GitHub could not be used. Try again later."
+        ));
+        assert!(!shows(&rt, "Not checked yet"));
+
+        // With an earlier good answer (up to date), failure adds "Last checked ...".
+        let mut updates = Updates::default();
+        demo(&mut updates, "3.0.0-beta.2.1", SUMMARY);
+        updates.receive(
+            crate::updates::fetch("http://127.0.0.1:1/", Duration::from_secs(2)),
+            now,
+        );
+        let rt = render(updates);
+        assert!(shows(&rt, "Could not reach GitHub"));
+        assert!(shows(
+            &rt,
+            "Check your connection and try again. Last checked 5 min ago"
+        ));
+        assert!(!shows(&rt, "Not checked yet"));
+
+        // With an earlier good answer (update available), keeps the update and adds "Last checked ...".
+        let mut updates = Updates::default();
+        demo(&mut updates, "3.0.0-beta.3", SUMMARY);
+        let (url, server) = serve_once("500 Internal Server Error", "");
+        updates.receive(crate::updates::fetch(&url, Duration::from_secs(2)), now);
+        server.join().unwrap();
+        let rt = render(updates);
+        assert!(shows(&rt, "InterMux 3.0.0-beta.3 is available"));
+        assert!(shows(
+            &rt,
+            "The answer from GitHub could not be used. Try again later. Last checked 5 min ago"
+        ));
+        assert!(!shows(&rt, "Not checked yet"));
+
+        // After closing and reopening the window following a failed try (last_try saved,
+        // last_check unset, in-memory failed cleared), it still never says "Not checked yet".
+        let (url, server) = serve_once("404 Not Found", "");
+        let mut updates = Updates::default();
+        updates.receive(crate::updates::fetch(&url, Duration::from_secs(2)), now);
+        server.join().unwrap();
+        updates.failed = None;
+        assert!(updates.last_try().is_some() && updates.last_check().is_none());
+        let rt = render(updates);
+        assert!(shows(&rt, "Could not check for updates"));
+        assert!(!shows(&rt, "Not checked yet"));
     }
 }

@@ -424,6 +424,17 @@ fn save(path: &Path, store: &Store) -> io::Result<()> {
 
 // ---- the window's part ----------------------------------------------------------------------
 
+/// Why the last check got no usable answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckError {
+    /// The update file is not published yet (HTTP 404).
+    NotPublished,
+    /// Could not reach GitHub: no connection, timeout, or the reply ended early.
+    Unreachable,
+    /// Another HTTP status, a redirect, an oversized body, or an unusable file.
+    Unusable,
+}
+
 /// What the window knows about updates. The default checks nothing and writes nothing.
 pub struct Updates {
     store: Store,
@@ -435,8 +446,8 @@ pub struct Updates {
     /// The newer version in the last answer, skipped or not.
     pub found: Option<Update>,
     pub checking: bool,
-    /// The last check of this session got no usable answer.
-    pub failed: bool,
+    /// Why the last check of this session got no usable answer.
+    pub failed: Option<CheckError>,
     /// The update command was copied since the dialog opened.
     pub copied: bool,
 }
@@ -452,7 +463,7 @@ impl Default for Updates {
             current: crate::cli::VERSION.into(),
             found: None,
             checking: false,
-            failed: false,
+            failed: None,
             copied: false,
         }
     }
@@ -544,6 +555,11 @@ impl Updates {
         (self.store.last_check > 0).then_some(self.store.last_check)
     }
 
+    /// When the last check was tried, in Unix seconds.
+    pub fn last_try(&self) -> Option<i64> {
+        (self.store.last_try > 0).then_some(self.store.last_try)
+    }
+
     /// Asks GitHub now, in the background.
     pub fn check(&mut self) {
         if !self.checking && self.ask.as_ref().is_some_and(|ask| ask.send(()).is_ok()) {
@@ -559,15 +575,18 @@ impl Updates {
     }
 
     /// Remembers an answer. A failure keeps the last answer; both count as today's check.
-    fn receive(&mut self, answer: Option<Vec<u8>>, now: i64) {
-        let text = answer
-            .filter(|data| parse_manifest(data).is_some())
-            .and_then(|data| String::from_utf8(data).ok());
+    pub(crate) fn receive(&mut self, answer: Result<Vec<u8>, CheckError>, now: i64) {
+        let checked = answer.and_then(|data| {
+            if parse_manifest(&data).is_none() {
+                return Err(CheckError::Unusable);
+            }
+            String::from_utf8(data).map_err(|_| CheckError::Unusable)
+        });
         self.checking = false;
-        self.failed = text.is_none();
+        self.failed = checked.as_ref().err().copied();
         self.change(|store| {
             store.last_try = now;
-            if let Some(text) = text {
+            if let Ok(text) = checked {
                 store.last_check = now;
                 store.manifest = text;
             }
@@ -600,27 +619,35 @@ pub fn start(handle: AppHandle<State>) {
     });
 }
 
-/// GETs the update file; `None` on anything but a plain, small 200 in time.
-fn fetch(url: &str, timeout: Duration) -> Option<Vec<u8>> {
+/// GETs the update file; fails with why on anything but a plain, small 200 in time.
+pub(crate) fn fetch(url: &str, timeout: Duration) -> Result<Vec<u8>, CheckError> {
     let agent = ureq::AgentBuilder::new()
         .timeout(timeout)
         .redirects(0)
         .user_agent(USER_AGENT)
         .build();
-    let reply = agent
+    let reply = match agent
         .get(url)
         // The newsletter's client turns on gzip in ureq, which would announce it here too.
         .set("Accept-Encoding", "identity")
         .call()
-        .ok()
-        .filter(|reply| reply.status() == 200)?;
+    {
+        Ok(reply) if reply.status() == 200 => reply,
+        Ok(_) => return Err(CheckError::Unusable),
+        Err(ureq::Error::Status(404, _)) => return Err(CheckError::NotPublished),
+        Err(ureq::Error::Status(_, _)) => return Err(CheckError::Unusable),
+        Err(ureq::Error::Transport(_)) => return Err(CheckError::Unreachable),
+    };
     let mut data = Vec::new();
     reply
         .into_reader()
         .take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut data)
-        .ok()?;
-    (data.len() <= MAX_BYTES).then_some(data)
+        .map_err(|_| CheckError::Unreachable)?;
+    if data.len() > MAX_BYTES {
+        return Err(CheckError::Unusable);
+    }
+    Ok(data)
 }
 
 /// An update file that offers `version` for Linux and Windows, for the scenes and tests.
@@ -633,7 +660,7 @@ pub fn demo(updates: &mut Updates, version: &str, summary: &str) {
         "platforms": {"linux": {}, "windows": {}},
     }}})
     .to_string();
-    updates.receive(Some(text.into_bytes()), unix_now() - 300);
+    updates.receive(Ok(text.into_bytes()), unix_now() - 300);
 }
 
 #[cfg(test)]
@@ -781,10 +808,10 @@ mod tests {
         dir
     }
 
-    fn answer(version: &str) -> Option<Vec<u8>> {
+    fn answer(version: &str) -> Result<Vec<u8>, CheckError> {
         let mut updates = Updates::default();
         demo(&mut updates, version, "");
-        Some(updates.store.manifest.into_bytes())
+        Ok(updates.store.manifest.into_bytes())
     }
 
     #[test]
@@ -812,15 +839,23 @@ mod tests {
 
         // A failure keeps the last answer and counts as today's check.
         let mut updates = open();
-        updates.receive(None, 1_800_000_500);
-        assert!(updates.failed && updates.notice().is_some());
+        updates.receive(Err(CheckError::Unreachable), 1_800_000_500);
+        assert_eq!(updates.failed, Some(CheckError::Unreachable));
+        assert!(updates.notice().is_some());
         assert_eq!(updates.last_check(), Some(1_800_000_000));
         assert!(!due(true, open().store.last_try, 1_800_000_600));
+
+        // An unusable manifest also keeps the last good answer.
+        updates.receive(Ok(b"not json".to_vec()), 1_800_000_700);
+        assert_eq!(updates.failed, Some(CheckError::Unusable));
+        assert!(updates.notice().is_some());
+        assert_eq!(updates.last_check(), Some(1_800_000_000));
 
         updates.skip();
         let mut updates = open();
         assert!(updates.notice().is_none() && updates.found.is_some());
         updates.receive(answer("3.0.0-beta.4"), 1_800_100_000);
+        assert_eq!(updates.failed, None);
         assert!(
             updates.notice().is_some(),
             "a newer version is announced again"
@@ -856,12 +891,12 @@ mod tests {
         assert!(updates.checking && asked.try_recv().is_ok());
         updates.check();
         assert!(asked.try_recv().is_err(), "one check at a time");
-        updates.receive(None, 1_800_000_000);
+        updates.receive(Err(CheckError::Unreachable), 1_800_000_000);
         updates.opened(1_800_050_000);
         assert!(!updates.checking);
         updates.opened(1_800_086_400);
         assert!(updates.checking && asked.try_recv().is_ok());
-        updates.receive(None, 1_800_086_400);
+        updates.receive(Err(CheckError::NotPublished), 1_800_086_400);
         updates.set_check_on_open(false);
         updates.opened(1_900_000_000);
         assert!(!updates.checking);
@@ -925,7 +960,7 @@ mod tests {
         (url, thread)
     }
 
-    fn ask(head: &str, body: Vec<u8>) -> (Option<Vec<u8>>, String) {
+    fn ask(head: &str, body: Vec<u8>) -> (Result<Vec<u8>, CheckError>, String) {
         let head = format!("HTTP/1.1 {head}\r\nConnection: close\r\n\r\n").into_bytes();
         let (url, server) = serve(vec![head, body], Duration::ZERO);
         let found = fetch(&url, TIMEOUT);
@@ -935,7 +970,7 @@ mod tests {
     #[test]
     fn the_request_says_nothing_about_the_user() {
         let (found, request) = ask("200 OK", b"{}".to_vec());
-        assert_eq!(found, Some(b"{}".to_vec()));
+        assert_eq!(found, Ok(b"{}".to_vec()));
         let request = request.to_lowercase();
         let mut lines = request.trim_end().lines();
         assert_eq!(lines.next(), Some("get /update.json http/1.1"));
@@ -956,18 +991,27 @@ mod tests {
     fn only_a_small_plain_answer_counts() {
         assert_eq!(
             ask("200 OK", vec![b' '; MAX_BYTES]).0.map(|d| d.len()),
-            Some(MAX_BYTES)
+            Ok(MAX_BYTES)
         );
-        assert_eq!(ask("200 OK", vec![b' '; MAX_BYTES + 1]).0, None);
-        assert_eq!(ask("404 Not Found", b"{}".to_vec()).0, None);
-        assert_eq!(ask("500 Oops", b"{}".to_vec()).0, None);
-        assert_eq!(ask("204 No Content", vec![]).0, None);
+        assert_eq!(
+            ask("200 OK", vec![b' '; MAX_BYTES + 1]).0,
+            Err(CheckError::Unusable)
+        );
+        assert_eq!(
+            ask("404 Not Found", b"{}".to_vec()).0,
+            Err(CheckError::NotPublished)
+        );
+        assert_eq!(ask("500 Oops", b"{}".to_vec()).0, Err(CheckError::Unusable));
+        assert_eq!(ask("204 No Content", vec![]).0, Err(CheckError::Unusable));
         let (target, _server) = serve(vec![b"HTTP/1.1 200 OK\r\n\r\n{}".to_vec()], Duration::ZERO);
         assert_eq!(
             ask(&format!("302 Found\r\nLocation: {target}"), vec![]).0,
-            None
+            Err(CheckError::Unusable)
         );
-        assert_eq!(fetch("http://127.0.0.1:1/", TIMEOUT), None);
+        assert_eq!(
+            fetch("http://127.0.0.1:1/", TIMEOUT),
+            Err(CheckError::Unreachable)
+        );
     }
 
     #[test]
@@ -976,7 +1020,10 @@ mod tests {
         chunks.extend(vec![b" ".to_vec(); 20]);
         let (url, _server) = serve(chunks, Duration::from_millis(100));
         let start = Instant::now();
-        assert_eq!(fetch(&url, Duration::from_millis(300)), None);
+        assert_eq!(
+            fetch(&url, Duration::from_millis(300)),
+            Err(CheckError::Unreachable)
+        );
         assert!(start.elapsed() < Duration::from_millis(1500));
     }
 }

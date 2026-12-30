@@ -132,6 +132,8 @@ fn main() -> ExitCode {
                 let _ = pipe.write_all(b"1");
             }
             if !ready.swap(true, Ordering::AcqRel) {
+                let window = handle.clone();
+                handle.update(move |state, _| state.newsletter.window = Some(window));
                 newsletter::start(handle.clone());
                 *bridge.borrow_mut() = Some(bridge::Bridge::start(handle.clone()));
                 updates::start(handle.clone());

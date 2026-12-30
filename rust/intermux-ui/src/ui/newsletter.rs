@@ -60,8 +60,8 @@ fn link(key: &str, label: &str, url: &'static str) -> El {
     )
     .role("link")
     .on_press_tx(move |s: &mut State, tx| {
-        tx.live_only();
-        s.newsletter_open(url);
+        tx.instant();
+        s.open_page(url);
     })
 }
 
@@ -153,6 +153,13 @@ pub(super) fn card(state: &State) -> El {
             .child(spacer())
             .child(answers)
     })
+}
+
+/// About how high `settings_card` is with `inside` for its text.
+pub(super) fn settings_height(state: &State, inside: f32) -> f32 {
+    let form = state.newsletter.stage == Stage::Off || state.newsletter.again;
+    let text = 16.0 * (76.0 * 5.9 / inside).ceil();
+    if form { 257.0 + text } else { 127.0 + text }
 }
 
 /// The Newsletter panel in Settings: the form, or where the sign-up stands.
@@ -282,7 +289,10 @@ pub(super) fn settings_card(state: &State) -> El {
                     "Open sign-up page",
                     Button::Quiet,
                     !cancelling,
-                    |s| s.newsletter_open(&s.newsletter.sign_up_page),
+                    |s| {
+                        let page = s.newsletter.sign_up_page.clone();
+                        s.open_page(&page);
+                    },
                 ))
                 .child(another())
                 .child(cancel()),
@@ -311,7 +321,7 @@ pub(super) fn settings_card(state: &State) -> El {
                 "How to unsubscribe",
                 Button::Quiet,
                 true,
-                |s| s.newsletter_open(&newsletter::manage_page()),
+                |s| s.open_page(&newsletter::manage_page()),
             )),
             _ => row().child(another()),
         }
@@ -571,5 +581,33 @@ mod tests {
         assert!(runtime.find(EMAIL).is_some());
         click(&mut runtime, "newsletter-back");
         assert!(runtime.find(EMAIL).is_none());
+    }
+
+    #[test]
+    fn privacy_link_shows_address_when_browser_cannot_open() {
+        let expected = format!(
+            "Could not open your browser. Open this page yourself: {}",
+            newsletter::PRIVACY_URL
+        );
+        for scene in ["newsletter", "newsletter-settings"] {
+            let (mut runtime, _sent) = runtime_with(scene, 1240.0, |s| {
+                s.newsletter.fail_open_url = true;
+            });
+            click(&mut runtime, "newsletter-privacy");
+            assert_eq!(
+                runtime.state.newsletter.opened_urls,
+                [newsletter::PRIVACY_URL],
+                "{scene}"
+            );
+            assert_eq!(
+                runtime.state.status,
+                Some((expected.clone(), true)),
+                "{scene}"
+            );
+            assert!(
+                runtime.a11y_json().contains(&expected),
+                "{scene}: status bar must show the address"
+            );
+        }
     }
 }

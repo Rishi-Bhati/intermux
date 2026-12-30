@@ -76,7 +76,11 @@ pub struct Newsletter {
     tx: Option<Sender<Command>>,
     pub(crate) intents: Arc<Intents>,
     /// Reaches the window from the thread that waits for the browser to open.
-    window: Option<AppHandle<State>>,
+    pub(crate) window: Option<AppHandle<State>>,
+    #[cfg(test)]
+    pub(crate) opened_urls: Vec<String>,
+    #[cfg(test)]
+    pub(crate) fail_open_url: bool,
     pub stage: Stage,
     /// The rules allow asking: open list, not answered before, long enough ago.
     pub may_ask: bool,
@@ -1140,6 +1144,8 @@ struct Worker {
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 
 pub fn start(handle: AppHandle<State>) {
+    let window = handle.clone();
+    handle.update(move |state, _| state.newsletter.window = Some(window));
     *WORKER.lock().unwrap_or_else(PoisonError::into_inner) = Worker::start(handle);
 }
 
@@ -1353,8 +1359,27 @@ impl State {
         }
     }
 
-    pub fn newsletter_open(&self, url: &str) {
-        open_for(url, self.newsletter.window.clone());
+    pub fn open_page(&mut self, url: &str) {
+        if !web_url(url) {
+            self.status = Some((could_not_open(url), true));
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.newsletter.opened_urls.push(url.to_string());
+            if self.newsletter.fail_open_url {
+                self.status = Some((could_not_open(url), true));
+            }
+        }
+        #[cfg(not(test))]
+        {
+            #[cfg(windows)]
+            if crate::win::shell::open(Path::new(url)).is_err() {
+                self.status = Some((could_not_open(url), true));
+            }
+            #[cfg(not(windows))]
+            open_for(url, self.newsletter.window.clone());
+        }
     }
 
     /// InterMux has shown what it does, and this release has not asked yet.
@@ -1545,7 +1570,7 @@ impl State {
         let mut changed =
             before != update.stage || flags_changed || answer.is_some() || bg_cannot_cancel;
         match answer {
-            Some(answer) => self.newsletter_answer(answer, now),
+            Some(answer) => self.newsletter_answer(answer, before, now),
             None if bg_cannot_cancel => self.status = Some((CANNOT_CANCEL.into(), true)),
             None => self.newsletter_moved(before),
         }
@@ -1559,7 +1584,7 @@ impl State {
     }
 
     /// The answer to Subscribe or Cancel.
-    fn newsletter_answer(&mut self, answer: Answer, now: Instant) {
+    fn newsletter_answer(&mut self, answer: Answer, before: Stage, now: Instant) {
         let news = &mut self.newsletter;
         news.sending = false;
         news.cancelling = false;
@@ -1576,6 +1601,7 @@ impl State {
             (Answer::Accepted, Stage::Browser) => BROWSER_STEP.into(),
             (Answer::Accepted, Stage::Subscribed) => SUBSCRIBED.into(),
             (Answer::Accepted, _) => format!("Almost done. Confirm with the link we sent to {to}."),
+            (Answer::Cancelled, _) if before == Stage::Subscribed => "You're unsubscribed.".into(),
             (Answer::Cancelled, _) => "Sign-up cancelled.".into(),
             (Answer::UnsubscribeQueued, _) => {
                 "Saved. InterMux will unsubscribe you when it can reach the server.".into()
@@ -3468,5 +3494,36 @@ mod tests {
         let saved: Value = serde_json::from_str(&storage.snapshot().unwrap()).unwrap();
         assert_eq!(saved["signup_token"], "tok-portal");
         portal.join().unwrap();
+    }
+
+    #[test]
+    fn cancelling_from_subscribed_says_unsubscribed() {
+        let mut state = State::default();
+        let (tx, _rx) = mpsc::channel();
+        state.newsletter_attach(tx);
+        state.newsletter.stage = Stage::Subscribed;
+        state.newsletter_cancel();
+        state.newsletter_update(
+            Update {
+                stage: Stage::Off,
+                answer: Some(Answer::Cancelled),
+                ..Update::default()
+            },
+            Instant::now(),
+        );
+        assert_eq!(state.status, Some(("You're unsubscribed.".into(), false)));
+
+        state.status = None;
+        state.newsletter.stage = Stage::Confirm;
+        state.newsletter_cancel();
+        state.newsletter_update(
+            Update {
+                stage: Stage::Off,
+                answer: Some(Answer::Cancelled),
+                ..Update::default()
+            },
+            Instant::now(),
+        );
+        assert_eq!(state.status, Some(("Sign-up cancelled.".into(), false)));
     }
 }

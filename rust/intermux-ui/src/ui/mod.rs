@@ -18,6 +18,7 @@ use std::time::Instant;
 
 pub use fixtures::SCENES;
 pub(crate) use fixtures::load_demo_icons;
+pub use settings::Section;
 
 const BG: &str = "#0c0d0e";
 const RAIL: &str = "#101113";
@@ -470,6 +471,10 @@ pub fn view(state: &State, ctx: &mut Cx<State>) -> El {
     {
         return pages::setup(state);
     }
+    if state.page != Page::Settings {
+        // Settings evens its columns out afresh the next time it opens.
+        state.settings_right.take();
+    }
     let (title, detail) = page_title(state.page);
     let title_block = heading(title, detail);
     let header = if state.page != Page::Routes {
@@ -562,16 +567,18 @@ pub fn view(state: &State, ctx: &mut Cx<State>) -> El {
             tx.live_only();
         })
         .on_layout_tx(|s: &mut State, [_, _, width, height], tx| {
+            let before = s.memory.window.map(|[width, _]| width);
             s.window_resized(width, height);
+            let settings =
+                s.page == Page::Settings && s.memory.window.map(|[width, _]| width) != before;
             if let Some(due) = s.memory_due() {
                 tx.wake_after(due.saturating_duration_since(Instant::now()));
             }
             let narrow = width < 1030.0;
-            if s.narrow == narrow {
+            if s.narrow == narrow && !settings {
                 tx.live_only();
-            } else {
-                s.narrow = narrow;
             }
+            s.narrow = narrow;
         })
         // An app dropped from the desktop, a file manager or the app menu anywhere but a
         // network card: "Route <app> through…".

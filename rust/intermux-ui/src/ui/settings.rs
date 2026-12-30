@@ -1,22 +1,28 @@
 //! The Settings page, built from the same panels, rows, type and buttons as the Routes page.
 //!
-//! Wide windows get two columns like the dashboard (the main list and a 304 pt side column);
-//! narrow windows stack every section in one column. Only the palette and the generic helpers
-//! of `ui/mod.rs` are used; the few pieces Settings needs on top of them live here.
+//! Wide windows get two equal columns, filled so that both end at about the same height (see
+//! `split`); narrow windows stack every section in one column. Only the palette and the generic
+//! helpers of `ui/mod.rs` are used; the few pieces Settings needs on top of them live here.
 
 use super::*;
 use crate::model::{
     Binding, ConfirmAction, Dialog, Engine, Interface, Page, Removed, Settings, Snapshot, State,
 };
 
-/// The width of the side column, the same as the dashboard's Details column.
-const SIDE: f32 = 304.0;
+/// The space between the columns, and between the sections of a column.
+const GAP: f32 = 19.0;
+/// How many removed routes are listed before "Show all".
+const SHORT_LIST: usize = 5;
+/// Columns this close in height look even.
+const EVEN: f32 = 45.0;
+/// Sections change column under the user's eyes only when the columns have grown this far apart.
+const UNEVEN: f32 = 190.0;
 
 // ---- pure logic ---------------------------------------------------------------------------
 
 /// The sections of the page, in reading order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Section {
+pub enum Section {
     SavedRoutes,
     RecentlyRemoved,
     Authorization,
@@ -28,8 +34,8 @@ pub(super) enum Section {
 }
 
 /// Which sections a platform shows. Passwordless routing is a Linux (polkit) setting only.
-/// Newsletter sits right after RecentlyRemoved so it stays at the top of the side column on wide
-/// windows (never pushed off-screen by long route lists) and in the upper half on narrow ones.
+/// Newsletter sits right after RecentlyRemoved so it stays in the upper half of a narrow window;
+/// on wide ones it opens the right column.
 pub(super) fn sections(windows: bool) -> Vec<Section> {
     let mut list = vec![
         Section::SavedRoutes,
@@ -46,6 +52,67 @@ pub(super) fn sections(windows: bool) -> Vec<Section> {
         Section::About,
     ]);
     list
+}
+
+/// The column a section belongs to, unless moving it evens the columns out.
+fn at_home_on_the_right(section: Section) -> bool {
+    matches!(
+        section,
+        Section::Newsletter | Section::Updates | Section::Diagnostics | Section::About
+    )
+}
+
+/// Which sections go in the right column, given each one's height, so that both columns end at
+/// about the same height. Saved routes, Recently removed and Newsletter always stay where they
+/// are; of the arrangements that look even, the one that moves the fewest sections wins.
+/// `before` is kept while the columns are no further apart than the height beside it, so nothing
+/// jumps while the page is in use.
+fn split(sections: &[(Section, f32)], before: Option<(&[Section], f32)>) -> Vec<Section> {
+    let uneven = |right: &[Section]| {
+        sections
+            .iter()
+            .map(|(section, height)| {
+                if right.contains(section) {
+                    height + GAP
+                } else {
+                    -height - GAP
+                }
+            })
+            .sum::<f32>()
+            .abs()
+    };
+    if let Some((before, spare)) = before
+        && uneven(before) <= spare
+    {
+        return before.to_vec();
+    }
+    let movable: Vec<Section> = sections
+        .iter()
+        .map(|(section, _)| *section)
+        .filter(|section| {
+            !matches!(
+                section,
+                Section::SavedRoutes | Section::RecentlyRemoved | Section::Newsletter
+            )
+        })
+        .collect();
+    (0..1_u32 << movable.len())
+        .map(|moves| {
+            let right: Vec<Section> = sections
+                .iter()
+                .map(|(section, _)| *section)
+                .filter(|section| {
+                    let moved = movable
+                        .iter()
+                        .position(|other| other == section)
+                        .is_some_and(|index| moves & 1 << index != 0);
+                    at_home_on_the_right(*section) != moved
+                })
+                .collect();
+            (uneven(&right).max(EVEN), moves.count_ones(), right)
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map_or_else(Vec::new, |(_, _, right)| right)
 }
 
 /// Whether this is Windows. Before the first snapshot, the build target answers: the
@@ -440,6 +507,7 @@ fn removed_row(state: &State, item: &Removed, index: usize, now: f64, enabled: b
     let args = json!({"iface": item.iface, "app": item.app});
     let forget = args.clone();
     let when = removed_text(item.removed_at, now);
+    let tight = state.narrow || column_width(state) < 450.0;
     let mut line = row()
         .key(format!("removed-{index}"))
         .w_full()
@@ -456,7 +524,7 @@ fn removed_row(state: &State, item: &Removed, index: usize, now: f64, enabled: b
                 .grow(1.0)
                 .min_w(0.0)
                 .child(copy(item.name.clone(), 14.0, 630.0, TEXT).truncate())
-                .child(if state.narrow {
+                .child(if tight {
                     // No room for its own column: the time goes under the network.
                     row()
                         .gap(8.0)
@@ -467,7 +535,7 @@ fn removed_row(state: &State, item: &Removed, index: usize, now: f64, enabled: b
                     mono(network, 11.0, MUTED).truncate()
                 }),
         );
-    if !state.narrow {
+    if !tight {
         line = line.child(copy(when.clone(), 12.0, 500.0, FAINT));
     }
     line.child(
@@ -494,6 +562,19 @@ fn removed_row(state: &State, item: &Removed, index: usize, now: f64, enabled: b
     )
 }
 
+/// How many removed routes the list shows now.
+fn shown_removed(state: &State) -> usize {
+    let removed = state
+        .snapshot
+        .as_ref()
+        .map_or(0, |s| s.recently_removed.len());
+    if state.all_removed {
+        removed
+    } else {
+        removed.min(SHORT_LIST)
+    }
+}
+
 fn recently_removed(state: &State, enabled: bool) -> El {
     let removed = state
         .snapshot
@@ -509,12 +590,28 @@ fn recently_removed(state: &State, enabled: bool) -> El {
         )]
     } else {
         // Newest first.
-        removed
+        let mut items: Vec<El> = removed
             .iter()
             .rev()
+            .take(shown_removed(state))
             .enumerate()
             .map(|(index, item)| removed_row(state, item, index, now, enabled))
-            .collect()
+            .collect();
+        if removed.len() > SHORT_LIST {
+            let all = state.all_removed;
+            items.push(row().w_full().px(14.0).py(8.0).child(row_button(
+                "removed-more".into(),
+                &if all {
+                    "Show fewer".to_string()
+                } else {
+                    format!("Show all {}", removed.len())
+                },
+                "Recently removed routes",
+                true,
+                move |s| s.all_removed = !all,
+            )));
+        }
+        items
     };
     let meta = (!removed.is_empty()).then(|| format!("{} removed", removed.len()));
     section_block(
@@ -720,6 +817,60 @@ fn waiting() -> El {
         )
 }
 
+/// The width of each of the two columns: they share what the 184 pt sidebar and the page's 28 pt
+/// padding leave of the window.
+fn column_width(state: &State) -> f32 {
+    let window = state.memory.window.map_or(1240.0, |[width, _]| width);
+    ((window - 184.0 - 56.0 - GAP) / 2.0).max(300.0)
+}
+
+/// About how high a section is in a column of `width`, title included. Only `split` uses it, so a
+/// line more or less doesn't matter; `both_columns_end_at_about_the_same_height` keeps it honest.
+fn height(state: &State, section: Section, width: f32) -> f32 {
+    /// Lines of about `chars` characters of 12 to 12.5 pt text in `width`.
+    fn lines(chars: f32, width: f32) -> f32 {
+        (chars * 5.9 / width).ceil().max(1.0)
+    }
+    const HEAD: f32 = 33.0;
+    let snapshot = state.snapshot.as_ref();
+    let inside = width - 30.0;
+    let switch = |title: f32, hint: f32| {
+        let room = width - 78.0;
+        27.0 + 18.0 * (title * 7.2 / room).ceil() + 15.0 * lines(hint, room)
+    };
+    HEAD + match section {
+        Section::SavedRoutes => {
+            let old = snapshot.is_some() && !state.saved_routes();
+            switch(58.0, 77.0)
+                + switch(66.0, 53.0)
+                + switch(48.0, 152.0)
+                + if old { 58.0 } else { 0.0 }
+        }
+        Section::RecentlyRemoved => {
+            let removed = snapshot.map_or(0, |s| s.recently_removed.len());
+            match shown_removed(state) {
+                0 if snapshot.is_none() => 42.0,
+                0 => 25.0 + 17.0 * lines(98.0, width - 28.0),
+                rows => rows as f32 * 51.0 + if removed > SHORT_LIST { 47.0 } else { 0.0 },
+            }
+        }
+        Section::Recovery => {
+            let room = width - 120.0;
+            let row = |hint: f32| 45.0 + 15.0 * lines(hint, room);
+            let old = snapshot.is_some() && !state.saved_routes();
+            row(52.0) + row(71.0) + if old { row(41.0) } else { 0.0 }
+        }
+        Section::Authorization => 125.0 + 16.0 * lines(217.0, inside),
+        Section::Diagnostics => {
+            let report = if state.report.is_some() { 106.0 } else { 0.0 };
+            78.0 + 16.0 * lines(82.0, inside) + report
+        }
+        Section::Updates => 105.0 + switch(38.0, 107.0) + switch(21.0, 41.0),
+        Section::Newsletter => newsletter::settings_height(state, inside),
+        Section::About => 147.0,
+    }
+}
+
 /// The Settings page body, drawn below the page heading.
 pub(super) fn settings_page(state: &State) -> El {
     let snapshot = state.snapshot.as_ref();
@@ -747,32 +898,49 @@ pub(super) fn settings_page(state: &State) -> El {
     if state.narrow {
         return page.children(list.into_iter().map(build));
     }
-    let side = |section: &Section| {
-        matches!(
-            section,
-            Section::Authorization
-                | Section::Diagnostics
-                | Section::Updates
-                | Section::Newsletter
-                | Section::About
-        )
+    let width = column_width(state);
+    let heights: Vec<(Section, f32)> = list
+        .iter()
+        .map(|section| (*section, height(state, *section, width)))
+        .collect();
+    let right = {
+        let mut columns = state.settings_right.borrow_mut();
+        let before = columns.take().map(|(at, right)| {
+            let spare = if at == width { UNEVEN } else { EVEN };
+            (right, spare)
+        });
+        let right = split(
+            &heights,
+            before.as_ref().map(|(right, spare)| (&right[..], *spare)),
+        );
+        // Before the first snapshot the lists are empty: that arrangement isn't one to keep.
+        *columns = snapshot.map(|_| (width, right.clone()));
+        right
     };
-    let main = col()
-        .gap(19.0)
-        .grow(1.0)
-        .min_w(0.0)
-        .children(list.iter().filter(|s| !side(s)).map(|s| build(*s)));
-    let aside = col()
-        .w(SIDE)
-        .gap(19.0)
-        .children(list.iter().filter(|s| side(s)).map(|s| build(*s)));
+    let column = |on_the_right: bool| {
+        col()
+            .key(if on_the_right {
+                "settings-right"
+            } else {
+                "settings-left"
+            })
+            .w(0.0)
+            .gap(GAP)
+            .grow(1.0)
+            .min_w(0.0)
+            .children(
+                list.iter()
+                    .filter(|section| right.contains(section) == on_the_right)
+                    .map(|section| build(*section)),
+            )
+    };
     page.child(
         row()
             .w_full()
-            .gap(19.0)
+            .gap(GAP)
             .items_start()
-            .child(main)
-            .child(aside),
+            .child(column(false))
+            .child(column(true)),
     )
 }
 
@@ -967,6 +1135,99 @@ mod tests {
         assert_eq!(windows.get(2), Some(&Section::Newsletter));
     }
 
+    fn with_removed(state: &mut State, count: usize) {
+        if let Some(snapshot) = state.snapshot.as_mut() {
+            snapshot.recently_removed = (0..count)
+                .map(|i| Removed {
+                    iface: "wlan0".into(),
+                    app: format!("/usr/bin/old-{i}"),
+                    name: format!("Old {i}"),
+                    network: Some("Wi-Fi".into()),
+                    removed_at: unix_now() - (i as f64 + 1.0) * 60.0,
+                })
+                .collect();
+        }
+    }
+
+    /// The place of an element: left, top, width, height.
+    fn rect(runtime: &Runtime<State>, key: &str) -> [f32; 4] {
+        let elements = runtime.elements();
+        let found = elements.iter().find(|e| e.key.as_deref() == Some(key));
+        found.unwrap_or_else(|| panic!("no element {key}")).rect
+    }
+
+    #[test]
+    fn both_columns_end_at_about_the_same_height() {
+        let scenes: [fn(&mut State); 5] = [
+            scene_linux,
+            scene_empty,
+            scene_windows,
+            newsletter::scene_linux_subscribed_token,
+            newsletter::scene_windows_subscribed_token,
+        ];
+        for (index, scene) in scenes.into_iter().enumerate() {
+            for removed in [0, 1, 3, 20] {
+                for width in [1030.0, 1240.0, 1560.0, 2560.0] {
+                    let mut state = State::default();
+                    scene(&mut state);
+                    with_removed(&mut state, removed);
+                    state.memory.window = Some([width, 1500.0]);
+                    let runtime = runtime(state, width);
+                    let [left, right] =
+                        ["settings-left", "settings-right"].map(|key| rect(&runtime, key));
+                    let apart = (left[3] - right[3]).abs();
+                    assert!(
+                        // less than the lowest card
+                        apart <= 120.0,
+                        "scene {index}, {removed} removed, {width} wide: {} and {}",
+                        left[3],
+                        right[3]
+                    );
+                    assert!((left[2] - right[2]).abs() < 1.0, "equal widths");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sections_stay_in_their_column_while_the_page_is_in_use() {
+        let (mut runtime, _) = live(scene_linux);
+        let columns = |runtime: &Runtime<State>| {
+            let settings = runtime.state.settings_right.borrow();
+            settings.clone().expect("columns").1
+        };
+        let before = columns(&runtime);
+        runtime.state.report = None;
+        click(&mut runtime, "setting-auto-restore");
+        assert_eq!(columns(&runtime), before, "a shorter card moves nothing");
+        click(&mut runtime, "nav-vpn");
+        assert!(runtime.state.settings_right.borrow().is_none());
+    }
+
+    #[test]
+    fn the_columns_even_out_when_the_first_snapshot_arrives() {
+        let (mut runtime, _) = live(scene_loading);
+        assert!(runtime.state.settings_right.borrow().is_none());
+        scene_linux(&mut runtime.state);
+        click(&mut runtime, "nav-settings");
+        assert!(runtime.state.settings_right.borrow().is_some());
+    }
+
+    #[test]
+    fn a_long_list_of_removed_routes_opens_on_request() {
+        let mut state = State::default();
+        scene_linux(&mut state);
+        with_removed(&mut state, 12);
+        let mut runtime = runtime(state, 1240.0);
+        assert!(runtime.find("removed-4").is_some());
+        assert!(runtime.find("removed-5").is_none());
+        assert!(texts(&runtime).contains("Show all 12"));
+        click(&mut runtime, "removed-more");
+        assert!(runtime.find("removed-11").is_some());
+        click(&mut runtime, "removed-more");
+        assert!(!runtime.state.all_removed);
+    }
+
     #[test]
     fn newsletter_is_visible_without_scrolling_at_default_size() {
         for (windows, saved_count) in [
@@ -1018,6 +1279,78 @@ mod tests {
     }
 
     #[test]
+    fn newsletter_and_updates_cards_fit_with_longer_update_messages() {
+        use crate::updates::CheckError;
+
+        for error in [
+            CheckError::NotPublished,
+            CheckError::Unreachable,
+            CheckError::Unusable,
+        ] {
+            for (name, scene) in [
+                ("linux", scene_linux as fn(&mut State)),
+                ("windows", scene_windows as fn(&mut State)),
+            ] {
+                for width in [1030.0, 1240.0, 1560.0] {
+                    let mut state = State::default();
+                    scene(&mut state);
+                    state.updates.failed = Some(error);
+                    state.memory.window = Some([width, 1500.0]);
+                    let rt = runtime(state, width);
+                    let [left, right] =
+                        ["settings-left", "settings-right"].map(|key| rect(&rt, key));
+                    let apart = (left[3] - right[3]).abs();
+                    assert!(
+                        apart <= 120.0,
+                        "{name} {error:?} at {width}: columns {} vs {} (apart {apart})",
+                        left[3],
+                        right[3]
+                    );
+                    assert!((left[2] - right[2]).abs() < 1.0, "equal column widths");
+                    let updates = rect(&rt, "update-status");
+                    assert!(
+                        updates[2] <= left[2] + 1.0,
+                        "{name} {error:?} at {width}: update-status overflows column ({} > {})",
+                        updates[2],
+                        left[2]
+                    );
+                    let news = rect(&rt, "newsletter");
+                    assert!(
+                        news[2] <= right[2] + 1.0,
+                        "{name} {error:?} at {width}: newsletter overflows column ({} > {})",
+                        news[2],
+                        right[2]
+                    );
+                }
+
+                // Newsletter stays visible without scrolling at default 1240x775 even with longer update copy.
+                let mut state = State::default();
+                scene(&mut state);
+                state.updates.failed = Some(error);
+                let mut rt = Runtime::new(
+                    state,
+                    view,
+                    (1240.0, 775.0),
+                    Env {
+                        system_dark: true,
+                        ..Env::default()
+                    },
+                );
+                rt.frame(1.0 / 60.0);
+                rt.frame(1.0 / 60.0);
+                let (_, btn_y) = rt
+                    .find("newsletter-subscribe")
+                    .expect("newsletter-subscribe visible");
+                let (_, head_y) = rt.find("newsletter").expect("newsletter section");
+                assert!(
+                    head_y < 775.0 && btn_y < 740.0,
+                    "{name} {error:?} at 1240x775: newsletter head_y={head_y}, btn_y={btn_y}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn about_opens_and_closes_licences_dialog() {
         let (mut runtime, _) = live(scene_linux);
         assert!(runtime.state.dialog.is_none());
@@ -1025,7 +1358,7 @@ mod tests {
             rt.find(key).unwrap_or_else(|| panic!("no element {key}"))
         };
         for _ in 0..40 {
-            if place(&runtime, "licences-open").1 < 880.0 {
+            if place(&runtime, "licences-open").1 < 1480.0 {
                 break;
             }
             runtime.wheel(800.0, 500.0, -120.0);
@@ -1034,7 +1367,7 @@ mod tests {
             }
         }
         let (x, y) = place(&runtime, "licences-open");
-        assert!(y < 880.0, "licences-open offscreen at {y}");
+        assert!(y < 1480.0, "licences-open offscreen at {y}");
         runtime.pointer_move(x, y);
         runtime.pointer_down(x, y);
         runtime.frame(1.0 / 60.0);
@@ -1100,7 +1433,7 @@ mod tests {
         let mut runtime = Runtime::new(
             state,
             super::super::view,
-            (width, 900.0),
+            (width, 1500.0),
             Env {
                 system_dark: true,
                 scale: 1.0,
