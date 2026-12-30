@@ -22,7 +22,7 @@ from intermux.apps import firefox
 from intermux.errors import (ConflictError, InterMuxError, NotFoundError, PermissionDeniedError,
                              ValidationError)
 from intermux.system import adopt as adopt_sys
-from intermux.system import commands, firewall, flows, netinfo, netns, procs, routing, shaping, traffic, wifi
+from intermux.system import arp, commands, firewall, flows, netinfo, netns, procs, routing, shaping, traffic, wifi
 from intermux.system.session import UserInfo
 
 log = logging.getLogger("intermux.engine")
@@ -227,6 +227,7 @@ def _rollback_bind(st: state.State, iface: str, subnet: ipaddress.IPv4Network, n
         st.forget_iface(iface)
         if not st.bindings:
             st.ip_forward_prev = None
+        _sync_arp(st)
         state.save_state(st, config.STATE_FILE)
     except Exception as exc:  # never mask the original failure
         log.warning("rollback of the failed bind on %s failed: %s", iface, exc)
@@ -260,6 +261,7 @@ def _bind_plumbed(st: state.State, app_path: str, iface: str, interface: netinfo
     table = config.TABLE_BASE + index
     priority = config.PRIORITY_BASE + index
     routing.ensure_policy(subnet, iface, table, priority, gateway, host_v)
+    _sync_arp(st)
     warnings += configure_namespace_dns(ns, ns_v, str(subnets.ns_ip(subnet)),
                                         st.dns.get(iface) or namespace_dns_servers(interface))
     warnings += _apply_limits(iface, st.limits.get(iface))
@@ -556,6 +558,7 @@ def _move_adoption(iface: str, app: str, to: str, *, user: UserInfo, restore_fla
         adopt_sys.apply_policy(a.slot, to, gateway)
         adopt_sys.apply_nft(a.slot, a.group, to)
         a.iface, a.egress, a.paused, a.network, a.restore = to, None, False, network, restore_flag
+    _sync_arp(st)
     _drop_saved(st, user.uid, iface, app)
     st.upsert_saved_route(user.uid, to, app, restore_flag, network)
     warnings: List[str] = []
@@ -599,6 +602,7 @@ def _move_namespace_route(st: state.State, binding: state.Binding, to: str, *, u
         st.egress[binding.iface] = to
     binding.restore, binding.network = restore_flag, network
     _apply_lane(st, binding.iface)
+    _sync_arp(st)
     _drop_saved(st, user.uid, lane, binding.app)
     st.upsert_saved_route(user.uid, to, binding.app, restore_flag, network)
     warnings = _reset_lane(st, [binding])
@@ -649,6 +653,7 @@ def move_app(iface: str, app: str, to: str, *, user: UserInfo, env: Dict[str, st
     if cidr is not None and not st.bindings_for_iface(ns_iface) and not procs.pids_in_netns(binding.namespace):
         _safe(_teardown_iface, ns_iface, cidr)
         st.forget_iface(ns_iface)
+    _sync_arp(st)
     state.save_state(st, config.STATE_FILE)
     return dict(result, moved_from=iface)
 
@@ -675,6 +680,7 @@ def remove_namespace(iface: str, *, uid: int) -> Dict[str, Any]:
     st.forget_iface(iface)
     if not st.bindings:
         st.ip_forward_prev = None
+    _sync_arp(st)
     state.save_state(st, config.STATE_FILE)
     return {"iface": iface, "removed": True, "apps": names, "still_running": []}
 
@@ -708,6 +714,7 @@ def teardown_idle() -> Dict[str, Any]:
 
     if not st.bindings:
         st.ip_forward_prev = None       # forwarding itself is left on: other services may depend on it
+    _sync_arp(st)
     state.save_state(st, config.STATE_FILE)
     return {"removed": removed, "torn_down_ifaces": torn}
 
@@ -765,7 +772,10 @@ def refresh_routes(full: bool = True) -> Dict[str, Any]:
         if _safe(routing.ensure_policy, net, dev, table, config.PRIORITY_BASE + index, gateway, host_v):
             refreshed.append(iface)
             log.info("re-added the policy route for %s via %s", iface, gateway)
+    state_changed = _sync_arp(st, current=current)
     if st.flow_resets and _expire_flow_resets(st):
+        state_changed = True
+    if state_changed:
         state.save_state(st, config.STATE_FILE)
     return {"refreshed": refreshed}
 
@@ -866,7 +876,9 @@ def reset(kill_apps: bool = False, uid: Optional[int] = None) -> Dict[str, Any]:
         last_event_id=st.last_event_id,
         flow_resets={key: until for key, until in st.flow_resets.items()
                      if (key == state.RESET_HOST_KEY and kept_adoptions) or key[len("ns:"):] in busy},
+        arp_prev={k: dict(v) for k, v in st.arp_prev.items()},
     )
+    _sync_arp(kept_state)
     state.save_state(kept_state, config.STATE_FILE)
     return {"namespaces": [ns for ns in namespaces if ns not in busy], "veths": veths,
             "rules": len(rules), "nat_rules": len(nat_lines), "still_running": still_running,
@@ -957,6 +969,8 @@ def adopt(iface: str, app: str, *, user: UserInfo, restore_flag: bool = True, ne
         _safe(adopt_sys.release_group, group, [], origins=origins, uid=user.uid)
         _safe(adopt_sys.delete_nft, slot)
         _safe(adopt_sys.remove_policy, slot)
+        if _sync_arp(st):
+            _safe(state.save_state, st, config.STATE_FILE)
 
     moved: List[int] = []
     policy_warnings: List[str] = []
@@ -972,6 +986,7 @@ def adopt(iface: str, app: str, *, user: UserInfo, restore_flag: bool = True, ne
             # Routes and the fwmark rule first, marking last: packets are never marked before a complete
             # table exists for them to follow.
             policy_warnings = adopt_sys.apply_policy(slot, iface, gateway)
+            _sync_arp(st, extra_devs=(iface,))
             adopt_sys.apply_nft(slot, group, iface)
     except Exception as exc:
         rollback()
@@ -1060,6 +1075,7 @@ def release_adoption(adopt_id: str, *, user: Optional[UserInfo] = None) -> Dict[
     if remaining:
         return {"released": released, "still_running": remaining}
     st.adoptions = [x for x in st.adoptions if x.id != adopt_id]
+    _sync_arp(st)
     state.save_state(st, config.STATE_FILE)
     return {"released": released, "still_running": []}
 
@@ -1558,6 +1574,7 @@ def remove_route(iface: str, app: str, *, user: UserInfo) -> Dict[str, Any]:
         if not binding.released:
             outcome.append(_release_binding(st, binding))
     _drop_saved(st, user.uid, iface, app)
+    _sync_arp(st)
     state.save_state(st, config.STATE_FILE)
     return {"iface": iface, "app": app, "outcome": outcome}
 
@@ -1582,6 +1599,7 @@ def restore_route(iface: str, app: str, *, user: UserInfo, restore_flag: bool = 
         else:
             st.egress.pop(binding.iface, None)
         _apply_lane(st, binding.iface)
+        _sync_arp(st)
         _reset_lane(st, [binding])
         _remember_route(st, user.uid, iface, app, binding.restore, binding.network, None)
         state.save_state(st, config.STATE_FILE)
@@ -1754,9 +1772,42 @@ def restore_pass(*, gone: Optional[Dict[Any, float]] = None, now: Optional[float
                 changed = True
         except (InterMuxError, OSError) as exc:
             log.warning("restore pass for adoption %s failed: %s", a.id, exc)
+    if (changed or st.arp_prev) and _sync_arp(st, current=current):
+        changed = True
     if changed:
         state.save_state(st, config.STATE_FILE)
     return {key: value for key, value in report.items() if value}
+
+
+def _sync_arp(st: state.State, *, current: Optional[Dict[str, netinfo.Interface]] = None,
+              extra_devs: Sequence[str] = ()) -> bool:
+    """Keep per-card arp_ignore and arp_announce in step with active routes on shared subnets. Never raises."""
+    routed = arp.routed_devices(st, extra=extra_devs)
+    if not routed and not st.arp_prev:
+        return False
+    if routed:
+        if current is None:
+            try:
+                interfaces = netinfo.list_interfaces()
+            except (InterMuxError, OSError) as exc:
+                log.warning("cannot list interfaces for ARP isolation: %s", exc)
+                return False
+        else:
+            interfaces = list(current.values())
+        wanted = arp.shared_subnet_ifaces(routed, interfaces)
+    else:
+        interfaces = list(current.values()) if current is not None else []
+        wanted = set()
+    try:
+        return arp.sync(
+            st.arp_prev,
+            wanted,
+            interfaces,
+            before_write=lambda: state.save_state(st, config.STATE_FILE),
+        )
+    except Exception as exc:  # noqa: BLE001 - ARP tuning must never break routing
+        log.warning("cannot update ARP settings: %s", exc)
+        return False
 
 
 def restore_now(iface: str, *, user: UserInfo) -> Dict[str, Any]:

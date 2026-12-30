@@ -133,6 +133,8 @@ class State:
     # Reject windows for open connections that were reset on a move: key (RESET_HOST_KEY or "ns:<namespace>")
     # -> epoch seconds when the window has ended and its table can be deleted.
     flow_resets: Dict[str, float] = field(default_factory=dict)
+    # Per-card ARP sysctl values before InterMux raised them on shared-subnet cards: iface -> {knob: prev}.
+    arp_prev: Dict[str, Dict[str, str]] = field(default_factory=dict)
 
     def forget_iface(self, iface: str) -> None:
         """Drop everything kept per interface once its namespace is gone."""
@@ -231,7 +233,34 @@ def state_from_dict(data: Dict[str, Any]) -> State:
         events=events,
         last_event_id=max(last_event_id, max((e.id for e in events), default=0)),
         flow_resets=_flow_resets_from_dict(data.get("flow_resets")),
+        arp_prev=_arp_prev_from_dict(data.get("arp_prev")),
     )
+
+
+_ARP_KNOBS = ("arp_ignore", "arp_announce")
+_FORBIDDEN_ARP_IFACES = frozenset({".", "..", "all", "default", "lo"})
+
+
+def _arp_prev_from_dict(raw: Any) -> Dict[str, Dict[str, str]]:
+    found: Dict[str, Dict[str, str]] = {}
+    if not isinstance(raw, dict):
+        return found
+    for iface, knobs in raw.items():
+        if (not isinstance(iface, str) or not _IFACE_NAME_RE.fullmatch(iface)
+                or iface in _FORBIDDEN_ARP_IFACES or not isinstance(knobs, dict)):
+            log.warning("ignoring malformed arp_prev entry: %r -> %r", iface, knobs)
+            continue
+        clean: Dict[str, str] = {}
+        for key, val in knobs.items():
+            if key in _ARP_KNOBS and isinstance(val, (str, int)) and not isinstance(val, bool):
+                text = str(val).strip()
+                if text.isdigit():
+                    clean[key] = text
+                    continue
+            log.warning("ignoring malformed arp_prev knob: %r.%r -> %r", iface, key, val)
+        if clean:
+            found[iface] = clean
+    return found
 
 
 _FLOW_RESET_KEY_RE = re.compile(r"^(host|ns:ns_[0-9a-f]{8})$")

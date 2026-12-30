@@ -70,16 +70,21 @@ def _empty_group(pids: Optional[Iterable[int]]) -> bool:
     return pids is not None and not list(pids)
 
 
+def _has_arp_prev(st: state.State) -> bool:
+    prev = getattr(st, "arp_prev", None)
+    return isinstance(prev, dict) and bool(prev)
+
+
 def _default_check() -> bool:
     st = state.load_state(config.STATE_FILE)
     if not (st.bindings or st.subnets or st.adoptions):
-        return False
+        return _has_arp_prev(st)
     return needs_teardown(st, live_netns_inodes(), procs.netns_inode, adopt_sys.read_group_pids_or_none)
 
 
 def _has_routes() -> bool:
     st = state.load_state(config.STATE_FILE)
-    return bool(st.subnets or st.adoptions)
+    return bool(st.subnets or st.adoptions or _has_arp_prev(st))
 
 
 def refresh_adoption_routes() -> Dict[str, Any]:
