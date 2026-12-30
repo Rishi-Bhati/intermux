@@ -48,6 +48,8 @@ First stable 3.0 release for Linux, Windows and Android. Includes everything fro
 - **The engine log can be opened (Windows).** Administrators can read `engine.log`.
 - **Network cards inside a Hyper-V virtual machine (Windows).** InterMux took them for virtual adapters. They are now treated as real networks.
 - **Newsletter offer timing and cancellation (Linux, Windows and Android).** The newsletter offer waits until any update notice is dismissed, and pending cancellations remain visible across restarts until finished. Cancelling a queued or browser-check attempt leaves any earlier sign-up untouched.
+- **Two Wi-Fi cards on the same router (Linux).** Two Wi-Fi cards on the same router now each carry their own downloads.
+- **firewalld with the packaged build (Linux).** Works again with firewalld when installed from the package.
 - **Dialog positioning on Android 10.** Dialogs stay steady when the keyboard grows a line.
 
 ## [3.0.0-beta.2.1] — 2026-12-06
