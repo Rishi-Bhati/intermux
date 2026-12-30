@@ -74,7 +74,7 @@ It is skipped unless `INTERMUX_INTEGRATION=1` is set and the process runs as roo
       "platforms": {
         "linux": { "asset": "intermux-linux-x86_64.tar.gz", "sha256": "…" },
         "windows": { "asset": "InterMux.exe", "sha256": "…" },
-        "android": { "asset": "InterMux.apk", "sha256": "…", "build": 5, "min_sdk": 29 }
+        "android": { "asset": "intermux-android-3.0.0+a5-release.apk", "sha256": "…", "build": 5, "min_sdk": 29 }
       }
     },
     "beta": { }

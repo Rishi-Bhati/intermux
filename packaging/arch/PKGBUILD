@@ -44,7 +44,7 @@ build() {
         fi
     done
     # Rune is the default interface; INTERMUX_BUILD_RUNE=0 skips it and =1 makes a failed build fatal.
-    # A source tarball without rust/intermux-ui (such as the 3.0.0-beta.1 tag) keeps the Tk interface.
+    # A source tarball without rust/intermux-ui keeps the Tk interface.
     if [ -f packaging/linux/build-ui.sh ]; then
         sh packaging/linux/build-ui.sh "$srcdir/dist/intermux" "$srcdir/cargo-ui-target"
     fi

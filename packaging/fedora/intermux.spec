@@ -76,7 +76,7 @@ for bin in intermuxd intermux-tray; do
     fi
 done
 %if %{with rune}
-# A source tarball without rust/intermux-ui (such as the 3.0.0-beta.1 tag) keeps the Tk interface.
+# A source tarball without rust/intermux-ui keeps the Tk interface.
 if [ -f packaging/linux/build-ui.sh ]; then
     sh packaging/linux/build-ui.sh "$PWD/dist/intermux" "$PWD/cargo-ui-target"
 fi
@@ -156,8 +156,8 @@ fi
 %{_presetdir}/90-intermux.preset
 
 %changelog
-* Tue Dec 29 2026 Rishi-Bhati <bhatirishi5@gmail.com> - 3.0.0-1
-- 3.0.0: stable release for Linux, Windows and Android; update notices, optional release newsletter, open-source licence notices, Windows tray and multi-user improvements, reconnect open connections on move, and fixes since 3.0.0-beta.2 (update date when tagging)
+* Wed Dec 30 2026 Rishi-Bhati <bhatirishi5@gmail.com> - 3.0.0-1
+- 3.0.0: stable release for Linux, Windows and Android; update notices, optional release newsletter, open-source licence notices, Windows tray and multi-user improvements, reconnect open connections on move, two Wi-Fi cards on the same router, and firewalld fix
 
 * Sun Dec 06 2026 Rishi-Bhati <bhatirishi5@gmail.com> - 3.0.0-0.3.beta2.1
 - 3.0.0 beta 2.1 (pre-release): the 3.0 window is back to its card layout with the beta 2 features inside it; new Settings page; drag an app icon onto InterMux to route it, now also on Wayland

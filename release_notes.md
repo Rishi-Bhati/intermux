@@ -1,8 +1,39 @@
 # InterMux Release Notes
 
-## v3.0.0-beta.1 — Background daemon and tray (beta)
+## v3.0.0 — Linux, Windows, and Android
 
-This is a beta for testing. Version 2.2.1 remains the stable release, so install this beta only if you want to help test it.
+InterMux 3.0.0 is the stable release for Linux, Windows, and Android.
+
+### What's new
+
+* **Android app (new).** For Android 10 and newer on 64-bit ARM, without root. Route apps through Wi-Fi, mobile data (each SIM on dual-SIM phones) or Ethernet, with saved routes, auto-restore, Undo, Recently removed, DNS and speed limits, home-screen widgets, app shortcuts, a Quick Settings tile, pings, and two looks (InterMux or Material You on Android 12+).
+* **Windows desktop app (`InterMux.exe`).** Single file with the Rune window, tray icon (**InterMux tray** in the Start menu, with **Start at sign-in** off by default), setup, Wintun-based Go engine, per-user isolation on shared computers, and an uninstall flow that removes the background service.
+* **Saved routes and auto-restore (Linux, Windows, Android).** Routes survive closing the window, restarts, and reboots. While a route's network is away, traffic is paused instead of leaking onto another network, and restored automatically when the same network returns.
+* **Card layout, drag and drop, and Settings (Linux and Windows).** Network cards hold their apps with status, **Details**, **+ Route an app**, **Launch queue**, **VPN** (Linux), and **Settings** (Saved routes, Recently removed, Newsletter, Authorization/Passwordless on Linux, Recovery, Diagnostics, Updates, and About with open-source licences). Drag apps between cards or drop app icons onto the window (Wayland, X11, and Windows).
+* **Move without restarting and reconnect open connections.** Move a running app to another network without closing it (on Linux, when it is alone in its route). **Reconnect open connections when moving an app** is on by default so open connections switch to the new network.
+* **Tray "Move to" (Linux and Windows).** Move any routed app to another network or **Default network** straight from the tray.
+* **Two Wi-Fi cards on the same router (Linux).** Each card carries its own downloads.
+* **Update notices and optional release newsletter.** InterMux checks `update.json` on GitHub at most once a day and shows a notice without installing anything; Settings → Updates turns it off. The optional newsletter is offered from the third opening once a route has worked; **Maybe later** brings it back once, 3 days later at the earliest. It is never offered more than twice, and never after **Don't ask again** or a sign-up; you can sign up any time in Settings. A beta version signs up for beta and stable news; a stable version signs up for stable news only.
+* **Cleaner bug reports and firewalld fix.** Personal details (names, addresses, network names, tokens, and account IDs) are replaced with placeholders before writing a report or sharing a log on every platform. On Linux, `nft` is now required and `conntrack` is optional; firewalld works again with the packaged build.
+
+### Install or update
+
+* **Linux:** `curl -fsSL https://intermux.me/install.sh | sh` (or `intermux-linux-x86_64.tar.gz` and `.sha256` from the release)
+* **Windows (PowerShell):** `irm https://intermux.me/install.ps1 | iex` (or download `InterMux.exe` from the release)
+* **Android:** download `intermux-android-3.0.0+a5-release.apk` and `intermux-android-3.0.0+a5-release.apk.sha256` from the [3.0.0 release](https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0), verify the checksum, and open the APK on your phone.
+
+### Known limitations
+
+* **Linux:** Moving a running app without restarting it works only when the app is alone in its route; otherwise use **Close and reopen**. The pre-built bundle requires glibc 2.35 or newer.
+* **Windows:** `InterMux.exe` is not code-signed yet, so SmartScreen warns (**More info**, then **Run anyway**). Apps that resolve names through the Windows DNS Client service use the default network's DNS even when routed.
+* **Android:** Only one VPN app can run at a time, InterMux cannot stop or restart other apps, DNS lookups without an owning app use the default network when routed apps span multiple networks, and pings get replies only while all routed apps share one network and none is waiting.
+* InterMux changes system networking; try it first on a machine where you can recover from a mistake.
+
+---
+
+## v3.0.0-beta.1 — Background daemon and tray (beta, historical)
+
+This was a pre-release beta for testing.
 
 ### What's new
 

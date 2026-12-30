@@ -1,13 +1,13 @@
 # One-line installers
 
 This directory holds the scripts behind InterMux's one-line install commands. They are served
-straight from GitHub, so they work today without a website:
+from GitHub and redirected from `intermux.me`:
 
 | Platform | Command |
 |----------|---------|
-| Linux (curl) | `curl -fsSL https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.sh \| sh` |
-| Linux (wget) | `wget -qO- https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.sh \| sh` |
-| Windows (PowerShell) | `irm https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.ps1 \| iex` |
+| Linux (curl) | `curl -fsSL https://intermux.me/install.sh \| sh` |
+| Linux (wget) | `wget -qO- https://intermux.me/install.sh \| sh` |
+| Windows (PowerShell) | `irm https://intermux.me/install.ps1 \| iex` |
 
 ## `install.sh` (Linux)
 
@@ -25,10 +25,10 @@ POSIX `sh`, so it runs under dash, bash or busybox. Run it as your normal user; 
 Options go after `sh -s --`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.sh | sh -s -- --version 2.0.1
-curl -fsSL https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.sh | sh -s -- --from-source
-curl -fsSL https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.sh | sh -s -- --no-deps
-curl -fsSL https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.sh | sh -s -- --uninstall
+curl -fsSL https://intermux.me/install.sh | sh -s -- --version 2.2.1
+curl -fsSL https://intermux.me/install.sh | sh -s -- --from-source
+curl -fsSL https://intermux.me/install.sh | sh -s -- --no-deps
+curl -fsSL https://intermux.me/install.sh | sh -s -- --uninstall
 ```
 
 Running it again updates to the newest release.
@@ -45,17 +45,25 @@ background service (the first time, and after an update), and when uninstalling 
 that is refused, nothing is removed.
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.ps1))) -Version 3.0.0
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.ps1))) -Uninstall
+& ([scriptblock]::Create((irm https://intermux.me/install.ps1))) -Version 3.0.0
+& ([scriptblock]::Create((irm https://intermux.me/install.ps1))) -Uninstall
 ```
 
-## Serving the scripts from your own domain
+## Short URLs on `intermux.me`
 
-The goal is `curl -fsSL https://intermux.dev/install | sh` (use whatever domain you own). The scripts stay
-in this directory; the domain only redirects to them. `curl -L` (part of `-fsSL`), `wget` and `irm` all
-follow redirects.
+`intermux.me` is live and redirects `/install`, `/install.sh` and `/install.ps1` to the scripts in this directory (`next.config.ts` in `website/`). `curl -L` (part of `-fsSL`), `wget` and `irm` all follow the temporary (302/307) redirects, so users can run:
 
-**From the Next.js site (Vercel or similar).** Add redirects in `next.config.ts`:
+```sh
+curl -fsSL https://intermux.me/install.sh | sh
+```
+
+```powershell
+irm https://intermux.me/install.ps1 | iex
+```
+
+The `RAW_URL` line in `install.sh` and the redirect targets in `website/next.config.ts` continue to point at this directory on GitHub so the scripts stay in one place.
+
+**If you host redirects yourself (Next.js).** Add redirects in `next.config.ts`:
 
 ```ts
 async redirects() {
@@ -68,12 +76,7 @@ async redirects() {
 },
 ```
 
-**With only DNS (Cloudflare).** Point a subdomain such as `get.intermux.dev` at Cloudflare and add
-Redirect Rules for `/install` and `/install.ps1` to the raw URLs above (302).
-
-Use temporary (302/307) redirects, not permanent ones, so you can move the target later. After the domain
-works, update the commands in the main README, in the `RAW_URL` line of `install.sh` (it is printed in
-the uninstall hint) and in the comments at the top of both scripts.
+Use temporary (302/307) redirects, not permanent ones, so you can move the target later.
 
 ## Testing changes
 

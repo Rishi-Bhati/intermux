@@ -7,7 +7,7 @@ Earlier releases are described in [release_notes.md](release_notes.md).
 
 ## [Unreleased]
 
-## [3.0.0] — Unreleased
+## [3.0.0] — 2026-12-30
 
 First stable 3.0 release for Linux, Windows and Android. Includes everything from the 3.0 betas plus the additions and fixes below.
 
@@ -25,7 +25,7 @@ First stable 3.0 release for Linux, Windows and Android. Includes everything fro
 - **Pings from routed apps (Android).** IPv4 and IPv6 pings now get replies through the app's network. Android does not tell InterMux which app sent a ping, so a ping gets no reply while routed apps use different networks, or while one of them waits for its network. It never leaves through another network.
 - **Update notices (Linux, Windows and Android).** When a newer InterMux is published, the window and the Android app say so, with "What's new", how to update this kind of install, and "Skip this version". InterMux never downloads or installs an update itself. The check runs when InterMux opens, at most once a day. It reads one public file on GitHub and sends nothing about you or your computer. Settings → Updates has "Check now" and switches for the check and for beta versions. Stable versions hear only of stable versions. On Linux, `intermux update --check` prints the same answer, and the Tk window shows it on one line.
 - **Open reporting portal (Android).** Settings → Diagnostics has the same button as on Linux.
-- **Email about new versions (optional).** Settings has a Newsletter section on Linux, Windows and Android. InterMux also offers it on the routes page, from the third opening on and only after a route has worked: at most once per release line (such as 3.0), and twice in all. "Maybe later" and "Don't ask again" are one press. Before you sign up, InterMux only asks the mailing-list server whether sign-up is open. When you sign up, it sends the address and name you typed, plus its version, platform and a random number. While you are signed up, it checks about once a day whether you still are. You can cancel a pending sign-up or unsubscribe right in Settings; if you are offline, InterMux remembers and tries again later. The website has the same form, and `intermux newsletter` prints the page.
+- **Email about new versions (optional).** Settings has a Newsletter section on Linux, Windows and Android. InterMux also offers it on the routes page, from the third opening once a route has worked. "Maybe later" brings it back once, 3 days later at the earliest; it is never offered more than twice, and never after "Don't ask again" or a sign-up. You can sign up any time in Settings. A beta version signs up for beta and stable news; a stable version signs up for stable news only. Before you sign up, InterMux only asks the mailing-list server whether sign-up is open. When you sign up, it sends the address and name you typed, plus its version, platform and a random number. While you are signed up, it checks about once a day whether you still are. You can cancel a pending sign-up or unsubscribe right in Settings; if you are offline, InterMux remembers and tries again later. The website has the same form, and `intermux newsletter` prints the page.
 - **Open-source licences (Linux, Windows and Android).** Settings → About opens the third-party notices for all bundled libraries, fonts, and components.
 
 ### Changed
@@ -48,6 +48,7 @@ First stable 3.0 release for Linux, Windows and Android. Includes everything fro
 - **The engine log can be opened (Windows).** Administrators can read `engine.log`.
 - **Network cards inside a Hyper-V virtual machine (Windows).** InterMux took them for virtual adapters. They are now treated as real networks.
 - **Newsletter offer timing and cancellation (Linux, Windows and Android).** The newsletter offer waits until any update notice is dismissed, and pending cancellations remain visible across restarts until finished. Cancelling a queued or browser-check attempt leaves any earlier sign-up untouched.
+- **Newsletter reminder timing (Linux, Windows and Android).** Choosing "Maybe later" brings the newsletter card back once after 3 days regardless of version; a second "Maybe later", "Don't ask again", or any sign-up stops the card for good.
 - **Two Wi-Fi cards on the same router (Linux).** Two Wi-Fi cards on the same router now each carry their own downloads.
 - **firewalld with the packaged build (Linux).** Works again with firewalld when installed from the package.
 - **Dialog positioning on Android 10.** Dialogs stay steady when the keyboard grows a line.

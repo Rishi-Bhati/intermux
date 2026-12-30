@@ -100,7 +100,8 @@ There is no account and no analytics. The only traffic that leaves the phone thr
 
 - **DNS.** Name lookups go to the network's own DNS servers, or to the ones you set. If the network's own servers do not answer, InterMux tries `1.1.1.1` and `9.9.9.9`. When you set DNS servers yourself, it sends each one a test query.
 - **Update check** reads `update.json` on GitHub at most once a day when you open InterMux; turn it off in Settings → Updates.
-- **Newsletter** talks to `https://bydel.rishi.website` only to check whether sign-up is open before offering it, to subscribe if you ask, and to check an existing sign-up's status.
+- **Newsletter** talks to `https://bydel.rishi.website` only to check whether sign-up is open before offering it, to subscribe if you ask, and to check an existing sign-up's status. It is offered from the third opening once a route has worked; **Maybe later** brings it back once, 3 days later at the earliest. InterMux offers it at most twice; after that, or after **Don't ask again** or a sign-up, it no longer asks the server. You can sign up any time in Settings. A beta version signs up for beta and stable news; a stable version signs up for stable news only. Against abuse, the server counts requests per IP address using only a scrambled form of the address for a short time (never with your sign-up), and may ask you to finish a Cloudflare check in your browser. The server keeps which emails were sent to you and whether they arrived; you can unsubscribe in Settings or from any email link.
+- **Bug reports** are saved as a file on your device and sent nowhere unless you choose to share one.
 - **Check public IP** asks `https://api.ipify.org` for the address it sees, only when you tap it.
 - **Open reporting portal** opens a web page in your browser.
 

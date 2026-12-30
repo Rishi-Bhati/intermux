@@ -2,14 +2,13 @@
 
 # InterMux
 
-**Per-app network routing and split tunneling for Linux — bind individual applications to specific network interfaces.**
+**Per-app network routing and split tunneling for Linux, Windows, and Android — bind individual applications to specific network interfaces.**
 
 [Website](https://intermux.me) · [Documentation](https://intermux.me/docs) · [Use Cases & Guides](https://intermux.me/guides) · [Releases](https://github.com/Rishi-Bhati/intermux/releases)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](license)
-[![Platform: Linux](https://img.shields.io/badge/platform-Linux-orange.svg)](#requirements)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/downloads/)
-[![Status: beta](https://img.shields.io/badge/status-beta-yellow.svg)](#limitations)
+[![Platforms: Linux | Windows | Android](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20Android-orange.svg)](#supported-platforms)
+[![Status: stable](https://img.shields.io/badge/status-stable-green.svg)](#limitations)
 
 <br>
 
@@ -27,7 +26,7 @@ InterMux includes both a desktop GUI and a full CLI. Version 3.0.0 is the stable
 
 ## Common use cases
 
-- **Use Wi-Fi, Ethernet, and phone tethering at the same time (Dual-WAN / Multi-link).** Split heavy downloads, web browsing, and low-latency calls across separate physical connections instead of crowding one default gateway.
+- **Use Wi-Fi, Ethernet, and phone tethering at the same time (Dual-WAN / Multi-link).** Split heavy downloads, web browsing, and low-latency calls across separate physical connections instead of crowding one default gateway. Two Wi-Fi cards on the same router work in 3.0.0: each card carries its own downloads.
 - **Per-app VPN split tunneling.** Bind a single application (like a torrent client or work browser) to a WireGuard (`wg`), OpenVPN (`tun`), or `ppp` interface while the rest of your system stays on your direct connection.
 - **ForceBindIP alternative for Linux & Windows.** Route multi-process desktop apps (Firefox, Chromium, Electron apps) and already-running sessions without breaking DNS or leaking traffic.
 - **Per-interface DNS & bandwidth limiting.** Assign custom DNS presets per namespace and cap upload/download speeds with `tc`.
@@ -42,11 +41,11 @@ InterMux includes both a desktop GUI and a full CLI. Version 3.0.0 is the stable
 
 ## What it does
 
-- **Bind an application to an interface.** In 3.0, use **+ Route an app** on the network's card. In the 2.2.1 Tk window, pick an interface and an application in the New binding form, then start it. The application starts with all its traffic going through that interface.
-- **Route a running app.** In 2.2.1, if the application is already open, choose "Shift current session" in the prompt instead of restarting it. InterMux moves the running copy onto the chosen interface without closing it. In 3.0, a running app can be moved without restarting it; see [New in 3.0](#new-in-30).
-- **See every connection and app.** In 3.0 each network is a card with its apps on it. In 2.2.1 the Bindings table has one row per interface, with the apps routed through it listed under it. Each 2.2.1 row shows its status, PID, download and upload speed, a graph of the last minute, its speed limit, DNS and public IP.
-- **See the status.** The network cards (3.0) or Bindings table (2.2.1) and `intermux status` show every binding and every routed running app. `intermux status` also shows the DNS, bandwidth limit and traffic of each interface namespace.
-- **Tune each connection.** For an interface, set its DNS servers, set a speed limit, or remove its namespace with everything in it. For an app, restart it, move it to another interface, or stop it.
+- **Bind an application to an interface.** Use **+ Route an app** on the network's card (or `intermux bind`). The application starts with all its traffic going through that interface.
+- **Route a running app.** Move an already open application onto another network without closing it; see [New in 3.0](#new-in-30).
+- **See every connection and app.** Each network is a card with its routed apps on it, showing each app's status, live speeds, and actions in the **Details** panel.
+- **See the status.** The network cards and `intermux status` show every binding and every routed running app. `intermux status` also shows the DNS, bandwidth limit and traffic of each interface namespace.
+- **Tune each connection.** For an interface, set its DNS servers, set a speed limit, or remove its namespace (or all routes on it, on Windows). For an app, start or restart it, move it to another interface, remove its route, or stop it.
 - **Verify the exit IP.** InterMux asks a public IP service which address it sees from inside a given interface.
 - **Clean up automatically.** When the last process of a bound application exits, a background watcher removes the plumbing for that binding.
 
@@ -61,7 +60,7 @@ InterMux 3.0.0 has the same core features on Linux and Windows, unless noted.
 - **Drag and drop.** Drag an app onto another network card to move it, or onto the **Default network** zone to remove its route. Drag an app icon onto InterMux to route it: from the application menu, the task manager, the desktop or the file manager on Linux, or from Explorer, the desktop or the Start menu on Windows. Drop it on a network card to route it through that network, or anywhere else in the window to choose the network. This works on Wayland too (tested on KDE Plasma), as well as X11 and Windows.
 - **Move a running app without restarting it.** On Linux this works only when the app is alone in its route; otherwise use Close and reopen.
 - **Window.** The 3.0 window has the original card layout: network cards with their apps, a Details panel, "+ Route an app", and the Launch queue and VPN pages. Each app's status shows on its card, and its actions are in Details. Undo is in the status line at the bottom instead of most confirmations, and keyboard shortcuts still work.
-- **Settings page.** Saved routes switches, Recently removed (with Restore and Forget), Passwordless (Linux), Recovery (Re-apply saved routes and Reset everything), Diagnostics with the last report, and About (the version, the platform and, on Windows, whether the engine runs).
+- **Settings page.** Saved routes switches, Recently removed (with Restore and Forget), **Newsletter**, **Authorization** (Passwordless routing, Linux), Recovery (Re-apply saved routes and Reset everything), Diagnostics with the last report, Updates, and About (the version, the platform, open-source licences and, on Windows, whether the engine runs).
 - **Update notices.** InterMux says when a newer version is published and shows how to update it. It installs nothing by itself. Settings → Updates turns the check off.
 - The "already running" choice is remembered per app.
 - Networks are titled by their Wi-Fi name, and the window remembers its layout.
@@ -71,7 +70,8 @@ InterMux 3.0.0 has the same core features on Linux and Windows, unless noted.
 - **Tray icon on Windows.** `InterMux.exe` can show an icon in the notification area, with the same menu as the Linux tray: your networks with their speed, your routed apps with Restart and Stop (Release for an app that was routed while it ran), and speed limits. It tells you when a network with your apps goes away or comes back, and when a routed app closes. Open **InterMux tray** from the Start menu. **Start at sign-in** in its menu is off until you turn it on.
 - **Move to in the tray (Linux and Windows).** Each routed app lists the available networks and **Default network**. Pick one to move the app. If InterMux has to ask how to move a running app, its window opens with that question, and nothing changes until you answer. **Default network** takes the app off its route and leaves it running.
 - **Reconnect open connections when moving an app** is a Settings switch, on by default. When an app moves to another network, its open connections end and the app reconnects on the new network. Turn it off to keep downloads and SSH sessions going on the old network until they close.
-- **Optional release newsletter** in Settings on Linux, Windows and Android, and **Open-source licences** in Settings → About.
+- **Optional release newsletter** in Settings on Linux, Windows and Android. From the third opening once a route has worked, InterMux offers it on the Routes page; **Maybe later** brings it back once, 3 days later at the earliest. It is never offered more than twice, and never after **Don't ask again** or a sign-up; you can sign up any time in Settings. A beta version signs up for beta and stable news; a stable version signs up for stable news only.
+- **Open-source licences** in Settings → About.
 
 ## Features
 
@@ -83,8 +83,8 @@ InterMux 3.0.0 has the same core features on Linux and Windows, unless noted.
 - Routing of an already running application through a cgroup v2 group and nftables packet marks, without restarting it.
 - Desktop application list read from `.desktop` entries (system, user, Flatpak and Snap export directories), plus free-form names or paths.
 - Special handling for Firefox and for the Chromium family (Chromium, Chrome, Brave, Vivaldi, Edge, Opera) to open a separate profile or close and reopen the browser.
-- Route apps from the dashboard, launch a batch with one password prompt (the Queue in 2.2.1, the **Launch queue** page in 3.0), and inspect traffic, DNS, and speed limits by interface. InterMux remembers recently routed apps and their DNS settings.
-- Full command line for scripting (`bind`, `status`, `stop`, `kill`, `restart`, `move`, `verify`, `dns`, `limit`, `remove`, `reconnect`, `adopt`, `release`, `teardown-idle`, `reset`, `interfaces`, `apps`, `check`, `report`).
+- Route apps from the dashboard, launch a batch with one password prompt on the **Launch queue** page, and inspect traffic, DNS, and speed limits by interface. InterMux remembers recently routed apps and their DNS settings.
+- Full command line for scripting (`bind`, `status`, `stop`, `kill`, `restart`, `move`, `verify`, `dns`, `limit`, `remove`, `reconnect`, `adopt`, `release`, `teardown-idle`, `reset`, `interfaces`, `apps`, `check`, `update`, `report`, `newsletter`, `passwordless`, `events`).
 - Dependency check (`intermux check`) with a package-manager-specific install hint for each missing tool.
 - Bug report zip written to your own disk; nothing is uploaded automatically.
 - Privilege split: the GUI and CLI never run root commands themselves. See [Security model](#security-model).
@@ -129,15 +129,15 @@ There is no openSUSE package recipe in `packaging/`; the openSUSE names come fro
 ### Quick install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.sh | sh
+curl -fsSL https://intermux.me/install.sh | sh
 ```
 
 Run it as your normal user; it asks for your password through `sudo`. It installs any missing system tools with your package manager, downloads the newest release, checks its SHA-256 and installs it. On systems the pre-built bundle does not support (aarch64, glibc older than 2.35, musl) it builds from the tagged source instead. Run the same command again to update. Options go after `sh -s --`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.sh | sh -s -- --passwordless
-curl -fsSL https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.sh | sh -s -- --uninstall
-curl -fsSL https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.sh | sh -s -- --version 2.0.1
+curl -fsSL https://intermux.me/install.sh | sh -s -- --passwordless
+curl -fsSL https://intermux.me/install.sh | sh -s -- --uninstall
+curl -fsSL https://intermux.me/install.sh | sh -s -- --version 2.2.1
 ```
 
 `--passwordless` turns on the opt-in mode that skips the password prompt; see [The password prompt](#the-password-prompt).
@@ -192,7 +192,7 @@ Every recipe builds Rune by default through `packaging/linux/build-ui.sh`, with 
 ### Uninstall
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.sh | sh -s -- --uninstall
+curl -fsSL https://intermux.me/install.sh | sh -s -- --uninstall
 sudo ./uninstall.sh          # from the source or release directory
 sudo ./uninstall.sh --force  # remove files even if the reset step fails
 ```
@@ -201,12 +201,12 @@ The script stops the watcher, resets all bindings and stops the running bound ap
 
 ### Installing 3.0.0
 
-InterMux 3.0.0 is published on [GitHub Releases](https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0) for Linux (`intermux-linux-x86_64.tar.gz`), Windows (`InterMux.exe`), and Android (arm64-v8a APK). The new features are listed under [New in 3.0](#new-in-30).
+InterMux 3.0.0 is published on [GitHub Releases](https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0) for Linux (`intermux-linux-x86_64.tar.gz`), Windows (`InterMux.exe`), and Android (`intermux-android-3.0.0+a5-release.apk`). The new features are listed under [New in 3.0](#new-in-30).
 
 #### Linux
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get/install.sh | sh
+curl -fsSL https://intermux.me/install.sh | sh
 ```
 
 To install a specific earlier version, pass `--version 2.2.1`.
@@ -232,7 +232,7 @@ Or download `InterMux.exe` directly from the [release](https://github.com/Rishi-
 
 Android 10 or newer, 64-bit ARM (`arm64-v8a`).
 
-- Download the signed APK and its `.sha256` file from the [release](https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0), verify the checksum, and open the APK on your phone to install.
+- Download `intermux-android-3.0.0+a5-release.apk` and its `.sha256` file from the [release](https://github.com/Rishi-Bhati/intermux/releases/tag/linux-v3.0.0), verify the checksum, and open the APK on your phone to install.
 
 ## Android
 
@@ -263,26 +263,11 @@ Start InterMux from your application menu, or run `intermux` in a terminal (no c
 
 In 3.0, the Rune window (the default UI) has the original card layout. Each network is a card with the apps routed through it, and each app shows its status on its card. Select an app to see its actions in the **Details** panel, and use **+ Route an app** to add an app to a network. The window also has **Launch queue** and **VPN** pages. **Settings** holds Saved routes, Recently removed, Passwordless (Linux), Recovery, Diagnostics, Updates and About.
 
-The Rune window opens on the network cards. Use the **VPN** page to manage VPN profiles (Linux). Tk is the fallback: builds without Rune, including the 3.0.0-beta.1 tag, open the Tk interface. If Rune exits before it shows its first frame (no display, a Vulkan or driver error, or a crash), the launcher falls back to Tk. On a laptop with an AMD or Intel GPU driving the display and an NVIDIA GPU beside it, the launcher also opens Tk when the display GPU has no Vulkan driver, because Rune would otherwise keep the NVIDIA GPU awake. Install your distribution's Mesa Vulkan driver (`mesa-vulkan-drivers`, `vulkan-radeon` or `vulkan-intel`) to use Rune there. To choose Tk explicitly, run `INTERMUX_GUI=tk intermux` after closing any existing InterMux window. Use `INTERMUX_GUI=rune intermux` to surface native startup errors.
+The Rune window opens on the network cards. Use the **VPN** page to manage VPN profiles (Linux). Tk is the fallback: builds without Rune open the Tk interface. If Rune exits before it shows its first frame (no display, a Vulkan or driver error, or a crash), the launcher falls back to Tk. On a laptop with an AMD or Intel GPU driving the display and an NVIDIA GPU beside it, the launcher also opens Tk when the display GPU has no Vulkan driver, because Rune would otherwise keep the NVIDIA GPU awake. Install your distribution's Mesa Vulkan driver (`mesa-vulkan-drivers`, `vulkan-radeon` or `vulkan-intel`) to use Rune there. To choose Tk explicitly, run `INTERMUX_GUI=tk intermux` after closing any existing InterMux window. Use `INTERMUX_GUI=rune intermux` to surface native startup errors.
 
-### Tk interface in the stable release
+### Fallback window (Tk)
 
-The window has three sections: **New binding**, **Queue** and **Bindings**. Drag the gaps between them to resize them.
-
-| Element | What it does |
-|---------|--------------|
-| **New binding** | Choose the **Interface**, then the **Application**: type a name or path, pick a recent one, or use **Choose…** to pick from the installed applications. **DNS** offers Automatic, Cloudflare, Google, Quad9 and **Custom…**, which lets you type up to four IPv4 servers. **Speed limit** sets the download and upload speed in Mbit/s. **Add to queue** puts the application in the queue. |
-| **Queue** | The applications waiting to start, with their interface, DNS, speed limit and what to do if the application is already running. **Start all** starts the whole queue and asks for your password once. **Remove** and **Clear** change the list. |
-| **Bindings** | One row per interface, with the apps routed through it listed under it. Columns: Status, PID, Download, Upload, a "Last minute" graph, Speed limit, DNS and Public IP. |
-| **Buttons under Bindings** | They follow the selected row. For an app: **Check public IP**, **Restart**, **Stop**, **Open log**, **Move to…** and **Force quit**. For a shifted app: **Release**. For an interface: **DNS servers…**, **Speed limit…** and **Remove namespace…**, and **Check public IP** while one of its apps runs. Right-click a row for the same actions. |
-| **VPN connections…** | Connect or disconnect NetworkManager VPN connections, or import a WireGuard (`.conf`) or OpenVPN (`.ovpn`) file. With "Only for apps I route through it" ticked (the default), a VPN connected here only carries the apps you route through it; the rest of the system keeps its normal route. |
-| **Refresh** | Reads the state again now. |
-| **Report issue** | Opens the bug report dialog (see [Troubleshooting](#troubleshooting)). |
-| **Re-add routes** | Re-adds the routes of interfaces that are back, as `intermux reconnect` does. |
-| **Remove stopped** | Removes the plumbing of bindings that have no running application. |
-| **Reset everything** | Removes everything InterMux created. It asks whether to also close the applications running through InterMux. |
-
-Tick "Open a separate profile if the app is already running" in the New binding form to start a second copy with its own profile instead of being asked. Otherwise, when you press **Start all** for an application that is already running, InterMux asks what to do: close and reopen it, open a separate profile, **Shift current session**, or cancel. Shift routes the running copy through the interface without restarting it.
+The Tk window opens when InterMux is built without Rune, when Rune fails to start (or would wake an idle NVIDIA GPU on a dual-GPU laptop), or when you run `INTERMUX_GUI=tk intermux`. It provides the core Linux workflow in three resizable panels: **New binding** (pick an interface, app, DNS and speed limit, then add to queue), **Queue** (**Start all** launches the batch with one password prompt), and **Bindings** (one row per interface with its apps, live speeds, a one-minute graph, DNS, speed limit and public IP). Buttons under **Bindings** run actions for the selected app or interface, and the header holds **No password prompts** and **VPN connections…**. Saved routes, auto-restore, drag and drop, Settings and the newsletter offer are in the Rune window only.
 
 ### Command line
 
@@ -314,16 +299,17 @@ Run `intermux --help` or `intermux <command> --help` for details. The CLI refuse
 | `passwordless on [--user NAME]` | Turn on the opt-in mode that skips the password prompt for members of the `intermux` group (needs sudo). | `sudo intermux passwordless on` |
 | `passwordless off [--user NAME \| --all]` | Turn that mode off for one user, or for everyone (needs sudo). | `sudo intermux passwordless off --all` |
 | `passwordless status [--json]` | Show whether the password prompt is off for you. | `intermux passwordless status` |
+| `events [--topics LIST] [--json]` | Print live events from the InterMux daemon (default topics: `interfaces,bindings`). | `intermux events --topics interfaces,bindings,traffic --json` |
 
 `helper` and `watch` also exist, but they are internal commands used by the installed services and are not meant for direct use.
 
 ### The password prompt
 
-Network changes need root. InterMux asks polkit (`pkexec`) to run its helper, and polkit shows a password dialog. The prompt appears once per **Start all** batch, not once per application. By default the policy requires administrator authentication each time; the authorization is not cached.
+Network changes need root. InterMux asks polkit (`pkexec`) to run its helper, and polkit shows a password dialog. On the **Launch queue** page, **Start all** asks once for the whole batch, not once per application. By default the policy requires administrator authentication each time; the authorization is not cached.
 
 #### Don't ask for my password (opt-in)
 
-You can turn the prompt off for your own user. Passwordless mode adds you to a group called `intermux` and installs a polkit rule that lets members of that group run the InterMux helper without a password. It works only from a local, active session: over SSH, or from another session that is not active, you still get the prompt. The change takes effect at once, with no need to log in again, and the "No password prompts" checkbox in the window header is ticked while it is on for you.
+You can turn the prompt off for your own user. Passwordless mode adds you to a group called `intermux` and installs a polkit rule that lets members of that group run the InterMux helper without a password. It works only from a local, active session: over SSH, or from another session that is not active, you still get the prompt. The change takes effect at once, with no need to log in again. In the Rune window, **Settings → Authorization** shows whether **Passwordless routing** is on or off.
 
 ```bash
 sudo intermux passwordless on                # for the user who ran sudo
@@ -332,7 +318,7 @@ sudo intermux passwordless off               # turn it off again (add --all for 
 intermux passwordless status                 # shows whether it is on for you
 ```
 
-You can also tick or untick **No password prompts** in the window header. Changing it always asks for an administrator password, even while the mode is on, and it changes the setting only for your own user.
+You can also click **Enable passwordless…** or **Require password** under **Settings → Authorization** (or use the **No password prompts** checkbox in the Tk fallback window's header). Changing it always asks for an administrator password, even while the mode is on, and it changes the setting only for your own user.
 
 The trade-off: any program running as you can then make InterMux changes without asking, such as binding an app or changing its DNS. It does not get root, and it cannot change this setting: that needs sudo or the administrator password.
 
@@ -375,12 +361,12 @@ Passwordless mode is off by default. When it is on, any program running as you c
 - **Traffic is per interface namespace.** All apps bound to one interface share one namespace, so their DNS and bandwidth limit are shared too, and the speed on an app row is the namespace's speed. A shifted app has no counter of its own; its traffic is part of its interface's speed.
 - **A shifted app on an interface that went down.** Its new connections wait for a timeout instead of failing at once. Nothing leaks onto another interface.
 - **src_valid_mark stays on.** InterMux turns on `src_valid_mark` for an interface when it routes a running app through it, and leaves it on. It only lets the reverse-path filter use packet marks.
-- **Moving an app restarts it.** This applies to 2.2.1. A namespace's routing belongs to its interface, so InterMux moves a bound app by starting it again on the new connection. To move an app without restarting it, use "Shift current session". In 3.0 a running app can be moved without restarting it; on Linux this works only when the app is alone in its route, otherwise use Close and reopen.
+- **Moving an app.** In the 3.0 window, a running app can be moved to another network without restarting it; on Linux this works only when the app is alone in its route, otherwise use **Close and reopen**. On the command line, `intermux move` restarts a bound app on the new interface (use `intermux adopt` to route an already running app without restarting it).
 - **Shared public IP.** Two interfaces can still show the same public IP when they use the same upstream connection.
 - **cgroup v2 is required** to route a running app (InterMux reports `cgroup v2 is required to route a running app` otherwise). Routing a running app also needs `nft`.
 - **glibc 2.35 or newer** is needed for the pre-built bundle.
 - **(3.0 Windows) DNS Client names.** Apps that resolve names through the Windows DNS Client service use the default network's DNS even when routed.
-- **Status.** This is beta software and it changes system networking. Try it on a machine where you can recover from a mistake.
+- **Status.** InterMux changes system networking; try it first on a machine where you can recover from a mistake.
 
 ## Troubleshooting
 

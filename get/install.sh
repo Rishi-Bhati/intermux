@@ -6,7 +6,7 @@
 #
 # Pass options after "sh -s --", for example:
 #
-#   curl -fsSL .../install.sh | sh -s -- --version 2.0.1
+#   curl -fsSL .../install.sh | sh -s -- --version 2.2.1
 #   curl -fsSL .../install.sh | sh -s -- --uninstall
 #
 # What it does:
@@ -506,7 +506,7 @@ main() {
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --version)
-                [ "$#" -ge 2 ] || die "--version needs a value, e.g. --version 2.0.1"
+                [ "$#" -ge 2 ] || die "--version needs a value, e.g. --version 2.2.1"
                 VERSION="$2"; shift ;;
             --version=*) VERSION="${1#*=}" ;;
             --from-source) FROM_SOURCE=1 ;;
