@@ -89,13 +89,22 @@
 }
 
 @media (max-width: 480px) {
+  .prompt {
+    align-items: flex-start;
+    padding: 13px 4px 13px 12px;
+  }
   .command {
     font-size: 12px;
+    padding: 12px 10px;
+    white-space: normal;
+    overflow-x: visible;
+    overflow-wrap: anywhere;
   }
   .copy span {
     display: none;
   }
   .copy {
+    flex-shrink: 0;
     min-width: 44px;
     padding: 0 12px;
   }

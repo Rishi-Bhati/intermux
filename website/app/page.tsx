@@ -7,7 +7,7 @@ import Hero from "@/components/Hero";
 import Install from "@/components/Install";
 import Story from "@/components/Story";
 import Switchboard from "@/components/Switchboard";
-import { GITHUB_URL, SITE_URL, TARBALL_URL, VERSION } from "@/lib/config";
+import { GITHUB_URL, RELEASES_URL, SITE_URL, VERSION } from "@/lib/config";
 
 export const metadata: Metadata = {
   alternates: {
@@ -18,7 +18,7 @@ export const metadata: Metadata = {
   },
 };
 
-// Structured data, so search engines can show InterMux as a free Linux app with its video, site info, and FAQ.
+// Structured data for search engines: InterMux as a free app for Linux, Windows, and Android, with site info and FAQ.
 const jsonLd = [
   {
     "@context": "https://schema.org",
@@ -26,7 +26,7 @@ const jsonLd = [
     name: "InterMux",
     url: SITE_URL,
     description:
-      "Free, open-source per-app network routing and split tunneling for Linux. Bind or move any app to Ethernet, Wi-Fi, a tethered phone, or a VPN interface.",
+      "Free, open-source per-app network routing and split tunneling for Linux, Windows, and Android. Bind or move any app to Ethernet, Wi-Fi, mobile data, a tethered phone, or a VPN interface.",
   },
   {
     "@context": "https://schema.org",
@@ -35,14 +35,14 @@ const jsonLd = [
     url: SITE_URL,
     sameAs: [GITHUB_URL],
     description:
-      "Per-app network routing and split tunneling manager for Linux. Bind each application to Ethernet, Wi-Fi, USB tethering, or a WireGuard/OpenVPN tunnel without running apps as root.",
+      "Per-app network routing and split tunneling manager for Linux, Windows, and Android. Bind each application to Ethernet, Wi-Fi, mobile data, USB tethering, or a VPN tunnel without running apps as root.",
     applicationCategory: "UtilitiesApplication",
     applicationSubCategory: "NetworkManager",
-    operatingSystem: "Linux",
+    operatingSystem: "Linux, Windows 10/11, Android 10+",
     softwareVersion: VERSION,
     license: "https://opensource.org/licenses/MIT",
     isAccessibleForFree: true,
-    downloadUrl: TARBALL_URL,
+    downloadUrl: RELEASES_URL,
     installUrl: `${SITE_URL}/#install`,
     codeRepository: GITHUB_URL,
     image: `${SITE_URL}/opengraph-image`,
@@ -52,21 +52,24 @@ const jsonLd = [
       `${SITE_URL}/app-preview/vpn.webp`,
     ],
     keywords:
-      "per-app network routing, split tunneling Linux, bind application to network interface, ForceBindIP Linux alternative, dual WAN Linux, network namespace",
+      "per-app network routing, split tunneling, bind application to network interface, ForceBindIP alternative, dual WAN, network namespace, Windows, Android",
     author: {
       "@type": "Person",
       name: "Rishi Bhati",
       url: "https://github.com/Rishi-Bhati",
     },
     featureList: [
-      "Per-application Linux network namespace binding",
-      "Route already-running apps with cgroup v2 and nftables",
-      "Per-app VPN split tunneling for WireGuard, OpenVPN, and PPP",
-      "Simultaneous Wi-Fi, Ethernet, and USB tethering (dual-WAN)",
-      "Per-namespace DNS presets and custom IPv4 resolvers",
-      "Per-interface download and upload bandwidth limits via tc",
-      "Live traffic monitoring and public IP verification",
-      "Desktop GUI and scriptable CLI with polkit privilege separation",
+      "Per-app routing on Linux, Windows 10/11, and Android 10+",
+      "Saved routes with automatic restore when a network returns",
+      "Move running apps without closing them (Linux alone-in-route, Windows, Android)",
+      "Simultaneous Wi-Fi, Ethernet, USB tethering, and mobile data (including dual-SIM selection on Android)",
+      "Per-app VPN split tunneling for WireGuard, OpenVPN, and PPP on desktop",
+      "Per-network DNS presets and custom IPv4 resolvers",
+      "Per-network download and upload speed limits",
+      "Drag and drop apps between networks and drop app icons to route them",
+      "Tray icon on Linux and Windows with Move to and speed limits",
+      "Home-screen widgets, shortcuts, and Quick Settings tile on Android",
+      "Unprivileged apps with polkit helper on Linux, SYSTEM service on Windows, and no root on Android",
     ],
     offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
   },

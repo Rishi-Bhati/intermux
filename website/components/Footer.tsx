@@ -94,7 +94,7 @@ export default async function Footer() {
               <h3>More</h3>
               <ul>
                 <li>
-                  <a href={file("windows/README.md")}>Windows edition</a>
+                  <Link href="/#install">Downloads</Link>
                 </li>
                 <li>
                   <a href={file("license")}>MIT license</a>

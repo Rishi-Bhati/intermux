@@ -37,7 +37,7 @@ The site lives in `website/` inside the main InterMux repository. The repository
 
 If `SITE_URL` is unset, the site uses `https://intermux.me`. Set it only for previews or a different domain.
 
-Add `intermux.me` in **Project Settings → Domains** and point its DNS at Vercel before the production deploy.
+`intermux.me` is live as the primary domain on Vercel, and `www.intermux.me` redirects to it.
 
 ## Short install URLs
 

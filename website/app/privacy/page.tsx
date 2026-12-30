@@ -39,9 +39,13 @@ export default function PrivacyPage() {
               <strong>Check for updates when InterMux opens</strong>).
             </p>
             <p>
+              <strong>Bug reports</strong> are saved as a file on your device. InterMux sends them nowhere. You decide
+              whether to share one.
+            </p>
+            <p>
               Before InterMux offers you the newsletter, it asks our mailing-list server whether sign-up is open. That
-              request says nothing about you, your apps or your routes. After <strong>Don&apos;t ask again</strong> it
-              no longer asks.
+              request says nothing about you, your apps or your routes. InterMux offers the newsletter at most twice.
+              After that, or after <strong>Don&apos;t ask again</strong>, it no longer asks the server.
             </p>
           </section>
           <section className={styles.section}>
@@ -56,6 +60,11 @@ export default function PrivacyPage() {
               device. It lets the app show whether you are signed up.
             </p>
             <p>
+              <strong>Which news you get</strong> depends on the version you sign up from. A beta version signs you up
+              for news about beta and stable versions. A stable version, and this website, sign you up for news about
+              stable versions only.
+            </p>
+            <p>
               <strong>Without a connection,</strong> the app keeps your address and name on your device until the
               sign-up is sent or you cancel it. Then it deletes them there.
             </p>
@@ -68,13 +77,19 @@ export default function PrivacyPage() {
               <strong>We email you a link first.</strong> Nothing else is sent until you use it. If you don&apos;t, you
               are not signed up, and your address is deleted after 7 days.
             </p>
+            <p>
+              <strong>Against abuse,</strong> our server counts requests per IP address. It keeps only a scrambled form
+              of the address for that, for a short time, and never with your sign-up. Sometimes it asks you to finish in
+              your browser, where Cloudflare checks that you are a person.
+            </p>
           </section>
           <section className={styles.section}>
             <h2>What we keep</h2>
             <p>
               With your email address the server keeps your name if you gave one, where and when you signed up, when you
-              confirmed, what you chose to receive, and which of our emails were sent to you. If you signed up in the
-              app, it also keeps the random number, and the system, the InterMux version and the date of the last check.
+              confirmed, what you chose to receive, which of our emails were sent to you, and whether they arrived. If
+              you signed up in the app, it also keeps the random number, and the system, the InterMux version and the
+              date of the last check.
             </p>
             <p>
               <strong>What it is for:</strong> sending you InterMux news. It is not sold or shared for advertising. It
@@ -82,9 +97,9 @@ export default function PrivacyPage() {
               service that delivers our emails sees your address too.
             </p>
             <p>
-              <strong>Leaving:</strong> every newsletter email has an unsubscribe link. After that you get no more of
-              them, but your address stays on the server, marked as unsubscribed. To have it deleted, reply to any
-              InterMux email and ask.
+              <strong>Leaving:</strong> every newsletter email has an unsubscribe link. If you signed up in the app, you
+              can also unsubscribe in its Settings. After that you get no more of them, but your address stays on the
+              server, marked as unsubscribed. To have it deleted, reply to any InterMux email and ask.
             </p>
           </section>
           <section className={styles.section}>

@@ -1,6 +1,6 @@
 import { ImageResponse } from "next/og";
 
-export const alt = "InterMux Documentation & CLI Guide for Linux per-app routing";
+export const alt = "InterMux Documentation & CLI Guide for Linux, Windows, and Android";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 

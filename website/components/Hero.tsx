@@ -48,12 +48,12 @@ export default async function Hero() {
         <div className={styles.copy}>
           <RotatingTitle align="start" />
           <p className={styles.lede}>
-            Per-app network routing and split tunneling for Linux. Downloads on Ethernet, browser on Wi‑Fi, calls on your phone, or one app on a VPN — all at once.
+            Per-app network routing and split tunneling for Linux, Windows, and Android. Downloads on Ethernet, browser on Wi‑Fi, calls on your phone, or one app on a VPN — all at once.
           </p>
           <div className={styles.ctas}>
             <a href="#install" className="btn btn-primary">
               <Download size={17} strokeWidth={2.2} aria-hidden="true" />
-              Install for Linux
+              Install InterMux
               <small>v{VERSION}</small>
             </a>
             <a href={GITHUB_URL} className="btn">
@@ -70,9 +70,9 @@ export default async function Hero() {
       </div>
 
       <footer className={styles.facts}>
-        <span>For Linux</span>
+        <span>Linux, Windows &amp; Android</span>
         <span>Version {VERSION}</span>
-        <span>GUI and command line</span>
+        <span>GUI and Linux CLI</span>
         <span>MIT license</span>
       </footer>
     </section>

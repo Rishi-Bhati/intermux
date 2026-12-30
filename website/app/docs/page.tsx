@@ -7,7 +7,7 @@ import { GITHUB_URL, SH_URL, SITE_URL, VERSION } from "@/lib/config";
 import styles from "./docs.module.css";
 
 const docsDescription =
-  "Complete guide to InterMux on Linux: bind apps to Wi-Fi, Ethernet, or VPNs via CLI and GUI, set per-namespace DNS and speed limits, and route open apps.";
+  "Guide to InterMux 3.0 on Linux, Windows, and Android: bind apps to Wi-Fi, Ethernet, mobile data, or VPNs, set DNS and speed limits, and move running apps.";
 
 export const metadata: Metadata = {
   title: "Documentation & CLI Guide",
@@ -50,7 +50,7 @@ const docsJsonLd = [
   {
     "@context": "https://schema.org",
     "@type": "TechArticle",
-    headline: "Using InterMux: Linux Per-App Network Routing CLI & GUI Guide",
+    headline: "Using InterMux: Linux, Windows, and Android Per-App Network Routing Guide",
     description: docsDescription,
     url: `${SITE_URL}/docs`,
     author: {
@@ -61,7 +61,7 @@ const docsJsonLd = [
     about: {
       "@type": "SoftwareApplication",
       name: "InterMux",
-      operatingSystem: "Linux",
+      operatingSystem: "Linux, Windows 10/11, Android 10+",
     },
   },
 ];
@@ -76,6 +76,8 @@ const toc = [
   { id: "gui", label: "The window" },
   { id: "cleanup", label: "Clean up and undo" },
   { id: "troubleshooting", label: "Troubleshooting" },
+  { id: "windows", label: "Windows" },
+  { id: "android", label: "Android" },
 ];
 
 const commands: Array<{ cmd: string; desc: string }> = [
@@ -98,7 +100,11 @@ const commands: Array<{ cmd: string; desc: string }> = [
   { cmd: "intermux teardown-idle", desc: "Remove plumbing for bindings with no running apps." },
   { cmd: "intermux remove --iface IF [--yes]", desc: "Stop everything on an interface and remove its namespace." },
   { cmd: "intermux reset [--kill-apps] [--yes]", desc: "Remove everything InterMux created." },
+  { cmd: "intermux update [--check]", desc: "Check whether a newer InterMux is published. Installs nothing." },
   { cmd: "intermux report [--web] [--out DIR]", desc: "Save a bug report zip, or open the reporting portal." },
+  { cmd: "intermux newsletter", desc: "Print the page where you can get an email about new versions." },
+  { cmd: "intermux passwordless status|on|off", desc: "Check or change passwordless mode (on/off need sudo)." },
+  { cmd: "intermux events [--topics LIST] [--json]", desc: "Print live events from the InterMux daemon." },
 ];
 
 function Code({ children, label = "Terminal" }: { children: ReactNode; label?: string }) {
@@ -161,13 +167,13 @@ export default function DocsPage() {
         <span className="eyebrow">Documentation</span>
         <h1 className={styles.title}>Using InterMux</h1>
         <p className={styles.lede}>
-          Pick a network for each app. This short guide covers the command line first, then the same
-          workflow in the window.
+          Pick a network for each app. This guide covers the Linux command line and the desktop
+          window first, then short guides for Windows and Android.
         </p>
         <div className={styles.meta}>
-          <span>Linux</span>
+          <span>Linux · Windows · Android</span>
           <span>Version {VERSION}</span>
-          <span>CLI and GUI</span>
+          <span>GUI and Linux CLI</span>
         </div>
       </div>
 
@@ -263,8 +269,9 @@ export default function DocsPage() {
             </div>
             <p>
               Running apps pick up DNS changes without a restart. A bandwidth limit covers every app on
-              that interface together; run <code>limit</code> without values to remove it. Moving an app
-              restarts it, because routing belongs to the namespace.
+              that interface together; run <code>limit</code> without values to remove it. On the command
+              line, <code>move</code> restarts a bound app on the new interface. In the 3.0 window, you can
+              move a running app without restarting it (on Linux, when it is alone in its route).
             </p>
             <p>
               Use <code>stop</code> for one binding and <code>kill</code> for every host instance of an
@@ -290,9 +297,9 @@ export default function DocsPage() {
             <p>
               Connections the app already had open are closed so it reconnects through the new interface (turn off
               &quot;Reconnect open connections when moving an app&quot; in Settings to keep them until they close). Name lookups
-              for an adopted app use the normal system route, not the chosen interface, and IPv6 for the
-              adopted group is rejected so traffic cannot leak around the interface. This needs cgroup v2
-              and <code>nft</code>.
+              (port 53) for an adopted app are left unmarked so they use the normal system route, and other IPv6
+              (except loopback <code>::1</code>) is rejected so traffic cannot leak around the interface and apps fall back
+              to IPv4. This needs cgroup v2 and <code>nft</code>.
             </p>
           </Section>
 
@@ -331,43 +338,54 @@ export default function DocsPage() {
               <span>07</span> The window
             </h2>
             <p>
-              Run <code>intermux</code> with no command to open the GUI, or start it from your application
-              menu. Do not run it as root. The window has three sections: <strong>New binding</strong>,{" "}
-              <strong>Queue</strong> and <strong>Bindings</strong>.
+              Run <code>intermux</code> with no command to open the desktop window, or start it from your
+              application menu. Do not run it as root. The 3.0 Rune window uses the same card layout on
+              Linux and Windows.
             </p>
             <div className={styles.guiGrid}>
               <div className={styles.guiItem}>
                 <Monitor size={18} strokeWidth={1.8} aria-hidden="true" />
-                <h3>New binding</h3>
+                <h3>Network cards and Details</h3>
                 <p>
-                  Choose an interface, then an application. Pick DNS and a speed limit if you need them,
-                  then add it to the queue. <strong>Start all</strong> starts the queue and asks for your
-                  password once.
+                  Each network is a card with its routed apps and their status (Routed, Not running,
+                  Waiting for network, or Failed). Select an app or network to see live traffic and actions
+                  in the <strong>Details</strong> panel.
                 </p>
               </div>
               <div className={styles.guiItem}>
                 <Terminal size={18} strokeWidth={1.8} aria-hidden="true" />
-                <h3>Bindings</h3>
+                <h3>+ Route an app &amp; drag and drop</h3>
                 <p>
-                  One row per interface, with its apps underneath. See status, PID, download and upload
-                  speed, a one-minute graph, speed limit, DNS and public IP.
+                  Click <strong>+ Route an app</strong> to pick an app, network, DNS, and speed limit.
+                  Drag an app between cards to move it, or onto <strong>Default network</strong> to remove
+                  its route. Drag an app icon onto the window to route it (Wayland, X11, and Windows).
                 </p>
               </div>
               <div className={styles.guiItem}>
                 <ArrowRight size={18} strokeWidth={1.8} aria-hidden="true" />
-                <h3>Actions</h3>
+                <h3>Launch queue &amp; VPN</h3>
                 <p>
-                  Buttons follow the selected row: check public IP, restart, stop, open log, move, force
-                  quit or release. Right-click a row for the same actions.
+                  Use <strong>Add to queue</strong> to batch apps; on the <strong>Launch queue</strong>{" "}
+                  page, <strong>Start all</strong> asks for your password once on Linux. The{" "}
+                  <strong>VPN</strong> page (Linux, NetworkManager) connects, disconnects, and imports
+                  WireGuard and OpenVPN profiles.
                 </p>
               </div>
             </div>
             <p>
-              If an app is already running when its queue starts, InterMux asks what to do: close and
-              reopen it, open a separate profile, <strong>Shift current session</strong> to move the running
-              copy without restarting it, or cancel. <strong>VPN connections…</strong> connects or imports
-              NetworkManager VPNs. <strong>Refresh</strong>, <strong>Re-add routes</strong>,{" "}
-              <strong>Remove stopped</strong> and <strong>Reset everything</strong> are in the same toolbar.
+              <strong>Settings</strong> holds <strong>Saved routes</strong> (auto-restore and routing saved
+              apps started outside InterMux), <strong>Recently removed</strong> (Restore or Forget),{" "}
+              <strong>Newsletter</strong>, <strong>Authorization</strong> (Passwordless routing on Linux),{" "}
+              <strong>Recovery</strong> (Re-apply saved routes and Reset everything),{" "}
+              <strong>Diagnostics</strong> (Save report and Open reporting portal),{" "}
+              <strong>Updates</strong>, and <strong>About</strong> (version, platform, and open-source
+              licences).
+            </p>
+            <p>
+              Open <strong>InterMux tray</strong> from the application menu (Linux) or Start menu
+              (Windows) to check speeds, move apps with <strong>Move to</strong>, set speed limits, or
+              stop and restart apps. On Linux, if Rune cannot start (or the build has no Rune UI), InterMux
+              opens the Tk fallback window, which has the core New binding, Queue, and Bindings workflow.
             </p>
           </Section>
 
@@ -405,6 +423,66 @@ export default function DocsPage() {
             <p>
               InterMux changes system networking. Try it first on a machine you can
               recover from a mistake.
+            </p>
+          </Section>
+
+          <Section id="windows">
+            <h2>
+              <span>10</span> Windows
+            </h2>
+            <p>
+              Requires 64-bit Windows 10 or 11. Install from the <Link href="/#install">Install section</Link>{" "}
+              or download <code>InterMux.exe</code> directly. It is not code-signed yet, so SmartScreen
+              warns: choose <strong>More info</strong>, then <strong>Run anyway</strong>.
+            </p>
+            <p>
+              On first launch, click <strong>Set up InterMux</strong> and accept the administrator prompt
+              once. This installs the InterMux Engine service and its Wintun adapter. Click{" "}
+              <strong>+ Route an app</strong> to create your first route, or drag an app icon or shortcut
+              onto a network card. Connect VPNs with their own app; their adapter appears as a network.
+            </p>
+            <p>
+              <strong>Settings</strong> is in the sidebar (Saved routes, Recently removed, Newsletter,
+              Recovery, Diagnostics, Updates, and About). Logs live at{" "}
+              <code>%LOCALAPPDATA%\InterMux\logs\bridge.log</code> (window) and{" "}
+              <code>C:\ProgramData\InterMux\logs\engine.log</code> (engine, administrators only). Use{" "}
+              <strong>Settings → Diagnostics → Save report</strong> to save a cleaned zip under{" "}
+              <code>%LOCALAPPDATA%\InterMux\reports</code>.
+            </p>
+            <p>
+              Limits: apps that resolve names through the Windows DNS Client service use the default
+              network&apos;s DNS even when routed. Uninstall from <strong>Settings → Apps → InterMux</strong>.
+            </p>
+          </Section>
+
+          <Section id="android">
+            <h2>
+              <span>11</span> Android
+            </h2>
+            <p>
+              Requires Android 10 or newer on 64-bit ARM (<code>arm64-v8a</code>). No root is needed.
+              Download the signed APK and its <code>.sha256</code> file from the{" "}
+              <Link href="/#install">Install section</Link>, verify the checksum, and open the APK to
+              install it. Android will ask you to allow installing from that source.
+            </p>
+            <p>
+              Tap to add your first route and allow InterMux&apos;s local VPN prompt once. Only routed apps
+              enter the VPN; there is no remote VPN server. On dual-SIM phones, tap{" "}
+              <strong>Show SIM names</strong> to pick SIMs individually (Android carries mobile data on
+              whichever SIM is set for mobile data). Home-screen widgets, app shortcuts, and a Quick
+              Settings tile are included.
+            </p>
+            <p>
+              <strong>Settings</strong> holds Saved routes, Recently removed, Networks (DNS and speed
+              limits), Always-on VPN, Appearance (InterMux or Material You on Android 12+), Newsletter,
+              Recovery, Widgets, Diagnostics (<strong>Share report</strong> and <strong>Share log</strong>),
+              Updates, and About. Data stays in private app storage until you share a report or log.
+            </p>
+            <p>
+              Limits: Android allows only one VPN app at a time, InterMux cannot stop or restart other
+              apps, DNS lookups without an owning app use the default network when routed apps span
+              multiple networks, and pings get replies only while all routed apps share one network and
+              none is waiting.
             </p>
           </Section>
 

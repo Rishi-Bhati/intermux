@@ -4,11 +4,16 @@ export const GUIDES_URL = "/guides";
 export const RELEASES_URL = `${GITHUB_URL}/releases`;
 export const LATEST_RELEASE_URL = `${GITHUB_URL}/releases/latest`;
 export const WINDOWS_URL = `${GITHUB_URL}/blob/main/windows/README.md`;
+export const ANDROID_URL = `${GITHUB_URL}/blob/main/android/README.md`;
 export const VERSION = "3.0.0";
 
-/** The asset every Linux release carries. `releases/latest/download/<name>` always points at the newest one. */
+/** Assets with fixed names on every release. `releases/latest/download/<name>` always points at the newest one. */
 export const TARBALL = "intermux-linux-x86_64.tar.gz";
 export const TARBALL_URL = `${GITHUB_URL}/releases/latest/download/${TARBALL}`;
+export const WINDOWS_EXE = "InterMux.exe";
+export const WINDOWS_EXE_URL = `${GITHUB_URL}/releases/latest/download/${WINDOWS_EXE}`;
+export const ANDROID_APK = "intermux-android-3.0.0+a5-release.apk";
+export const ANDROID_APK_SHA256 = `${ANDROID_APK}.sha256`;
 
 /** The one-line installers live in the main repo under get/. */
 export const RAW_GET = "https://raw.githubusercontent.com/Rishi-Bhati/intermux/main/get";

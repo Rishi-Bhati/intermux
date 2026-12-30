@@ -5,7 +5,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: "InterMux",
     short_name: "InterMux",
     description:
-      "Free, open-source network manager for Linux. Bind individual applications to Ethernet, Wi-Fi, tethered phones, or VPN interfaces.",
+      "Free, open-source per-app network routing for Linux, Windows, and Android. Bind individual apps to Ethernet, Wi-Fi, mobile data, tethered phones, or VPN interfaces.",
     start_url: "/",
     display: "standalone",
     background_color: "#0c0d0e",

@@ -7,7 +7,7 @@ import { GITHUB_URL, SH_URL, SITE_URL } from "@/lib/config";
 import styles from "../docs/docs.module.css";
 
 const guidesDescription =
-  "Practical Linux per-app network routing guides: per-app VPN split tunneling (WireGuard & OpenVPN), using Wi-Fi and Ethernet at the same time, ForceBindIP alternatives, and bandwidth limits.";
+  "Practical per-app network routing guides for Linux, Windows, and Android: per-app VPN split tunneling (WireGuard & OpenVPN), using Wi-Fi and Ethernet at the same time, ForceBindIP alternatives, and speed limits.";
 
 export const metadata: Metadata = {
   title: "Per-App Network Routing & Split Tunneling Guides",
@@ -49,7 +49,7 @@ const guidesJsonLd = [
   {
     "@context": "https://schema.org",
     "@type": "TechArticle",
-    headline: "Per-App Network Routing, Split Tunneling & Dual-WAN Guides for Linux",
+    headline: "Per-App Network Routing, Split Tunneling & Dual-WAN Guides",
     description: guidesDescription,
     url: `${SITE_URL}/guides`,
     author: {
@@ -60,7 +60,7 @@ const guidesJsonLd = [
     about: {
       "@type": "SoftwareApplication",
       name: "InterMux",
-      operatingSystem: "Linux",
+      operatingSystem: "Linux, Windows 10/11, Android 10+",
     },
   },
 ];
@@ -131,7 +131,7 @@ export default function GuidesPage() {
 
       <div className={styles.hero}>
         <span className="eyebrow">Use Cases &amp; Guides</span>
-        <h1 className={styles.title}>Per-app network routing on Linux</h1>
+        <h1 className={styles.title}>Per-app network routing guides</h1>
         <p className={styles.lede}>
           How to bind applications to Wi-Fi, Ethernet, USB tethering, or a VPN tunnel, split traffic
           across multiple connections at once, and replace brittle socket hooks.
@@ -200,8 +200,8 @@ export default function GuidesPage() {
             </p>
             <p>
               Import a WireGuard (<code>.conf</code>) or OpenVPN (<code>.ovpn</code>) profile right in
-              the InterMux GUI under <strong>VPN connections…</strong> with{" "}
-              <strong>Only for apps I route through it</strong> enabled, or bind an active tunnel from
+              the InterMux GUI on the <strong>VPN</strong> page (Linux, with NetworkManager) with{" "}
+              <strong>Use VPN only for apps I route through it</strong> enabled, or bind an active tunnel from
               the terminal:
             </p>
             <Code>{`intermux bind --app qbittorrent --iface wg0 --dns cloudflare\nintermux verify --iface wg0`}</Code>
@@ -222,6 +222,7 @@ export default function GuidesPage() {
             </p>
             <Code>{`# Heavy downloads stay on Ethernet\nintermux bind --app steam --iface eth0\n\n# Everyday browsing goes over Wi-Fi\nintermux bind --app firefox --iface wlan0 --separate-profile\n\n# Video call moves onto USB tethering without closing\nintermux adopt --app zoom --iface usb0`}</Code>
             <p>
+              Two Wi-Fi cards on the same router also work in 3.0.0: each card carries its own downloads.
               Live speeds and traffic counters for each interface appear in the GUI dashboard and in{" "}
               <code>intermux status</code>.
             </p>
@@ -243,11 +244,8 @@ export default function GuidesPage() {
               to the namespace&apos;s own resolvers.
             </p>
             <p>
-              Need this on Windows too? Check the{" "}
-              <a href={`${GITHUB_URL}/blob/main/windows/README.md`}>
-                Windows edition on GitHub
-              </a>
-              .
+              Need this on Windows or Android too? Download InterMux from the{" "}
+              <Link href="/#install">install section</Link>.
             </p>
           </Section>
 

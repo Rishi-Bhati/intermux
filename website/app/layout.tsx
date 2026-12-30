@@ -17,12 +17,12 @@ const mono = JetBrains_Mono({
 });
 
 const description =
-  "Free, open-source per-app network routing and split tunneling for Linux. Bind or move any app to Wi-Fi, Ethernet, USB tethering, or a VPN — GUI & CLI, no root apps.";
+  "Free, open-source per-app network routing and split tunneling for Linux, Windows, and Android. Bind or move apps to Wi-Fi, Ethernet, mobile data, USB tethering, or a VPN.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
-    default: "InterMux: per-app network routing & split tunneling for Linux",
+    default: "InterMux: per-app network routing for Linux, Windows & Android",
     template: "%s · InterMux",
   },
   description,
@@ -36,23 +36,25 @@ export const metadata: Metadata = {
     "per-app network routing",
     "per app network routing",
     "per-app routing Linux",
-    "application specific routing Linux",
-    "Linux network manager",
+    "per-app routing Windows",
+    "per-app routing Android",
+    "application specific routing",
     "split tunneling Linux",
+    "split tunneling Windows",
+    "split tunneling Android",
     "per-app VPN Linux",
-    "route one app through VPN Linux",
+    "route one app through VPN",
     "WireGuard split tunneling per app",
     "bind application to network interface",
     "force app to use Wi-Fi or Ethernet",
     "use Wi-Fi and Ethernet at the same time",
-    "dual WAN Linux per app",
-    "ForceBindIP Linux alternative",
+    "dual WAN per app",
     "ForceBindIP alternative",
     "Linux network namespace manager",
     "policy routing Linux",
     "cgroup v2 nftables routing",
-    "per-app bandwidth limiter Linux",
-    "traffic splitter Linux",
+    "per-app bandwidth limiter",
+    "traffic splitter",
   ],
   robots: {
     index: true,
@@ -69,12 +71,12 @@ export const metadata: Metadata = {
     type: "website",
     locale: "en_US",
     siteName: "InterMux",
-    title: "InterMux: per-app network routing & split tunneling for Linux",
+    title: "InterMux: per-app network routing for Linux, Windows & Android",
     description,
   },
   twitter: {
     card: "summary_large_image",
-    title: "InterMux: per-app network routing & split tunneling for Linux",
+    title: "InterMux: per-app network routing for Linux, Windows & Android",
     description,
   },
 };

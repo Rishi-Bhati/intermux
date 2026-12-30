@@ -1,7 +1,7 @@
 import type { MetadataRoute } from "next";
 import { NEWSLETTER_PROJECT_URL, SITE_URL } from "@/lib/config";
 
-const LAST_UPDATED = "2026-12-05";
+const LAST_UPDATED = "2026-12-30";
 
 export default function sitemap(): MetadataRoute.Sitemap {
   return [

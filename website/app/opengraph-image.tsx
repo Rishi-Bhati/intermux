@@ -1,6 +1,6 @@
 import { ImageResponse } from "next/og";
 
-export const alt = "InterMux: pick a network for every app on Linux";
+export const alt = "InterMux: pick a network for every app on Linux, Windows, and Android";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
@@ -46,7 +46,7 @@ export default function Image() {
             <span style={{ color: "#868b91" }}>for every app.</span>
           </div>
           <div style={{ display: "flex", fontSize: 26, color: "#868b91" }}>
-            Free and open source · for Linux
+            Free and open source · Linux, Windows &amp; Android
           </div>
         </div>
 

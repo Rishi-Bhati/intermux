@@ -1,4 +1,6 @@
 import {
+  ANDROID_APK,
+  ANDROID_URL,
   BUNDLE_STEPS,
   INSTALL_COMMAND,
   INSTALL_OPTIONS,
@@ -10,14 +12,16 @@ import {
   TARBALL_URL,
   WGET_COMMAND,
   WINDOWS_COMMAND,
+  WINDOWS_EXE,
+  WINDOWS_EXE_URL,
   WINDOWS_URL,
 } from "@/lib/config";
 import InstallCommand from "./InstallCommand";
 import InstallTabs from "./InstallTabs";
 import styles from "./Install.module.css";
 
-
-const distros = ["Ubuntu", "Debian", "Fedora", "Arch", "openSUSE", "Alpine"];
+const prebuiltDistros = ["Ubuntu 22.04+", "Debian 12+", "Fedora 36+", "Arch", "openSUSE"];
+const sourceDistros = ["Alpine (musl)"];
 
 const oneLinerHint = (
   <>
@@ -32,8 +36,13 @@ export default function Install() {
         <div className={styles.left}>
           <span className="eyebrow">Install</span>
           <h2 id="install-title" className="section-title">
-            One line. That&apos;s the install.
+            Linux, Windows, and Android.
           </h2>
+
+          <div className={styles.platformHead}>
+            <h3>Linux</h3>
+            <span>GUI, tray, and CLI</span>
+          </div>
 
           <InstallTabs
             tabs={[
@@ -52,37 +61,62 @@ export default function Install() {
               {
                 id: "source",
                 label: "From source",
-                hint: <>Needs python3 with venv and tkinter.</>,
+                hint: <>Needs python3 with venv and tkinter. Builds Rune if Cargo is installed.</>,
                 lines: SOURCE_STEPS,
               },
             ]}
             optionsExample={`curl -fsSL ${SH_URL} | sh -s -- --uninstall`}
           />
 
-        </div>
-
-        <aside className={styles.right} aria-label="Requirements and other platforms">
-          <div className={styles.card}>
-            <h3>Works on</h3>
-            <ul className={styles.chips} aria-label="Distributions">
-              {distros.map((d) => (
+          <div className={styles.linuxMeta}>
+            <ul className={styles.chips} aria-label="Supported Linux distributions">
+              {prebuiltDistros.map((d) => (
                 <li key={d}>{d}</li>
               ))}
+              {sourceDistros.map((d) => (
+                <li key={d} className={styles.chipNote}>
+                  {d}
+                </li>
+              ))}
             </ul>
-            <p className={styles.distros}>Needs systemd and two or more network connections.</p>
+            <p className={styles.metaNote}>
+              Pre-built bundle needs x86-64 and glibc 2.35+. Alpine (musl), ARM, and older releases build from source automatically.
+              The routing watcher uses systemd; without systemd (for example default Alpine), run <code>intermux teardown-idle</code> by hand.
+            </p>
           </div>
+        </div>
 
+        <aside className={styles.right} aria-label="Windows and Android downloads">
           <div className={styles.card}>
-            <h3>On Windows?</h3>
+            <h3>Windows</h3>
+            <p className={styles.platformReq}>Windows 10 or 11, 64-bit.</p>
             <div className={styles.winCmd}>
               <InstallCommand command={WINDOWS_COMMAND} label="Copy Windows install command" />
             </div>
+            <p>
+              Or download <a href={WINDOWS_EXE_URL} className={styles.link}>{WINDOWS_EXE}</a> directly (single file, no installer needed).
+              It is not code-signed yet, so SmartScreen warns: choose <strong>More info</strong>, then <strong>Run anyway</strong>.
+            </p>
             <a href={WINDOWS_URL} className={styles.link}>
-              About the Windows edition →
+              Windows source and multi-user notes →
             </a>
-            <a href={LATEST_RELEASE_URL} className={styles.link}>
-              Android APK on GitHub Releases →
-            </a>
+          </div>
+
+          <div className={styles.card}>
+            <h3>Android</h3>
+            <p className={styles.platformReq}>Android 10 or newer, 64-bit ARM (arm64-v8a). No root.</p>
+            <p>
+              Download <code>{ANDROID_APK}</code> and its <code>.sha256</code> file from the latest release, check the checksum, and open the APK on your phone.
+              Android will ask you to allow installing from your browser or file manager.
+            </p>
+            <div className={styles.cardLinks}>
+              <a href={LATEST_RELEASE_URL} className={styles.link}>
+                Get the APK on GitHub Releases →
+              </a>
+              <a href={ANDROID_URL} className={styles.link}>
+                Android permissions and source notes →
+              </a>
+            </div>
           </div>
         </aside>
       </div>

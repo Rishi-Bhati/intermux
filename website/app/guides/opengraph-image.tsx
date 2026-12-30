@@ -1,13 +1,13 @@
 import { ImageResponse } from "next/og";
 
-export const alt = "InterMux Per-App Network Routing & Split Tunneling Guides for Linux";
+export const alt = "InterMux Per-App Network Routing & Split Tunneling Guides";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
 const topics = [
   { label: "Per-app VPN split tunneling", iface: "wg0 / tun0", color: "#a78bfa" },
   { label: "Wi-Fi + Ethernet at the same time", iface: "wlan0 + eth0", color: "#38c8f0" },
-  { label: "ForceBindIP alternative for Linux", iface: "netns + cgroup", color: "#3fd69a" },
+  { label: "ForceBindIP alternative", iface: "netns + cgroup", color: "#3fd69a" },
 ];
 
 /** Share card for the /guides route. */
@@ -46,7 +46,7 @@ export default function Image() {
             <span style={{ color: "#868b91" }}>for every setup.</span>
           </div>
           <div style={{ display: "flex", fontSize: 24, color: "#868b91" }}>
-            Split tunneling · Dual-WAN · Bandwidth limits on Linux
+            Split tunneling · Dual-WAN · Speed limits
           </div>
         </div>
 
