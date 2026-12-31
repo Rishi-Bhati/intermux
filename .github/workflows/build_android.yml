@@ -171,11 +171,19 @@ jobs:
           path: e2e-android-out
           retention-days: 7
 
-  updates:
-    name: The update notice in both looks
+  screens:
+    name: ${{ matrix.name }}
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: The update notice in both looks
+            page: updates
+          - name: The newsletter offer, from the first opening to never again
+            page: newsletter
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -192,7 +200,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Show and use the update notice
+      - name: Show and use it
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -202,12 +210,12 @@ jobs:
           cores: 4
           ram-size: 4096M
           disable-animations: true
-          script: python3 android/screens/updates.py --apk apk/debug/app-debug.apk
+          script: python3 android/screens/${{ matrix.page }}.py --apk apk/debug/app-debug.apk
 
       - name: Upload the pictures and the report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: android-updates
-          path: updates-out
+          name: android-${{ matrix.page }}
+          path: ${{ matrix.page }}-out
           retention-days: 7
