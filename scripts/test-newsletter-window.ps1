@@ -27,6 +27,9 @@ $ProgressPreference = "SilentlyContinue"
 
 $script:failed = 0
 $script:minChecks = 80   # a full run counts well over 100 (every opening counts three window checks); below this something stopped counting
+$script:lostTaps = 0
+$script:lastTapElement = $null
+$script:lastInvokeMethod = "none"
 $script:report = New-Object System.Collections.ArrayList
 $script:started = @{}   # role -> process id, only ever stopped by id from here
 $script:window = $null
@@ -219,7 +222,9 @@ function New-Entry {
     New-Item -ItemType Directory -Force $folder | Out-Null
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$folder\Routed program.lnk")
     $link.TargetPath = $app
-    $link.Arguments = "-s -N -4 --max-time 40 -o `"$said`" ${url}stream"
+    # /stream answers for a minute, then ends (fakenet main_windows.go:127-134): queue it again and again.
+    $streams = (1..15 | ForEach-Object { "${url}stream" }) -join " "
+    $link.Arguments = "-s -N -4 --max-time 1800 -o `"$said`" $streams"
     $link.WorkingDirectory = $Work
     $link.Save()
 }
@@ -260,6 +265,7 @@ Add-Type -Namespace NewsletterWin -Name Win -MemberDefinition @"
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, [Out] int[] rect);
 [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
 [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
 "@
 
@@ -338,14 +344,14 @@ function Wait-Text([string]$Text, [int]$Seconds = 30) {
 }
 
 function Invoke-Element($El) {
-    if (-not $El) { return $false }
+    if (-not $El) { $script:lastInvokeMethod = "none"; return $false }
     try {
         $scroll = $null
         if ($El.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) { $scroll.ScrollIntoView() }
     } catch { }
     try {
         $invoke = $null
-        if ($El.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) { $invoke.Invoke(); return $true }
+        if ($El.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) { $invoke.Invoke(); $script:lastInvokeMethod = "invoke"; return $true }
     } catch { }
     try {
         $r = $El.Current.BoundingRectangle
@@ -354,14 +360,36 @@ function Invoke-Element($El) {
         [NewsletterWin.Win]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
         Start-Sleep -Milliseconds 100
         [NewsletterWin.Win]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        $script:lastInvokeMethod = "mouse"
         return $true
-    } catch { return $false }
+    } catch { $script:lastInvokeMethod = "none"; return $false }
 }
 
 function Tap-Name([string]$Name, [int]$Seconds = 30) {
     $el = Wait-Text $Name $Seconds
-    if (-not $el) { return $false }
+    $script:lastTapElement = $el
+    if (-not $el) { $script:lastInvokeMethod = "none"; return $false }
     return (Invoke-Element $el)
+}
+
+function Report-LostTap([string]$Step) {
+    $script:lostTaps++
+    $desc = "element none, method none"
+    $el = $script:lastTapElement
+    if ($el) {
+        $c = $el.Current
+        $desc = "name='$($c.Name)' type=$($c.ControlType.ProgrammaticName) rect=$([int]$c.BoundingRectangle.X),$([int]$c.BoundingRectangle.Y),$([int]$c.BoundingRectangle.Width)x$([int]$c.BoundingRectangle.Height) enabled=$($c.IsEnabled) method=$script:lastInvokeMethod"
+    }
+    $texts = @()
+    try {
+        $root = Get-UiRoot
+        if ($root) {
+            $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+            foreach ($e in $all) { if ($e.Current.Name) { $texts += $e.Current.Name } }
+        }
+    } catch { }
+    Write-Host "INFO  lost tap (${Step}): $desc; page: $(($texts | Select-Object -Unique | Select-Object -First 40) -join ' | ')"
+    $null = Save-Picture "tap-$script:lostTaps"
 }
 
 function Find-Clickable([string]$Name) {
@@ -401,6 +429,8 @@ function Save-Picture([string]$Name) {
         $dc = $canvas.GetHdc()
         $ok = [NewsletterWin.Win]::PrintWindow($script:window.MainWindowHandle, $dc, 2)
         $canvas.ReleaseHdc($dc)
+        $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        Write-Host "INFO  picture $Name`: window ${($r[2] - $r[0])}x${($r[3] - $r[1])} at $($r[0]),$($r[1]), screen $($screen.Width)x$($screen.Height), picture $($picture.Width)x$($picture.Height)"
         $picture.Save("$Pictures\$Name.png", [System.Drawing.Imaging.ImageFormat]::Png)
         $canvas.Dispose(); $picture.Dispose()
         return [bool]$ok
@@ -417,6 +447,12 @@ function Open-Window([string]$When) {
     $id = $script:window.Id
     $null = Check "the window starts its helper $When" (Wait-Until { @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$id" | Where-Object { $_.CommandLine -like '*--bridge*' }).Count -eq 1 } 30) "no --bridge process"
     Check "the window stays open and answers $When" (Wait-Until { $script:window.Refresh(); -not $script:window.HasExited -and $script:window.Responding } 30) "it ended or hangs" | Out-Null
+    try {
+        $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        $fitW = [Math]::Max(320, $screen.Width - 16)
+        $fitH = [Math]::Max(240, $screen.Height - 16)
+        [NewsletterWin.Win]::SetWindowPos($script:window.MainWindowHandle, [IntPtr]::Zero, 0, 0, $fitW, $fitH, 0x0001 -bor 0x0004) | Out-Null
+    } catch { }
     return $true
 }
 
@@ -439,8 +475,14 @@ function Close-WindowQuiet {
 }
 
 function Wait-Routes {
-    $el = Wait-Text "Network routes" 90
+    $el = Wait-Text "Network routes" 10
     if (-not $el) {
+        # The window may have been left on Settings by an earlier opening: go to Routes first.
+        $null = Tap-Name "Routes" 10
+        $el = Wait-Text "Network routes" 90
+    }
+    if (-not $el) {
+        Report-LostTap "Routes (wait routes)"
         Check "the routes page opens" ($false)
         $texts = @()
         try {
@@ -463,8 +505,12 @@ function Goto-Settings {
 }
 
 function Back-To-Routes {
-    $null = Tap-Name "Routes" 30
-    return [bool](Wait-Text "Network routes" 30)
+    for ($i = 0; $i -lt 3; $i++) {
+        $null = Tap-Name "Routes" 10
+        if (Wait-Text "Network routes" 10) { return $true }
+        Report-LostTap "Routes (back to routes)"
+    }
+    return $false
 }
 
 function No-Card([string]$When) {
@@ -487,6 +533,14 @@ function Third-Opening {
     $askedList = @()
     if ($ctl) { $askedList = @($ctl.asked) }
     Check "nothing was sent to the mailing list so far" (($askedList.Count -eq 0)) ($askedList -join ',')
+    Open-Bridge
+    try {
+        Start-RoutedProgram
+        $snapNow = Tell "snapshot" @{ force = $true }
+        $binding = @($snapNow.bindings | Where-Object { $_ -and $_.app -eq $app -and $_.iface -eq $network })[0]
+        $bindingStatus = if ($binding) { $binding.status } else { "none" }
+        Check "the binding is routed" (($null -ne $binding) -and ($bindingStatus -eq "routed")) "status: $bindingStatus"
+    } finally { Close-Bridge }
     Close-WindowQuiet
     Open-Window "the third opening" | Out-Null
     $null = Wait-Routes
@@ -525,6 +579,7 @@ function Fresh-State {
     $dir = "$env:LOCALAPPDATA\InterMux"
     New-Item -ItemType Directory -Force $dir | Out-Null
     Remove-Item "$dir\ui.json", "$dir\newsletter.json" -Force -ErrorAction SilentlyContinue
+    # routed stays false until the window itself sees the working route (made by Make-RouteWork below).
     $seed = '{"opens":0,"routed":false,"page":"routes"}'
     [System.IO.File]::WriteAllText("$dir\ui.json", $seed, (New-Object System.Text.UTF8Encoding $false))
     $null = Post-Control "/__control/reset"
@@ -719,6 +774,7 @@ try {
         $id = $script:started[$role]
         if ($id) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
     }
+    Write-Host "INFO  lost taps: $script:lostTaps"
     if ($script:report.Count -lt $script:minChecks) {
         [void]$script:report.Add("- **MISSING**: the expected number of checks ran ($($script:report.Count) of at least $script:minChecks)")
         $script:failed++
