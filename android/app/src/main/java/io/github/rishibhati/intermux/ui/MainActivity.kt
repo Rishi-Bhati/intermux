@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -108,6 +109,9 @@ class MainActivity : Activity(), Newsletter.Screen {
     /** Updates rates and graphs in place when only the traffic numbers changed. */
     internal val rateUpdaters = ArrayList<(Snap) -> Unit>()
     private var pendingRender = false
+    private var touching = false
+    private var heldBack = false
+    private var drawnWith: List<Any?>? = null
     /** Redraws the open newsletter form; null without one. The form comes back after a turn of the phone. */
     internal var newsForm: (() -> Unit)? = null
     private var firstSnapshot = 0L
@@ -382,10 +386,11 @@ class MainActivity : Activity(), Newsletter.Screen {
             firstSnapshot = SystemClock.elapsedRealtime()
             askNews()
         }
-        if (core.news.card == hadCard && !turnedOn && !clearedOffer && fresh.isEmpty() && old != null && structure(old) == structure(next) && rateUpdaters.isNotEmpty()) {
-            rateUpdaters.forEach { it(next) }
-        } else {
-            render()
+        when {
+            core.news.card == hadCard && !turnedOn && !clearedOffer && fresh.isEmpty() && old != null &&
+                structure(old) == structure(next) && drawnWith == besides() -> rateUpdaters.forEach { it(next) }
+            touching -> heldBack = true
+            else -> render()
         }
         applyLink()
     }
@@ -442,7 +447,23 @@ class MainActivity : Activity(), Newsletter.Screen {
     /** The snapshot without its traffic numbers: when only those change, no rebuild is needed. */
     private fun structure(s: Snap) = s.copy(lanes = s.lanes.map { it.copy(rates = null) }, routes = s.routes.map { it.copy(rates = null) })
 
+    /** What the pages show besides the snapshot and can change without a call to [render]. Settings says "5 min ago". */
+    private fun besides(): List<Any?> = listOf(snapError, lockdown(), alwaysOn(), snap?.let { noConsent(it) },
+        if (page == Page.SETTINGS) System.currentTimeMillis() / 60_000 else null)
+
     // ---- rendering -----------------------------------------------------------------------------
+
+    /** A rebuild under a finger loses the tap and stops the scrolling, so news from the engine waits for it to lift. */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) touching = true
+        val handled = super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            touching = false
+            // Posted: a click runs just after its touch.
+            if (heldBack) main.post { if (heldBack && !touching) render() }
+        }
+        return handled
+    }
 
     private fun saveScroll() {
         current?.takeIf { it !== unplaced }?.let { scrolls[currentScrollKey] = it.scrollY }
@@ -455,6 +476,8 @@ class MainActivity : Activity(), Newsletter.Screen {
             return
         }
         pendingRender = false
+        heldBack = false
+        drawnWith = besides()
         saveScroll()
         rateUpdaters.clear()
         // Details for something that went away closes.

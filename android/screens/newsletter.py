@@ -30,6 +30,7 @@ PROJECT = "/p/intermux"
 EMAIL = "sam@example.com"
 CARD = "Hear about new versions"
 LATER = "You can subscribe any time in Settings."
+SETTINGS = "Manage routes, the newsletter, updates, and diagnostics."
 
 
 class MailingList:
@@ -96,14 +97,23 @@ def new_phone(name, snapshot):
 def open_app():
     sh(f"am force-stop {PKG}")
     sh(f"am start -W -n {PKG}/.ui.MainActivity")
-    if not see("Network routes"):
-        check(False, "the routes page opens")
+    if not see("Network routes", 90):   # an emulator that has just started is slow
+        check(False, "the routes page opens, instead of: " + " | ".join(n.text for n in ui.dump() if n.text)[:300])
+        shot("not-open")
+
+
+def open_settings():
+    """Back would leave InterMux if Settings were not open yet."""
+    for _ in range(3):
+        tap("Settings", 30)
+        if see(SETTINGS, 20):
+            return
+    check(False, "Settings opens")
 
 
 def leave_and_return():
     """To Settings and back: the routes page appears again."""
-    tap("Settings")
-    see("News by email", 1)
+    open_settings()
     sh("input keyevent KEYCODE_BACK")
     see("Network routes")
     time.sleep(1)
@@ -203,7 +213,7 @@ def never():
 
 def settings():
     open_app()
-    tap("Settings")
+    open_settings()
     ui.scroll_to("Subscribe…")
     expect("News by email", "Off")
     shot("1-settings")
