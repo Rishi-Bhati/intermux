@@ -349,3 +349,51 @@ jobs:
         with:
           files: dist/InterMux.exe
           prerelease: ${{ steps.relkind.outputs.prerelease == 'true' }}
+
+  newsletter-window:
+    name: Newsletter offer in the window
+    needs: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: windows/engine/go.mod
+          cache-dependency-path: |
+            windows/engine/go.sum
+            windows/engine/e2e/fakenet/go.sum
+
+      - name: Download InterMux.exe
+        uses: actions/download-artifact@v4
+        with:
+          name: InterMux-Windows
+          path: dist
+
+      - name: Build the test network
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $out = New-Item -ItemType Directory -Force -Path dist/testnet
+          ./scripts/fetch-wintun.ps1 -Arch amd64 -OutDir $out.FullName -Force
+          $env:CGO_ENABLED = "0"
+          Push-Location windows/engine/e2e/fakenet
+          go build -trimpath -o "$($out.FullName)/fakenet.exe" .
+          if ($LASTEXITCODE -ne 0) { throw "fakenet build failed" }
+          Pop-Location
+
+      - name: Newsletter offer in the window
+        shell: pwsh
+        run: ./scripts/test-newsletter-window.ps1
+
+      - name: Upload the pictures and the report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-newsletter
+          path: dist/newsletter-pictures/
+          retention-days: 14
+          if-no-files-found: warn

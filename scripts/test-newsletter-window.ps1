@@ -1,0 +1,732 @@
+<#
+.SYNOPSIS
+Clicks through the newsletter offer in the real InterMux window, on a machine you can throw away.
+
+The window runs with its own LOCALAPPDATA and INTERMUX_NEWSLETTER_URL pointing at a small
+local stand-in for the mailing list (the same answers as android/screens/newsletter.py), so
+nothing reaches the real one and nothing of the real user is touched. The story is the one
+from the Android test: the card comes at the third opening with a working route, "Maybe
+later" brings it back once, three days on, and then never again. After "Don't ask again" or
+a sign-up it does not come back. Days pass by moving the dates in newsletter.json into the
+past, not by changing the clock. Pictures and report.md land in the -Pictures folder.
+Anything unexpected fails the run.
+
+Run as administrator on a throwaway machine (the runner account is one): this installs
+InterMux with --setup, starts the test network and a routed test program, and stops only
+the processes it started, by their ids. It leaves the installation in place.
+#>
+param(
+    [string]$Exe = "$PSScriptRoot\..\dist\InterMux.exe",
+    [string]$Fakenet = "$PSScriptRoot\..\dist\testnet\fakenet.exe",
+    [string]$Pictures = "$PSScriptRoot\..\dist\newsletter-pictures",
+    [string]$Work = "$env:ProgramData\intermux-newsletter-window",
+    [int]$Port = 8795
+)
+$ErrorActionPreference = "Continue"
+$ProgressPreference = "SilentlyContinue"
+
+$script:failed = 0
+$script:minChecks = 80   # a full run counts well over 100 (every opening counts three window checks); below this something stopped counting
+$script:report = New-Object System.Collections.ArrayList
+$script:started = @{}   # role -> process id, only ever stopped by id from here
+$script:window = $null
+$script:bridge = $null
+$script:reading = $null
+$script:asked = 0
+$network = "E2E VPN B"
+$url = "http://1.1.1.1/"
+$app = "$Work\routed.exe"
+$said = "$Work\out\routed.txt"
+$script:appdata = "$Work\appdata"
+$CARD = "Hear about new versions"
+$LATER = "You can subscribe any time in Settings."
+$SETTINGS_SUBTITLE = "Manage routes, the newsletter, updates, and diagnostics."
+$EMAIL = "sam@example.com"
+
+function Check([string]$Name, [bool]$Ok, [string]$Detail = "") {
+    if ($Ok) {
+        Write-Host "PASS  $Name"
+        [void]$script:report.Add("- ok: $Name")
+    } else {
+        Write-Host "MISS  $Name"
+        Write-Host "##[warning]$Name"
+        [void]$script:report.Add("- **MISSING**: $Name")
+        $script:failed++
+    }
+    return $Ok
+}
+
+function Wait-Until([scriptblock]$Condition, [int]$Seconds = 30) {
+    $end = (Get-Date).AddSeconds($Seconds)
+    do {
+        try { if (& $Condition) { return $true } } catch { }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $end)
+    try { return [bool](& $Condition) } catch { return $false }
+}
+
+# ---- the stand-in list server (same answers as android/screens/newsletter.py, plus a control path) ----
+
+$standinPy = @'
+import json
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(sys.argv[1])
+PROJECT = "/p/intermux"
+
+
+class MailingList:
+    """What the app asked for, and where its sign-up stands."""
+
+    def __init__(self):
+        self.asked, self.state, self.sign_up = [], "not_asked", None
+
+    def answer(self, path, body):
+        self.asked.append(path)
+        if path == "/v1/config":
+            return {"ok": True, "project": {"id": "intermux", "name": "InterMux", "public_signup": True},
+                    "prompt_policy": {"first_ask_after_days": 0, "reask_after_days": 30, "max_asks": 2}}
+        if path == "/v1/subscribe":
+            self.state, self.sign_up = "pending", body
+            return {"ok": True, "next": "check_email", "signup_token": "token-of-this-test"}
+        if path == "/v1/status":
+            return {"ok": True, "state": self.state, "channel": "stable"}
+        if path == "/v1/unsubscribe" and body.get("signup_token") == "token-of-this-test":
+            self.state = "unsubscribed"
+            return {"ok": True}
+        return None
+
+
+server = MailingList()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def reply(self):
+        global server
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        raw_path = self.path.split("?")[0]
+        try:
+            data_in = json.loads(body or b"{}")
+        except Exception:
+            data_in = {}
+        if raw_path.startswith("/__control/"):
+            if raw_path == "/__control/asked":
+                answer = {"asked": server.asked, "state": server.state, "sign_up": server.sign_up}
+            elif raw_path == "/__control/reset":
+                server = MailingList()
+                answer = {"ok": True}
+            elif raw_path == "/__control/confirm":
+                server.state = "subscribed"
+                answer = {"ok": True}
+            else:
+                answer = None
+        else:
+            path = raw_path.removeprefix(PROJECT)
+            answer = server.answer(path, data_in)
+        data = json.dumps(answer or {"ok": False, "error": "not_found"}).encode("utf-8")
+        self.send_response(200 if answer else 404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = do_POST = reply
+
+    def log_message(self, *args):
+        pass
+
+
+ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+'@
+
+function Invoke-Control([string]$Path) {
+    $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 "http://127.0.0.1:$Port$Path"
+    return ($r.Content | ConvertFrom-Json)
+}
+
+function Post-Control([string]$Path) {
+    $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 -Method Post -ContentType "application/json" -Body "{}" "http://127.0.0.1:$Port$Path"
+    return ($r.Content | ConvertFrom-Json)
+}
+
+function Get-Asked {
+    try { return Invoke-Control "/__control/asked" } catch { return $null }
+}
+
+function Start-Standin {
+    $py = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $py) { $py = Get-Command py -ErrorAction SilentlyContinue }
+    if (-not $py) { $py = Get-Command python3 -ErrorAction SilentlyContinue }
+    if (-not $py) { throw "no python found for the stand-in server" }
+    $file = "$Work\standin.py"
+    [System.IO.File]::WriteAllText($file, $standinPy, (New-Object System.Text.UTF8Encoding $false))
+    $p = Start-Process -FilePath $py.Source -ArgumentList "`"$file`" $Port" -PassThru -WindowStyle Hidden `
+        -RedirectStandardOutput "$Work\server.out" -RedirectStandardError "$Work\server.err"
+    $script:started["server"] = $p.Id
+    if (-not (Wait-Until { $null -ne (Get-Asked) } 30)) {
+        throw "the stand-in server did not answer: $(Get-Content "$Work\server.err" -ErrorAction SilentlyContinue)"
+    }
+}
+
+# ---- the engine, asked the way the window asks it (as in test-normal-user.ps1) ----
+
+function Open-Bridge {
+    $info = New-Object System.Diagnostics.ProcessStartInfo($script:installedExe, "--bridge")
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $script:bridge = [System.Diagnostics.Process]::Start($info)
+    $script:started["bridge"] = $script:bridge.Id
+    $script:asked = 0
+    $script:reading = $null
+}
+
+function Close-Bridge {
+    if (-not $script:bridge) { return }
+    try { $script:bridge.StandardInput.Close() } catch { }
+    if (-not $script:bridge.WaitForExit(15000)) { Stop-Process -Id $script:started["bridge"] -Force -ErrorAction SilentlyContinue }
+    $script:bridge = $null
+}
+
+function Tell([string]$Op, [hashtable]$Arguments = @{}) {
+    $script:asked++
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes((@{ v = 1; id = $script:asked; op = $Op; args = $Arguments } | ConvertTo-Json -Compress -Depth 8) + "`n")
+    $script:bridge.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $script:bridge.StandardInput.BaseStream.Flush()
+    $end = (Get-Date).AddSeconds(60)
+    while ($true) {
+        if (-not $script:reading) { $script:reading = $script:bridge.StandardOutput.ReadLineAsync() }
+        $left = [int]($end - (Get-Date)).TotalMilliseconds
+        if ($left -le 0 -or -not $script:reading.Wait($left)) { throw "no answer to $Op within a minute" }
+        $line = $script:reading.Result
+        $script:reading = $null
+        if ($null -eq $line) { throw "the helper ended without an answer to $Op" }
+        $reply = $line | ConvertFrom-Json
+        if ($reply.id -ne $script:asked) { continue }
+        if ($reply.error) { throw "$Op failed: $($reply.error.code): $($reply.error.message)" }
+        return $reply.result
+    }
+}
+
+function Get-Said { if (Test-Path $said) { try { @(Get-Content $said -ErrorAction Stop | Where-Object { $_ } | Select-Object -Unique) } catch { @() } } else { @() } }
+function Clear-Said { if (Test-Path $said) { Remove-Item $said -Force } }
+
+function New-Entry {
+    $folder = [Environment]::GetFolderPath("Programs", "Create")
+    New-Item -ItemType Directory -Force $folder | Out-Null
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$folder\Routed program.lnk")
+    $link.TargetPath = $app
+    $link.Arguments = "-s -N -4 --max-time 40 -o `"$said`" ${url}stream"
+    $link.WorkingDirectory = $Work
+    $link.Save()
+}
+
+function Start-RoutedProgram {
+    $null = Tell "kill_app" @{ app = $app }
+    Clear-Said
+    $null = Tell "start_app" @{ iface = $network; app = $app }
+    if (-not (Wait-Until { (Get-Said) -contains "network-b" } 20)) { throw "the routed program was not answered by network-b: $(@(Get-Said) -join ', ')" }
+}
+
+function Make-RouteWork {
+    # A real route, running: the window's snapshot then shows a routed app.
+    Open-Bridge
+    try {
+        $seen = $null
+        $ok = Wait-Until { $script:seen = Tell "snapshot" @{ force = $true }; $script:seen.daemon_connected -and @($script:seen.interfaces | Where-Object { $_.name -eq $network -and $_.bindable }).Count -eq 1 } 30
+        if (-not $ok) { throw "the engine is not connected or does not list $network" }
+        $row = @((Tell "snapshot" @{ force = $true }).bindings | Where-Object { $_ -and $_.app -eq $app -and $_.iface -eq $network })
+        if ($row.Count -eq 0) {
+            $made = @(Tell "batch" @{ ops = @(@{ op = "bind"; iface = $network; app = $app; running_policy = "close" }) })[0]
+            if (-not $made.ok) { throw "the bind failed: $($made | ConvertTo-Json -Compress -Depth 8)" }
+        }
+        New-Entry
+        Start-RoutedProgram
+    } finally {
+        Close-Bridge
+    }
+}
+
+# ---- the window, driven by UI Automation ----
+
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -Namespace NewsletterWin -Name Win -MemberDefinition @"
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, [Out] int[] rect);
+[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+"@
+
+function Get-UiRoot {
+    if (-not $script:window -or $script:window.HasExited) { return $null }
+    $script:window.Refresh()
+    $h = $script:window.MainWindowHandle
+    if ($h -eq [IntPtr]::Zero) { return $null }
+    try { return [System.Windows.Automation.AutomationElement]::FromHandle($h) } catch { return $null }
+}
+
+function Find-All([string]$Name) {
+    $root = Get-UiRoot
+    if (-not $root) { return @() }
+    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $Name)
+    $found = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+    $out = @()
+    foreach ($e in $found) { $out += $e }
+    return $out
+}
+
+function Find-Text([string]$Name) {
+    $all = Find-All $Name
+    if ($all.Count -gt 0) { return $all[0] }
+    return $null
+}
+
+function Find-Prefix([string]$Prefix) {
+    $root = Get-UiRoot
+    if (-not $root) { return @() }
+    $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    $out = @()
+    foreach ($e in $all) { if ($e.Current.Name -like "$Prefix*") { $out += $e } }
+    return $out
+}
+
+function Find-RowBadge([string]$RowName, [string]$BadgeName) {
+    # The badge on the same row as the anchor element (nearest by rectangle), not the first in the window.
+    $anchors = @(Find-All $RowName)
+    if ($anchors.Count -eq 0) { return $null }
+    $ar = $anchors[0].Current.BoundingRectangle
+    $acy = $ar.Y + $ar.Height / 2
+    $best = $null
+    $bestScore = [double]::MaxValue
+    foreach ($e in @(Find-All $BadgeName)) {
+        $r = $e.Current.BoundingRectangle
+        $cy = $r.Y + $r.Height / 2
+        $score = [Math]::Abs($cy - $acy) * 10 + [Math]::Abs(($r.X + $r.Width / 2) - ($ar.X + $ar.Width / 2)) / 100.0
+        if ($score -lt $bestScore) { $bestScore = $score; $best = $e }
+    }
+    if ($best) {
+        $br = $best.Current.BoundingRectangle
+        if ([Math]::Abs(($br.Y + $br.Height / 2) - $acy) -le $ar.Height) { return $best }
+    }
+    return $null
+}
+
+function Wait-RowBadge([string]$RowName, [string]$BadgeName, [int]$Seconds = 30) {
+    $end = (Get-Date).AddSeconds($Seconds)
+    while ($true) {
+        $e = Find-RowBadge $RowName $BadgeName
+        if ($e) { return $e }
+        if ((Get-Date) -ge $end) { return $null }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+function Wait-Text([string]$Text, [int]$Seconds = 30) {
+    $end = (Get-Date).AddSeconds($Seconds)
+    while ($true) {
+        $e = Find-Text $Text
+        if ($e) { return $e }
+        if ((Get-Date) -ge $end) { return $null }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+function Invoke-Element($El) {
+    if (-not $El) { return $false }
+    try {
+        $scroll = $null
+        if ($El.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) { $scroll.ScrollIntoView() }
+    } catch { }
+    try {
+        $invoke = $null
+        if ($El.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) { $invoke.Invoke(); return $true }
+    } catch { }
+    try {
+        $r = $El.Current.BoundingRectangle
+        $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 2)
+        [NewsletterWin.Win]::SetCursorPos($x, $y) | Out-Null
+        [NewsletterWin.Win]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 100
+        [NewsletterWin.Win]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        return $true
+    } catch { return $false }
+}
+
+function Tap-Name([string]$Name, [int]$Seconds = 30) {
+    $el = Wait-Text $Name $Seconds
+    if (-not $el) { return $false }
+    return (Invoke-Element $el)
+}
+
+function Find-Clickable([string]$Name) {
+    $out = @()
+    foreach ($e in (Find-All $Name)) {
+        try {
+            $invoke = $null
+            if ($e.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke) -and $e.Current.IsEnabled) { $out += $e }
+        } catch { }
+    }
+    return $out
+}
+
+function Scroll-To([string]$Name) {
+    $end = (Get-Date).AddSeconds(60)
+    while ($true) {
+        $e = Find-Text $Name
+        if ($e) {
+            try {
+                $scroll = $null
+                if ($e.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) { $scroll.ScrollIntoView() }
+            } catch { }
+            $again = Find-Text $Name
+            if ($again -and -not $again.Current.IsOffscreen) { return $true }
+        }
+        if ((Get-Date) -ge $end) { return $false }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+function Save-Picture([string]$Name) {
+    try {
+        $r = New-Object int[] 4
+        if (-not [NewsletterWin.Win]::GetWindowRect($script:window.MainWindowHandle, $r)) { return $false }
+        $picture = New-Object System.Drawing.Bitmap(($r[2] - $r[0]), ($r[3] - $r[1]))
+        $canvas = [System.Drawing.Graphics]::FromImage($picture)
+        $dc = $canvas.GetHdc()
+        $ok = [NewsletterWin.Win]::PrintWindow($script:window.MainWindowHandle, $dc, 2)
+        $canvas.ReleaseHdc($dc)
+        $picture.Save("$Pictures\$Name.png", [System.Drawing.Imaging.ImageFormat]::Png)
+        $canvas.Dispose(); $picture.Dispose()
+        return [bool]$ok
+    } catch { Write-Host "INFO  no picture '$Name': $_"; return $false }
+}
+
+function Open-Window([string]$When) {
+    $script:window = Start-Process -FilePath $script:installedExe -PassThru
+    $script:started["window"] = $script:window.Id
+    $null = $script:window.Handle
+    $ok = Wait-Until { $script:window.Refresh(); $script:window.HasExited -or $script:window.MainWindowHandle -ne [IntPtr]::Zero } 60
+    if ($script:window.HasExited) { Check "the window opens $When" $false "InterMux.exe ended with $($script:window.ExitCode)"; $script:window = $null; return $false }
+    if (-not (Check "the window opens $When" ($script:window.MainWindowHandle -ne [IntPtr]::Zero) "no window after a minute")) { return $false }
+    $id = $script:window.Id
+    $null = Check "the window starts its helper $When" (Wait-Until { @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$id" | Where-Object { $_.CommandLine -like '*--bridge*' }).Count -eq 1 } 30) "no --bridge process"
+    Check "the window stays open and answers $When" (Wait-Until { $script:window.Refresh(); -not $script:window.HasExited -and $script:window.Responding } 30) "it ended or hangs" | Out-Null
+    return $true
+}
+
+function Close-Window([string]$When) {
+    if (-not $script:window) { return }
+    $id = $script:started["window"]
+    $asked = $false
+    try { $asked = $script:window.CloseMainWindow() } catch { }
+    $gone = $script:window.WaitForExit(20000)
+    Check "the window closes $When" ($asked -and $gone -and $script:window.ExitCode -eq 0) "asked: $asked, gone: $gone"
+    if (-not $gone) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+    $script:window = $null
+}
+
+function Close-WindowQuiet {
+    if (-not $script:window) { return }
+    try { $null = $script:window.CloseMainWindow() } catch { }
+    if (-not $script:window.WaitForExit(20000)) { Stop-Process -Id $script:started["window"] -Force -ErrorAction SilentlyContinue }
+    $script:window = $null
+}
+
+function Wait-Routes {
+    $el = Wait-Text "Network routes" 90
+    if (-not $el) {
+        Check "the routes page opens" ($false)
+        $texts = @()
+        try {
+            $root = Get-UiRoot
+            if ($root) {
+                $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+                foreach ($e in $all) { if ($e.Current.Name) { $texts += $e.Current.Name } }
+            }
+        } catch { }
+        Write-Host "INFO  instead of the routes page: $(($texts | Select-Object -Unique) -join ' | ')"
+        Save-Picture "not-open" | Out-Null
+        return $false
+    }
+    return $true
+}
+
+function Goto-Settings {
+    if (-not (Tap-Name "Settings" 30)) { return $false }
+    return [bool](Wait-Text $SETTINGS_SUBTITLE 30)
+}
+
+function Back-To-Routes {
+    $null = Tap-Name "Routes" 30
+    return [bool](Wait-Text "Network routes" 30)
+}
+
+function No-Card([string]$When) {
+    Close-WindowQuiet
+    Open-Window $When | Out-Null
+    $null = Wait-Routes
+    $atOnce = Find-Text $CARD
+    $null = Goto-Settings
+    $null = Back-To-Routes
+    $routes = Find-Text "Network routes"
+    $cardNow = Find-Text $CARD
+    Check "no card $When" ((($null -eq $atOnce) -and ($null -ne $routes) -and ($null -eq $cardNow)))
+    Close-Window $When
+}
+
+function Third-Opening {
+    No-Card "at the first opening"
+    No-Card "at the second opening"
+    $ctl = Get-Asked
+    $askedList = @()
+    if ($ctl) { $askedList = @($ctl.asked) }
+    Check "nothing was sent to the mailing list so far" (($askedList.Count -eq 0)) ($askedList -join ',')
+    Close-WindowQuiet
+    Open-Window "the third opening" | Out-Null
+    $null = Wait-Routes
+    if (-not (Find-Text $CARD)) {
+        $null = Goto-Settings
+        $null = Back-To-Routes
+    }
+    $card = Wait-Text $CARD 30
+    Check "the card comes at the third opening" (([bool]$card))
+    Check '"Subscribe"' (([bool](Wait-Text "Subscribe" 10)))
+    Check '"Maybe later"' (([bool](Wait-Text "Maybe later" 10)))
+    Check '"Don''t ask again"' (([bool](Wait-Text "Don't ask again" 10)))
+    $ctl = Get-Asked
+    $askedList = @()
+    if ($ctl) { $askedList = @($ctl.asked) }
+    Check "only the list's settings were asked for ($($askedList -join ','))" ((($askedList.Count -eq 1) -and ($askedList[0] -eq "/v1/config")))
+}
+
+function Answer([string]$Words, [string]$PictureName) {
+    $null = Tap-Name $Words 30
+    Check '"You can subscribe any time in Settings."' (([bool](Wait-Text $LATER 30)))
+    Check "the card goes after `"$Words`"" (($null -eq (Find-Text $CARD)))
+    $expectedState = if ($Words -like "Maybe*") { "later" } else { "never" }
+    $savedFirst = Wait-Until {
+        try {
+            $j = [System.IO.File]::ReadAllText("$env:LOCALAPPDATA\InterMux\newsletter.json") | ConvertFrom-Json
+            $j.state -eq $expectedState
+        } catch { $false }
+    } 30
+    Check "the answer is saved before the window closes" $savedFirst
+    $null = Save-Picture $PictureName
+}
+
+function Fresh-State {
+    Close-WindowQuiet
+    $dir = "$env:LOCALAPPDATA\InterMux"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    Remove-Item "$dir\ui.json", "$dir\newsletter.json" -Force -ErrorAction SilentlyContinue
+    $seed = '{"opens":0,"routed":false,"page":"routes"}'
+    [System.IO.File]::WriteAllText("$dir\ui.json", $seed, (New-Object System.Text.UTF8Encoding $false))
+    $null = Post-Control "/__control/reset"
+    Make-RouteWork
+}
+
+function Days-Past([double]$Days) {
+    Close-WindowQuiet
+    $path = "$env:LOCALAPPDATA\InterMux\newsletter.json"
+    if (-not (Test-Path $path)) { Check "the app has saved a date" ($false); return }
+    $text = [System.IO.File]::ReadAllText($path)
+    $matches = [System.Text.RegularExpressions.Regex]::Matches($text, '(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)((?:\.\d+)?Z)')
+    if ($matches.Count -eq 0) { Check "the app has saved a date" ($false); return }
+    $new = $text
+    for ($i = $matches.Count - 1; $i -ge 0; $i--) {
+        $m = $matches[$i]
+        $dt = [datetime]::Parse($m.Groups[1].Value, [System.Globalization.CultureInfo]::InvariantCulture)
+        $replacement = $dt.AddDays(-$Days).ToString("yyyy-MM-ddTHH:mm:ss") + $m.Groups[2].Value
+        $new = $new.Substring(0, $m.Index) + $replacement + $new.Substring($m.Index + $m.Length)
+    }
+    [System.IO.File]::WriteAllText($path, $new, (New-Object System.Text.UTF8Encoding $false))
+}
+
+function Set-Email([string]$Address) {
+    $root = Get-UiRoot
+    if (-not $root) { return $false }
+    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+    $edits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+    if ($edits.Count -eq 0) { return $false }
+    $target = $null
+    foreach ($e in $edits) { if ($e.Current.Name -like "*mail*") { $target = $e; break } }
+    if (-not $target) { $target = $edits.Item(0) }
+    try {
+        $value = $null
+        if ($target.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$value)) { $value.SetValue($Address); return $true }
+    } catch { }
+    $null = Invoke-Element $target
+    try { [System.Windows.Forms.SendKeys]::SendWait($Address); return $true } catch { return $false }
+}
+
+function Subscribe-Flow([string]$PicturePrefix) {
+    $null = Wait-Text "Email" 30
+    $null = Set-Email $EMAIL
+    $null = Save-Picture "$PicturePrefix-form"
+    $buttons = @(Find-Clickable "Subscribe")
+    $button = $null
+    if ($buttons.Count -gt 0) { $button = $buttons[$buttons.Count - 1] }
+    if ($button) { $null = Invoke-Element $button }
+    Check "`"Almost done. Confirm with the link we sent to $EMAIL.`"" (([bool](Wait-Text "Almost done. Confirm with the link we sent to $EMAIL." 60)))
+    Check "the almost-done line is found by prefix" ((@(Find-Prefix "Almost done.")).Count -ge 1)
+    $ctl = Get-Asked
+    $sent = @{}
+    if ($ctl -and $ctl.sign_up) {
+        foreach ($p in $ctl.sign_up.PSObject.Properties) { if ($p.Name -ne "install_id") { $sent[$p.Name] = $p.Value } }
+    }
+    $expected = @{ email = $EMAIL; platform = "windows"; version = "3.0.0"; build_channel = "stable" }
+    $match = ($sent.Count -eq $expected.Count)
+    if ($match) { foreach ($k in $expected.Keys) { if ($sent[$k] -ne $expected[$k]) { $match = $false } } }
+    $sentText = ($sent | ConvertTo-Json -Compress)
+    Check "the sign-up says no more than address, system and version, and is a stable one ($sentText)" ($match)
+    Check "3.0.0 signs up as stable" ((($ctl -and $ctl.sign_up -and $ctl.sign_up.build_channel -eq "stable")))
+}
+
+function Later-Twice {
+    Fresh-State
+    Third-Opening
+    $null = Save-Picture "later-1-card"
+    Answer "Maybe later" "later-2-later"
+    No-Card "at the next opening"
+    Days-Past 2
+    No-Card "after 2 days"
+    Days-Past 1.05
+    Close-WindowQuiet
+    Open-Window "after 3 days" | Out-Null
+    $null = Wait-Routes
+    Check "the card comes back after 3 days" (([bool](Wait-Text $CARD 30)))
+    $null = Save-Picture "later-3-card-again"
+    Answer "Maybe later" "later-4-later-again"
+    No-Card "at the opening after the reminder"
+    Days-Past 4
+    No-Card "4 days after the reminder"
+    Days-Past 60
+    No-Card "two months after the reminder"
+}
+
+function Never-Again {
+    Fresh-State
+    Third-Opening
+    Answer "Don't ask again" "never-1-never"
+    Days-Past 4
+    No-Card "after 4 days"
+    Days-Past 60
+    No-Card "after two months"
+}
+
+function Settings-Story {
+    Fresh-State
+    Close-WindowQuiet
+    Open-Window "in Settings" | Out-Null
+    $null = Goto-Settings
+    $null = Scroll-To "News by email"
+    Check '"News by email"' (([bool](Wait-Text "News by email" 10)))
+    Check '"Off"' (([bool](Wait-RowBadge "News by email" "Off" 10)))
+    $null = Save-Picture "settings-1-settings"
+    $null = Scroll-To "Check for updates when InterMux opens"
+    Check '"Check for updates when InterMux opens"' (([bool](Wait-Text "Check for updates when InterMux opens" 10)))
+    $null = Save-Picture "settings-updates"
+    $null = Scroll-To "News by email"
+    Subscribe-Flow "settings"
+    $null = Scroll-To "Confirm by email"
+    Check '"Confirm by email"' (([bool](Wait-Text "Confirm by email" 10)))
+    $null = Post-Control "/__control/confirm"
+    Check "the confirmation shows by itself" (([bool](Wait-Text "You're subscribed to InterMux news." 60)))
+    $almost = @(Find-Prefix "Almost done.")
+    Check "nothing still asks to confirm" (($almost.Count -eq 0))
+    $null = Scroll-To "Unsubscribe"
+    Check '"On"' (([bool](Wait-RowBadge "News by email" "On" 10)))
+    $null = Save-Picture "settings-2-subscribed"
+    $null = Tap-Name "Unsubscribe" 30
+    Check '"Unsubscribe?"' (([bool](Wait-Text "Unsubscribe?" 30)))
+    $over = @(Find-Clickable "Unsubscribe")
+    $button = $null
+    if ($over.Count -gt 0) { $button = $over[$over.Count - 1] }
+    if (Check "the question can be answered" (([bool]$button))) { $null = Invoke-Element $button }
+    Check '"You''re unsubscribed."' (([bool](Wait-Text "You're unsubscribed." 60)))
+    $ctl = Get-Asked
+    Check "the mailing list knows" ((($ctl -ne $null) -and ($ctl.state -eq "unsubscribed")))
+    $null = Scroll-To "News by email"
+    Check '"Off"' (([bool](Wait-RowBadge "News by email" "Off" 10)))
+    $null = Save-Picture "settings-3-unsubscribed"
+    Close-Window "after unsubscribing"
+    No-Card "at the second opening"
+    No-Card "at the third opening"
+    Days-Past 4
+    No-Card "after 4 days"
+    Days-Past 60
+    No-Card "after two months"
+}
+
+function From-Card {
+    Fresh-State
+    Third-Opening
+    Subscribe-Flow "from-card"
+    Check "the card goes after the sign-up" (($null -eq (Find-Text $CARD)))
+    $null = Save-Picture "from-card-after"
+    Close-Window "after the sign-up"
+    No-Card "at the next opening"
+    Days-Past 4
+    No-Card "after 4 days"
+}
+
+# ---- main ----
+
+$script:installedExe = "$env:ProgramFiles\InterMux\InterMux.exe"
+$exitCode = 0
+try {
+    $Exe = (Resolve-Path $Exe).Path
+    $Fakenet = (Resolve-Path $Fakenet).Path
+    $resolvedPictures = (Resolve-Path $Pictures -ErrorAction SilentlyContinue).Path
+    if ($resolvedPictures) { $Pictures = $resolvedPictures }
+    else { New-Item -ItemType Directory -Force $Pictures | Out-Null; $Pictures = (Resolve-Path $Pictures).Path }
+    New-Item -ItemType Directory -Force $Work, "$Work\out", $script:appdata | Out-Null
+    $env:LOCALAPPDATA = $script:appdata
+    $env:INTERMUX_NEWSLETTER_URL = "http://127.0.0.1:$Port/p/intermux"
+
+    Start-Standin
+
+    $setup = Start-Process -FilePath $Exe -ArgumentList "--setup" -Wait -PassThru -RedirectStandardOutput "$Work\setup.out" -RedirectStandardError "$Work\setup.err"
+    if ($setup.ExitCode -ne 0) { throw "InterMux.exe --setup ended with $($setup.ExitCode): $(Get-Content "$Work\setup.out", "$Work\setup.err" -ErrorAction SilentlyContinue)" }
+    if (-not (Test-Path $script:installedExe)) { throw "the setup did not install InterMux.exe" }
+
+    $net = Start-Process -FilePath $Fakenet -PassThru -WindowStyle Hidden -ArgumentList "serve", "`"$network`"", "network-b", "10.77.1.2" `
+        -RedirectStandardOutput "$Work\net.out" -RedirectStandardError "$Work\net.err"
+    $script:started["net"] = $net.Id
+    if (-not (Wait-Until { (Get-Content "$Work\net.out" -ErrorAction SilentlyContinue) -contains "ready" } 30)) {
+        throw "the test network did not start: $(Get-Content "$Work\net.err" -ErrorAction SilentlyContinue)"
+    }
+
+    Copy-Item "$env:SystemRoot\System32\curl.exe" $app -Force
+    New-Entry
+
+    Later-Twice
+    Never-Again
+    Settings-Story
+    From-Card
+} catch {
+    Check "the test ran to the end" ($false) "$_"
+} finally {
+    Close-WindowQuiet
+    if ($script:bridge) { Close-Bridge }
+    foreach ($role in @("net", "server")) {
+        $id = $script:started[$role]
+        if ($id) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+    }
+    if ($script:report.Count -lt $script:minChecks) {
+        [void]$script:report.Add("- **MISSING**: the expected number of checks ran ($($script:report.Count) of at least $script:minChecks)")
+        $script:failed++
+    }
+    $total = $script:report.Count
+    $bad = $script:failed
+    $text = "# Newsletter offer: $($total - $bad) of $total as expected`n`n" + ($script:report -join "`n") + "`n"
+    try { [System.IO.File]::WriteAllText("$Pictures\report.md", $text, (New-Object System.Text.UTF8Encoding $false)) } catch { Write-Host "INFO  could not write the report: $_" }
+    if ($bad -gt 0) { $exitCode = 1; Write-Host "NEWSLETTER WINDOW: failed ($bad checks)" } else { Write-Host "NEWSLETTER WINDOW: ok" }
+}
+exit $exitCode
