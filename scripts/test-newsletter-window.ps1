@@ -222,10 +222,13 @@ function New-Entry {
     New-Item -ItemType Directory -Force $folder | Out-Null
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$folder\Routed program.lnk")
     $link.TargetPath = $app
-    # /stream answers for a minute, then ends (fakenet main_windows.go:127-134): queue it again and again,
-    # with -o before every address (one -o covers only the first).
-    $streams = (1..15 | ForEach-Object { "-o `"$said`" ${url}stream" }) -join " "
-    $link.Arguments = "-s -N -4 --max-time 1800 $streams"
+    # /stream answers for a minute, then ends (fakenet main_windows.go:127-134): queue it again and again.
+    # The addresses live in a curl config file, so the shortcut's arguments stay short.
+    $cfgFile = "$Work\routed.curlrc"
+    $saidCfg = $said.Replace('\', '/')
+    $cfgLines = (1..15 | ForEach-Object { "output = `"$saidCfg`"`nurl = `"${url}stream`"" }) -join "`n"
+    [System.IO.File]::WriteAllText($cfgFile, $cfgLines + "`n", (New-Object System.Text.UTF8Encoding $false))
+    $link.Arguments = "-s -N -4 --max-time 1800 -K `"$cfgFile`""
     $link.WorkingDirectory = $Work
     $link.Save()
 }
