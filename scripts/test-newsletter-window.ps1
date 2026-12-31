@@ -28,6 +28,8 @@ $ProgressPreference = "SilentlyContinue"
 $script:failed = 0
 $script:minChecks = 80   # a full run counts well over 100 (every opening counts three window checks); below this something stopped counting
 $script:lostTaps = 0
+$script:openCount = 0
+$script:currentPage = "routes"
 $script:lastTapElement = $null
 $script:lastInvokeMethod = "none"
 $script:report = New-Object System.Collections.ArrayList
@@ -441,13 +443,51 @@ function Save-Picture([string]$Name) {
     } catch { Write-Host "INFO  no picture '$Name': $_"; return $false }
 }
 
+function Wait-Counted {
+    $path = "$env:LOCALAPPDATA\InterMux\ui.json"
+    $ok = Wait-Until {
+        try {
+            $j = [System.IO.File]::ReadAllText($path) | ConvertFrom-Json
+            $j.opens -eq $script:openCount -and $j.page -eq $script:currentPage
+        } catch { $false }
+    } 15
+    if (-not $ok) {
+        $text = "missing"
+        try { $text = [System.IO.File]::ReadAllText($path) } catch { }
+        $null = Check "the opening is counted" $false "ui.json: $text"
+    }
+    return $ok
+}
+
+function Print-StateInfo([string]$Step) {
+    $uiText = "missing"
+    try { $uiText = [System.IO.File]::ReadAllText("$env:LOCALAPPDATA\InterMux\ui.json") } catch { }
+    Write-Host "INFO  state at $Step`: ui.json: $uiText"
+    $texts = @()
+    try {
+        $root = Get-UiRoot
+        if ($root) {
+            $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+            foreach ($e in $all) { if ($e.Current.Name) { $texts += $e.Current.Name } }
+        }
+    } catch { }
+    Write-Host "INFO  visible texts at $Step`: $(($texts | Select-Object -Unique | Select-Object -First 40) -join ' | ')"
+}
+
 function Open-Window([string]$When) {
+    $script:currentPage = "routes"
+    try {
+        $pre = [System.IO.File]::ReadAllText("$env:LOCALAPPDATA\InterMux\ui.json") | ConvertFrom-Json
+        if ($pre.page) { $script:currentPage = $pre.page }
+    } catch { }
+    if ($script:currentPage -eq "vpn") { $script:currentPage = "routes" }
     $script:window = Start-Process -FilePath $script:installedExe -PassThru
     $script:started["window"] = $script:window.Id
     $null = $script:window.Handle
     $ok = Wait-Until { $script:window.Refresh(); $script:window.HasExited -or $script:window.MainWindowHandle -ne [IntPtr]::Zero } 60
-    if ($script:window.HasExited) { Check "the window opens $When" $false "InterMux.exe ended with $($script:window.ExitCode)"; $script:window = $null; return $false }
+    if ($script:window.HasExited) { $null = Check "the window opens $When" $false "InterMux.exe ended with $($script:window.ExitCode)"; $script:window = $null; return $false }
     if (-not (Check "the window opens $When" ($script:window.MainWindowHandle -ne [IntPtr]::Zero) "no window after a minute")) { return $false }
+    $script:openCount++
     $id = $script:window.Id
     $null = Check "the window starts its helper $When" (Wait-Until { @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$id" | Where-Object { $_.CommandLine -like '*--bridge*' }).Count -eq 1 } 30) "no --bridge process"
     Check "the window stays open and answers $When" (Wait-Until { $script:window.Refresh(); -not $script:window.HasExited -and $script:window.Responding } 30) "it ended or hangs" | Out-Null
@@ -472,17 +512,19 @@ function Open-Window([string]$When) {
 
 function Close-Window([string]$When) {
     if (-not $script:window) { return }
+    $null = Wait-Counted
     $id = $script:started["window"]
     $asked = $false
     try { $asked = $script:window.CloseMainWindow() } catch { }
     $gone = $script:window.WaitForExit(20000)
-    Check "the window closes $When" ($asked -and $gone -and $script:window.ExitCode -eq 0) "asked: $asked, gone: $gone"
+    $null = Check "the window closes $When" ($asked -and $gone -and $script:window.ExitCode -eq 0) "asked: $asked, gone: $gone"
     if (-not $gone) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
     $script:window = $null
 }
 
 function Close-WindowQuiet {
     if (-not $script:window) { return }
+    $null = Wait-Counted
     try { $null = $script:window.CloseMainWindow() } catch { }
     if (-not $script:window.WaitForExit(20000)) { Stop-Process -Id $script:started["window"] -Force -ErrorAction SilentlyContinue }
     $script:window = $null
@@ -497,7 +539,7 @@ function Wait-Routes {
     }
     if (-not $el) {
         Report-LostTap "Routes (wait routes)"
-        Check "the routes page opens" ($false)
+        $null = Check "the routes page opens" ($false)
         $texts = @()
         try {
             $root = Get-UiRoot
@@ -510,18 +552,21 @@ function Wait-Routes {
         Save-Picture "not-open" | Out-Null
         return $false
     }
+    $script:currentPage = "routes"
     return $true
 }
 
 function Goto-Settings {
     if (-not (Tap-Name "Settings" 30)) { return $false }
-    return [bool](Wait-Text $SETTINGS_SUBTITLE 30)
+    $ok = [bool](Wait-Text $SETTINGS_SUBTITLE 30)
+    if ($ok) { $script:currentPage = "settings" }
+    return $ok
 }
 
 function Back-To-Routes {
     for ($i = 0; $i -lt 3; $i++) {
         $null = Tap-Name "Routes" 10
-        if (Wait-Text "Network routes" 10) { return $true }
+        if (Wait-Text "Network routes" 10) { $script:currentPage = "routes"; return $true }
         Report-LostTap "Routes (back to routes)"
     }
     return $false
@@ -536,7 +581,7 @@ function No-Card([string]$When) {
     $null = Back-To-Routes
     $routes = Find-Text "Network routes"
     $cardNow = Find-Text $CARD
-    Check "no card $When" ((($null -eq $atOnce) -and ($null -ne $routes) -and ($null -eq $cardNow)))
+    $null = Check "no card $When" ((($null -eq $atOnce) -and ($null -ne $routes) -and ($null -eq $cardNow)))
     Close-Window $When
 }
 
@@ -546,37 +591,42 @@ function Third-Opening {
     $ctl = Get-Asked
     $askedList = @()
     if ($ctl) { $askedList = @($ctl.asked) }
-    Check "nothing was sent to the mailing list so far" (($askedList.Count -eq 0)) ($askedList -join ',')
+    $null = Check "nothing was sent to the mailing list so far" (($askedList.Count -eq 0)) ($askedList -join ',')
     Open-Bridge
     try {
         Start-RoutedProgram
         $snapNow = Tell "snapshot" @{ force = $true }
         $binding = @($snapNow.bindings | Where-Object { $_ -and $_.app -eq $app -and $_.iface -eq $network })[0]
         $bindingStatus = if ($binding) { $binding.status } else { "none" }
-        Check "the binding is routed" (($null -ne $binding) -and ($bindingStatus -eq "routed")) "status: $bindingStatus"
+        $null = Check "the binding is routed" (($null -ne $binding) -and ($bindingStatus -eq "routed")) "status: $bindingStatus"
     } finally { Close-Bridge }
     Close-WindowQuiet
     Open-Window "the third opening" | Out-Null
     $null = Wait-Routes
+    $null = Wait-Counted
+    $uiNow = $null
+    try { $uiNow = [System.IO.File]::ReadAllText("$env:LOCALAPPDATA\InterMux\ui.json") | ConvertFrom-Json } catch { }
+    $null = Check "ui.json says opens 3 and routed" (($null -ne $uiNow) -and ($uiNow.opens -eq 3) -and ($uiNow.routed -eq $true)) "opens: $($uiNow.opens), routed: $($uiNow.routed)"
     if (-not (Find-Text $CARD)) {
         $null = Goto-Settings
         $null = Back-To-Routes
     }
     $card = Wait-Text $CARD 30
-    Check "the card comes at the third opening" (([bool]$card))
-    Check '"Subscribe"' (([bool](Wait-Text "Subscribe" 10)))
-    Check '"Maybe later"' (([bool](Wait-Text "Maybe later" 10)))
-    Check '"Don''t ask again"' (([bool](Wait-Text "Don't ask again" 10)))
+    if (-not $card) { Print-StateInfo "the card comes at the third opening" }
+    $null = Check "the card comes at the third opening" (([bool]$card))
+    $null = Check '"Subscribe"' (([bool](Wait-Text "Subscribe" 10)))
+    $null = Check '"Maybe later"' (([bool](Wait-Text "Maybe later" 10)))
+    $null = Check '"Don''t ask again"' (([bool](Wait-Text "Don't ask again" 10)))
     $ctl = Get-Asked
     $askedList = @()
     if ($ctl) { $askedList = @($ctl.asked) }
-    Check "only the list's settings were asked for ($($askedList -join ','))" ((($askedList.Count -eq 1) -and ($askedList[0] -eq "/v1/config")))
+    $null = Check "only the list's settings were asked for ($($askedList -join ','))" ((($askedList.Count -eq 1) -and ($askedList[0] -eq "/v1/config")))
 }
 
 function Answer([string]$Words, [string]$PictureName) {
     $null = Tap-Name $Words 30
-    Check '"You can subscribe any time in Settings."' (([bool](Wait-Text $LATER 30)))
-    Check "the card goes after `"$Words`"" (($null -eq (Find-Text $CARD)))
+    $null = Check '"You can subscribe any time in Settings."' (([bool](Wait-Text $LATER 30)))
+    $null = Check "the card goes after `"$Words`"" (($null -eq (Find-Text $CARD)))
     $expectedState = if ($Words -like "Maybe*") { "later" } else { "never" }
     $savedFirst = Wait-Until {
         try {
@@ -584,7 +634,8 @@ function Answer([string]$Words, [string]$PictureName) {
             $j.state -eq $expectedState
         } catch { $false }
     } 30
-    Check "the answer is saved before the window closes" $savedFirst
+    $null = Check "the answer is saved before the window closes" $savedFirst
+    $null = Wait-Counted
     $null = Save-Picture $PictureName
 }
 
@@ -592,7 +643,8 @@ function Fresh-State {
     Close-WindowQuiet
     $dir = "$env:LOCALAPPDATA\InterMux"
     New-Item -ItemType Directory -Force $dir | Out-Null
-    Remove-Item "$dir\ui.json", "$dir\newsletter.json" -Force -ErrorAction SilentlyContinue
+    Remove-Item "$dir\ui.json", "$dir\newsletter.json", "$dir\newsletter-meta.json", "$dir\newsletter-intent.json", "$dir\updates.json" -Force -ErrorAction SilentlyContinue
+    $script:openCount = 0
     # routed stays false until the window itself sees the working route (made by Make-RouteWork below).
     $seed = '{"opens":0,"routed":false,"page":"routes"}'
     [System.IO.File]::WriteAllText("$dir\ui.json", $seed, (New-Object System.Text.UTF8Encoding $false))
@@ -603,10 +655,10 @@ function Fresh-State {
 function Days-Past([double]$Days) {
     Close-WindowQuiet
     $path = "$env:LOCALAPPDATA\InterMux\newsletter.json"
-    if (-not (Test-Path $path)) { Check "the app has saved a date" ($false); return }
+    if (-not (Test-Path $path)) { $null = Check "the app has saved a date" ($false); return }
     $text = [System.IO.File]::ReadAllText($path)
     $matches = [System.Text.RegularExpressions.Regex]::Matches($text, '(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)((?:\.\d+)?Z)')
-    if ($matches.Count -eq 0) { Check "the app has saved a date" ($false); return }
+    if ($matches.Count -eq 0) { $null = Check "the app has saved a date" ($false); return }
     $new = $text
     for ($i = $matches.Count - 1; $i -ge 0; $i--) {
         $m = $matches[$i]
@@ -642,8 +694,8 @@ function Subscribe-Flow([string]$PicturePrefix) {
     $button = $null
     if ($buttons.Count -gt 0) { $button = $buttons[$buttons.Count - 1] }
     if ($button) { $null = Invoke-Element $button }
-    Check "`"Almost done. Confirm with the link we sent to $EMAIL.`"" (([bool](Wait-Text "Almost done. Confirm with the link we sent to $EMAIL." 60)))
-    Check "the almost-done line is found by prefix" ((@(Find-Prefix "Almost done.")).Count -ge 1)
+    $null = Check "`"Almost done. Confirm with the link we sent to $EMAIL.`"" (([bool](Wait-Text "Almost done. Confirm with the link we sent to $EMAIL." 60)))
+    $null = Check "the almost-done line is found by prefix" ((@(Find-Prefix "Almost done.")).Count -ge 1)
     $ctl = Get-Asked
     $sent = @{}
     if ($ctl -and $ctl.sign_up) {
@@ -653,8 +705,8 @@ function Subscribe-Flow([string]$PicturePrefix) {
     $match = ($sent.Count -eq $expected.Count)
     if ($match) { foreach ($k in $expected.Keys) { if ($sent[$k] -ne $expected[$k]) { $match = $false } } }
     $sentText = ($sent | ConvertTo-Json -Compress)
-    Check "the sign-up says no more than address, system and version, and is a stable one ($sentText)" ($match)
-    Check "3.0.0 signs up as stable" ((($ctl -and $ctl.sign_up -and $ctl.sign_up.build_channel -eq "stable")))
+    $null = Check "the sign-up says no more than address, system and version, and is a stable one ($sentText)" ($match)
+    $null = Check "3.0.0 signs up as stable" ((($ctl -and $ctl.sign_up -and $ctl.sign_up.build_channel -eq "stable")))
 }
 
 function Later-Twice {
@@ -669,7 +721,9 @@ function Later-Twice {
     Close-WindowQuiet
     Open-Window "after 3 days" | Out-Null
     $null = Wait-Routes
-    Check "the card comes back after 3 days" (([bool](Wait-Text $CARD 30)))
+    $cardBack = Wait-Text $CARD 30
+    if (-not $cardBack) { Print-StateInfo "the card comes back after 3 days" }
+    $null = Check "the card comes back after 3 days" (([bool]$cardBack))
     $null = Save-Picture "later-3-card-again"
     Answer "Maybe later" "later-4-later-again"
     No-Card "at the opening after the reminder"
@@ -695,34 +749,34 @@ function Settings-Story {
     Open-Window "in Settings" | Out-Null
     $null = Goto-Settings
     $null = Scroll-To "News by email"
-    Check '"News by email"' (([bool](Wait-Text "News by email" 10)))
-    Check '"Off"' (([bool](Wait-RowBadge "News by email" "Off" 10)))
+    $null = Check '"News by email"' (([bool](Wait-Text "News by email" 10)))
+    $null = Check '"Off"' (([bool](Wait-RowBadge "News by email" "Off" 10)))
     $null = Save-Picture "settings-1-settings"
     $null = Scroll-To "Check for updates when InterMux opens"
-    Check '"Check for updates when InterMux opens"' (([bool](Wait-Text "Check for updates when InterMux opens" 10)))
+    $null = Check '"Check for updates when InterMux opens"' (([bool](Wait-Text "Check for updates when InterMux opens" 10)))
     $null = Save-Picture "settings-updates"
     $null = Scroll-To "News by email"
     Subscribe-Flow "settings"
     $null = Scroll-To "Confirm by email"
-    Check '"Confirm by email"' (([bool](Wait-Text "Confirm by email" 10)))
+    $null = Check '"Confirm by email"' (([bool](Wait-Text "Confirm by email" 10)))
     $null = Post-Control "/__control/confirm"
-    Check "the confirmation shows by itself" (([bool](Wait-Text "You're subscribed to InterMux news." 60)))
+    $null = Check "the confirmation shows by itself" (([bool](Wait-Text "You're subscribed to InterMux news." 60)))
     $almost = @(Find-Prefix "Almost done.")
-    Check "nothing still asks to confirm" (($almost.Count -eq 0))
+    $null = Check "nothing still asks to confirm" (($almost.Count -eq 0))
     $null = Scroll-To "Unsubscribe"
-    Check '"On"' (([bool](Wait-RowBadge "News by email" "On" 10)))
+    $null = Check '"On"' (([bool](Wait-RowBadge "News by email" "On" 10)))
     $null = Save-Picture "settings-2-subscribed"
     $null = Tap-Name "Unsubscribe" 30
-    Check '"Unsubscribe?"' (([bool](Wait-Text "Unsubscribe?" 30)))
+    $null = Check '"Unsubscribe?"' (([bool](Wait-Text "Unsubscribe?" 30)))
     $over = @(Find-Clickable "Unsubscribe")
     $button = $null
     if ($over.Count -gt 0) { $button = $over[$over.Count - 1] }
     if (Check "the question can be answered" (([bool]$button))) { $null = Invoke-Element $button }
-    Check '"You''re unsubscribed."' (([bool](Wait-Text "You're unsubscribed." 60)))
+    $null = Check '"You''re unsubscribed."' (([bool](Wait-Text "You're unsubscribed." 60)))
     $ctl = Get-Asked
-    Check "the mailing list knows" ((($ctl -ne $null) -and ($ctl.state -eq "unsubscribed")))
+    $null = Check "the mailing list knows" ((($ctl -ne $null) -and ($ctl.state -eq "unsubscribed")))
     $null = Scroll-To "News by email"
-    Check '"Off"' (([bool](Wait-RowBadge "News by email" "Off" 10)))
+    $null = Check '"Off"' (([bool](Wait-RowBadge "News by email" "Off" 10)))
     $null = Save-Picture "settings-3-unsubscribed"
     Close-Window "after unsubscribing"
     No-Card "at the second opening"
@@ -737,7 +791,7 @@ function From-Card {
     Fresh-State
     Third-Opening
     Subscribe-Flow "from-card"
-    Check "the card goes after the sign-up" (($null -eq (Find-Text $CARD)))
+    $null = Check "the card goes after the sign-up" (($null -eq (Find-Text $CARD)))
     $null = Save-Picture "from-card-after"
     Close-Window "after the sign-up"
     No-Card "at the next opening"
@@ -780,7 +834,7 @@ try {
     Settings-Story
     From-Card
 } catch {
-    Check "the test ran to the end" ($false) "$_"
+    $null = Check "the test ran to the end" ($false) "$_"
 } finally {
     Close-WindowQuiet
     if ($script:bridge) { Close-Bridge }
