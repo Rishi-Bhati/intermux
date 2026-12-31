@@ -229,7 +229,9 @@ def settings():
     shot("2-subscribed")
     tap("Unsubscribe")
     expect("Unsubscribe?")
-    tap("Unsubscribe")
+    over = [n for n in ui.dump() if n.text == "Unsubscribe" and n.clickable][-1:]   # the page below has one too
+    if check(bool(over), "the question can be answered"):
+        sh(f"input tap {over[0].x} {over[0].y}")
     expect("You're unsubscribed.")
     check(server.state == "unsubscribed", "the mailing list knows")
     shot("3-unsubscribed")
