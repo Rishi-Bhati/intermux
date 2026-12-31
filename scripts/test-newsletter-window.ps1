@@ -222,9 +222,10 @@ function New-Entry {
     New-Item -ItemType Directory -Force $folder | Out-Null
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$folder\Routed program.lnk")
     $link.TargetPath = $app
-    # /stream answers for a minute, then ends (fakenet main_windows.go:127-134): queue it again and again.
-    $streams = (1..15 | ForEach-Object { "${url}stream" }) -join " "
-    $link.Arguments = "-s -N -4 --max-time 1800 -o `"$said`" $streams"
+    # /stream answers for a minute, then ends (fakenet main_windows.go:127-134): queue it again and again,
+    # with -o before every address (one -o covers only the first).
+    $streams = (1..15 | ForEach-Object { "-o `"$said`" ${url}stream" }) -join " "
+    $link.Arguments = "-s -N -4 --max-time 1800 $streams"
     $link.WorkingDirectory = $Work
     $link.Save()
 }
@@ -430,7 +431,7 @@ function Save-Picture([string]$Name) {
         $ok = [NewsletterWin.Win]::PrintWindow($script:window.MainWindowHandle, $dc, 2)
         $canvas.ReleaseHdc($dc)
         $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-        Write-Host "INFO  picture $Name`: window ${($r[2] - $r[0])}x${($r[3] - $r[1])} at $($r[0]),$($r[1]), screen $($screen.Width)x$($screen.Height), picture $($picture.Width)x$($picture.Height)"
+        Write-Host "INFO  picture $Name`: window $($r[2] - $r[0])x$($r[3] - $r[1]) at $($r[0]),$($r[1]), screen $($screen.Width)x$($screen.Height), picture $($picture.Width)x$($picture.Height)"
         $picture.Save("$Pictures\$Name.png", [System.Drawing.Imaging.ImageFormat]::Png)
         $canvas.Dispose(); $picture.Dispose()
         return [bool]$ok
@@ -451,7 +452,17 @@ function Open-Window([string]$When) {
         $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
         $fitW = [Math]::Max(320, $screen.Width - 16)
         $fitH = [Math]::Max(240, $screen.Height - 16)
-        [NewsletterWin.Win]::SetWindowPos($script:window.MainWindowHandle, [IntPtr]::Zero, 0, 0, $fitW, $fitH, 0x0001 -bor 0x0004) | Out-Null
+        [NewsletterWin.Win]::SetWindowPos($script:window.MainWindowHandle, [IntPtr]::Zero, 0, 0, $fitW, $fitH, 0x0004 -bor 0x0010) | Out-Null
+        $fit = Wait-Until {
+            $wr = New-Object int[] 4
+            $null = [NewsletterWin.Win]::GetWindowRect($script:window.MainWindowHandle, $wr)
+            $wr[0] -ge 0 -and $wr[1] -ge 0 -and $wr[2] -le $screen.Right -and $wr[3] -le $screen.Bottom
+        } 10
+        if (-not $fit) {
+            $wr = New-Object int[] 4
+            $null = [NewsletterWin.Win]::GetWindowRect($script:window.MainWindowHandle, $wr)
+            Write-Host "INFO  window kept size $($wr[2] - $wr[0])x$($wr[3] - $wr[1]) at $($wr[0]),$($wr[1]) (screen $($screen.Width)x$($screen.Height))"
+        }
     } catch { }
     return $true
 }
