@@ -290,13 +290,30 @@ try {
             Write-Output "INFO  with 3.0.0-beta.2.1 the program was answered: $(@(Get-Said) -join ', ')"
             $null = Tell "kill_app" @{ app = $app }
             $row = @(Get-Row)
-            $null = Wait-Until { (Get-Via $app) -eq "network-b" } 20
-            Write-Output "INFO  with 3.0.0-beta.2.1 a program started without InterMux was answered: $(Get-Via $app)"
+            $oldOutside = Wait-Until { $null = Tell "snapshot" @{ force = $true }; (Get-Via $app) -eq "network-b" } 20
+            [System.IO.File]::WriteAllText("$Work\out\old-outside.txt", $(if ($oldOutside) { "1" } else { "0" }), (New-Object System.Text.UTF8Encoding $false))
+            $answered = Get-Via $app
+            if ($answered -ne "network-b") {
+                $pinsNow = @(Pins | ForEach-Object { $_ | Select-Object -ExcludeProperty id,owner_sid })
+                Write-Output "INFO  engine pins (without ids): $($pinsNow | ConvertTo-Json -Compress -Depth 8)"
+                $bridgeLog = "$env:LOCALAPPDATA\InterMux\logs\bridge.log"
+                if (Test-Path $bridgeLog) {
+                    Get-Content $bridgeLog -Tail 30 | ForEach-Object { Write-Output "INFO  bridge log: $(($_ -replace [regex]::Escape($env:USERNAME), '***'))" }
+                } else {
+                    Write-Output "INFO  bridge log: none at $bridgeLog"
+                }
+            }
+            Write-Output "INFO  with 3.0.0-beta.2.1 a program started without InterMux was answered: $answered"
             Check "3.0.0-beta.2.1 has saved the route" ($row.Count -eq 1 -and $row[0].saved) ($row | ConvertTo-Json -Compress)
             Close-Bridge
         }
         "updated" {
-            Check "the route works after the update, before the window was open" (Wait-Until { (Get-Via $app) -eq "network-b" } 20) (Get-Via $app)
+            $oldOutside = $false
+            if (Test-Path "$Work\out\old-outside.txt") { $oldOutside = ((Get-Content "$Work\out\old-outside.txt" -Raw) -match "^1") }
+            $worksNow = Wait-Until { (Get-Via $app) -eq "network-b" } 20
+            $detailNow = Get-Via $app
+            if (-not $oldOutside) { $detailNow = "the old version had not got the route working; now: $detailNow" }
+            Check "the route works after the update, before the window was open" $worksNow $detailNow
             Open-Window "after the update"
             Open-Bridge
             Check-Connected
