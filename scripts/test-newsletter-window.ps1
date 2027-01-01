@@ -20,7 +20,9 @@ param(
     [string]$Fakenet = "$PSScriptRoot\..\dist\testnet\fakenet.exe",
     [string]$Pictures = "$PSScriptRoot\..\dist\newsletter-pictures",
     [string]$Work = "$env:ProgramData\intermux-newsletter-window",
-    [int]$Port = 8795
+    [string]$Symbols = "$PSScriptRoot\..\dist\symbols",
+    [int]$Port = 8795,
+    [int]$SignUps = 10   # how often the sign-up in Settings runs in a row
 )
 $ErrorActionPreference = "Continue"
 $ProgressPreference = "SilentlyContinue"
@@ -28,6 +30,7 @@ $ProgressPreference = "SilentlyContinue"
 $script:failed = 0
 $script:minChecks = 80   # a full run counts well over 100 (every opening counts three window checks); below this something stopped counting
 $script:lostTaps = 0
+$script:hangs = 0
 $script:openCount = 0
 $script:currentPage = "routes"
 $script:lastTapElement = $null
@@ -273,13 +276,61 @@ Add-Type -Namespace NewsletterWin -Name Win -MemberDefinition @"
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
 [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+[DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wparam, IntPtr lparam, uint flags, uint milliseconds, out IntPtr result);
+[DllImport("dbghelp.dll")] public static extern bool MiniDumpWriteDump(IntPtr process, uint id, IntPtr file, uint type, IntPtr exception, IntPtr user, IntPtr callback);
 "@
+
+# A window whose own thread is stuck makes every question to it wait for minutes. Assert-Answering
+# asks it for an empty message first; when none of three tries is answered, it saves where every
+# thread stands (hang-N.txt and hang-N.dmp), ends the window and the story.
+function Test-Answering {
+    if (-not $script:window -or $script:window.HasExited) { return $true }
+    $h = $script:window.MainWindowHandle
+    if ($h -eq [IntPtr]::Zero) { return $true }
+    $result = [IntPtr]::Zero
+    return [NewsletterWin.Win]::SendMessageTimeout($h, 0, [IntPtr]::Zero, [IntPtr]::Zero, 0, 5000, [ref]$result) -ne [IntPtr]::Zero
+}
+
+function Assert-Answering {
+    foreach ($try in 1..3) { if (Test-Answering) { return } }
+    $script:hangs++
+    $id = $script:window.Id
+    $null = Check "the window answers" $false "stuck, see hang-$script:hangs.txt"
+    Save-Threads "hang-$script:hangs" $id
+    Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+    $null = $script:window.WaitForExit(10000)
+    $script:window = $null
+    throw "the window stopped answering"
+}
+
+function Save-Threads([string]$Name, [int]$Id) {
+    try {
+        $file = [System.IO.File]::Create("$Pictures\$Name.dmp")
+        try {
+            # Stacks, thread times, handles and the list of modules; not the whole memory.
+            $ok = [NewsletterWin.Win]::MiniDumpWriteDump($script:window.Handle, $Id, $file.SafeFileHandle.DangerousGetHandle(), 0x1024, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero)
+        } finally { $file.Close() }
+        Write-Host "INFO  $Name.dmp written: $ok"
+    } catch { Write-Host "INFO  no dump: $_" }
+    Copy-Item "$Work\window.err" "$Pictures\$Name-said.txt" -ErrorAction SilentlyContinue
+    Get-Content "$Work\window.err" -Tail 60 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "SAID $_" }
+    $script:window.Refresh()
+    foreach ($t in $script:window.Threads) { Write-Host "INFO  thread $($t.Id): $($t.ThreadState) $($t.WaitReason) cpu $([int]$t.TotalProcessorTime.TotalMilliseconds) ms" }
+    $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+    if (-not (Test-Path $cdb)) { Write-Host "INFO  no debugger here, only the dump"; return }
+    $symbols = "$Symbols;srv*$Work\symbols*https://msdl.microsoft.com/download/symbols"
+    $p = Start-Process -FilePath $cdb -PassThru -WindowStyle Hidden -RedirectStandardOutput "$Pictures\$Name.txt" -RedirectStandardError "$Work\cdb.err" `
+        -ArgumentList "-z", "`"$Pictures\$Name.dmp`"", "-y", "`"$symbols`"", "-c", "`"!runaway 7; ~*kc 60; q`""
+    if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+    Get-Content "$Pictures\$Name.txt" -TotalCount 400 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "STACK $_" }
+}
 
 function Get-UiRoot {
     if (-not $script:window -or $script:window.HasExited) { return $null }
     $script:window.Refresh()
     $h = $script:window.MainWindowHandle
     if ($h -eq [IntPtr]::Zero) { return $null }
+    Assert-Answering
     try { return [System.Windows.Automation.AutomationElement]::FromHandle($h) } catch { return $null }
 }
 
@@ -427,6 +478,7 @@ function Scroll-To([string]$Name) {
 }
 
 function Save-Picture([string]$Name) {
+    Assert-Answering
     try {
         $r = New-Object int[] 4
         if (-not [NewsletterWin.Win]::GetWindowRect($script:window.MainWindowHandle, $r)) { return $false }
@@ -481,7 +533,10 @@ function Open-Window([string]$When) {
         if ($pre.page) { $script:currentPage = $pre.page }
     } catch { }
     if ($script:currentPage -eq "vpn") { $script:currentPage = "routes" }
-    $script:window = Start-Process -FilePath $script:installedExe -PassThru
+    # What the window says about accessibility and about a crash of its own lands in window.err.
+    $env:RUNE_A11Y_LOG = "1"; $env:RUST_BACKTRACE = "1"
+    $script:window = Start-Process -FilePath $script:installedExe -PassThru -RedirectStandardError "$Work\window.err" -RedirectStandardOutput "$Work\window.out"
+    Remove-Item Env:RUNE_A11Y_LOG, Env:RUST_BACKTRACE
     $script:started["window"] = $script:window.Id
     $null = $script:window.Handle
     $ok = Wait-Until { $script:window.Refresh(); $script:window.HasExited -or $script:window.MainWindowHandle -ne [IntPtr]::Zero } 60
@@ -688,11 +743,21 @@ function Set-Email([string]$Address) {
 
 function Subscribe-Flow([string]$PicturePrefix) {
     $null = Wait-Text "Email" 30
-    $null = Set-Email $EMAIL
-    $null = Save-Picture "$PicturePrefix-form"
-    $buttons = @(Find-Clickable "Subscribe")
+    # The button works once the window has drawn the address; a person waits for that without noticing.
     $button = $null
-    if ($buttons.Count -gt 0) { $button = $buttons[$buttons.Count - 1] }
+    foreach ($try in 1..3) {
+        $null = Set-Email $EMAIL
+        $end = (Get-Date).AddSeconds(5)
+        while (-not $button -and (Get-Date) -lt $end) {
+            $buttons = @(Find-Clickable "Subscribe")
+            if ($buttons.Count -gt 0) { $button = $buttons[$buttons.Count - 1] } else { Start-Sleep -Milliseconds 100 }
+        }
+        if ($button) { break }
+        Write-Host "INFO  the address was not taken, try $try"
+        $script:lostTaps++
+    }
+    $null = Save-Picture "$PicturePrefix-form"
+    $null = Check '"Subscribe" can be pressed' (([bool]$button))
     if ($button) { $null = Invoke-Element $button }
     $null = Check "`"Almost done. Confirm with the link we sent to $EMAIL.`"" (([bool](Wait-Text "Almost done. Confirm with the link we sent to $EMAIL." 60)))
     $null = Check "the almost-done line is found by prefix" ((@(Find-Prefix "Almost done.")).Count -ge 1)
@@ -799,6 +864,28 @@ function From-Card {
     No-Card "after 4 days"
 }
 
+# The sign-up in Settings and its answer once more, at a machine's pace.
+function Quick-SignUp([int]$n) {
+    Fresh-State
+    Close-WindowQuiet
+    Open-Window "for sign-up $n" | Out-Null
+    $null = Goto-Settings
+    $null = Scroll-To "News by email"
+    Subscribe-Flow "again-$n"
+    $null = Post-Control "/__control/confirm"
+    $null = Check "sign-up ${n}: the confirmation shows by itself" (([bool](Wait-Text "You're subscribed to InterMux news." 60)))
+    Close-Window "after sign-up $n"
+}
+
+# A stuck window or a missing part ends its own story; the next one starts afresh.
+function Story([scriptblock]$Steps) {
+    try { & $Steps } catch {
+        $null = Check "the story ran to its end" ($false) "$_"
+        try { Close-WindowQuiet } catch { $script:window = $null }
+        try { Close-Bridge } catch { $script:bridge = $null }
+    }
+}
+
 # ---- main ----
 
 $script:installedExe = "$env:ProgramFiles\InterMux\InterMux.exe"
@@ -829,10 +916,11 @@ try {
     Copy-Item "$env:SystemRoot\System32\curl.exe" $app -Force
     New-Entry
 
-    Later-Twice
-    Never-Again
-    Settings-Story
-    From-Card
+    Story { Later-Twice }
+    Story { Never-Again }
+    Story { Settings-Story }
+    Story { From-Card }
+    foreach ($n in 1..$SignUps) { Story { Quick-SignUp $n } }
 } catch {
     $null = Check "the test ran to the end" ($false) "$_"
 } finally {
@@ -842,7 +930,7 @@ try {
         $id = $script:started[$role]
         if ($id) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
     }
-    Write-Host "INFO  lost taps: $script:lostTaps"
+    Write-Host "INFO  lost taps: $script:lostTaps, stuck windows: $script:hangs"
     if ($script:report.Count -lt $script:minChecks) {
         [void]$script:report.Add("- **MISSING**: the expected number of checks ran ($($script:report.Count) of at least $script:minChecks)")
         $script:failed++

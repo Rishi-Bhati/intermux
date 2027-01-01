@@ -335,6 +335,16 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+      # Names for the places in the program, should a test have to say where a window got stuck.
+      - name: Upload the symbols
+        if: ${{ !cancelled() && steps.exe.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: InterMux-Windows-symbols
+          path: rust/intermux-ui/target/release/intermux_ui.pdb
+          retention-days: 14
+          if-no-files-found: warn
+
       - name: Decide whether this tag is a pre-release
         if: startsWith(github.ref, 'refs/tags/windows-v')
         id: relkind
@@ -354,7 +364,7 @@ jobs:
     name: Newsletter offer in the window
     needs: build-windows
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -384,6 +394,13 @@ jobs:
           go build -trimpath -o "$($out.FullName)/fakenet.exe" .
           if ($LASTEXITCODE -ne 0) { throw "fakenet build failed" }
           Pop-Location
+
+      - name: Download the symbols
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: InterMux-Windows-symbols
+          path: dist/symbols
 
       - name: Newsletter offer in the window
         shell: pwsh
